@@ -13,7 +13,6 @@ type Scope struct {
 	ProjectID            string
 	GrantID              string
 	Service              string
-	IDE                  bool
 	GuestPoll            bool
 	BuiltImageGeneration int64
 }
@@ -30,33 +29,6 @@ type Registry struct {
 	mu          sync.Mutex
 	next        uint64
 	connections map[uint64]*connection
-}
-
-// HasIDEConnection reports whether an authenticated IDE request is still open.
-func (r *Registry) HasIDEConnection(workspaceID string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.hasIDEConnection(workspaceID)
-}
-
-// IfIDEDisconnected fences a short database commitment against new browser
-// IDE connections. The callback must not call the registry or a provider.
-func (r *Registry) IfIDEDisconnected(workspaceID string, commit func() error) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.hasIDEConnection(workspaceID) {
-		return nil
-	}
-	return commit()
-}
-
-func (r *Registry) hasIDEConnection(workspaceID string) bool {
-	for _, entry := range r.connections {
-		if entry.scope.WorkspaceID == workspaceID && entry.scope.IDE {
-			return true
-		}
-	}
-	return false
 }
 
 // Register checks current durable authority under the admission lock. Revocation

@@ -1,7 +1,7 @@
 """Remove legacy stack inputs from the testing template for fresh installs."""
 
 
-def configure_one_pass(template, *, namespaced_workspaces=True):
+def configure_one_pass(template):
     """Use the shared one-pass bootstrap with stack-managed IAM and optional public HTTPS."""
     known = {
         "OnePassInstall": True,
@@ -30,8 +30,7 @@ def configure_one_pass(template, *, namespaced_workspaces=True):
                 if name in known:
                     return resolve(enabled if known[name] else disabled)
                 return {"Fn::If": [name, resolve(enabled), resolve(disabled)]}
-            return {(key.replace("Tag/ShiftBoxWorkspaceDeployment", "Tag/shiftbox-workspace-deployment")
-                     if namespaced_workspaces else key): result
+            return {key.replace("Tag/ShiftBoxWorkspaceDeployment", "Tag/shiftbox-workspace-deployment"): result
                     for key, item in value.items() if (result := resolve(item)) != no_value}
         return value
 
@@ -63,8 +62,6 @@ def configure_one_pass(template, *, namespaced_workspaces=True):
                 del value["Condition"]
             content[name] = resolve(value)
 
-    if not namespaced_workspaces:
-        return
     controller = template["Resources"]["ControllerTask"]["Properties"]["ContainerDefinitions"][0]
     runtime = next(entry["Value"]["Fn::Sub"] for entry in controller["Environment"]
                    if entry["Name"] == "SHIFTBOX_CLOUD_CONFIG")

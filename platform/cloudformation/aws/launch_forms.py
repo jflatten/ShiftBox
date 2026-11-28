@@ -3,7 +3,6 @@
 from copy import deepcopy
 from pathlib import Path
 import re
-import runpy
 import yaml
 
 
@@ -43,13 +42,11 @@ def label(name):
     return {"default": name}
 
 
-def configure_launch_form(base, mode, *, one_pass_ready=False):
+def configure_launch_form(base, mode):
+    """Adapt an already converted one-pass template to the chosen console form."""
     if mode not in FORMS:
         raise ValueError(f"Unknown launch form {mode}")
     template = deepcopy(base)
-    if not one_pass_ready:
-        configure = runpy.run_path(str(SOURCE.parents[1] / "development/one_pass.py"))["configure_one_pass"]
-        configure(template, namespaced_workspaces=False)
     managed = mode != "private"
     placement = mode == "public-placement"
     fixed = {"ManagedBrowserTLS": managed, "PrivateBootstrap": not managed, "CreateManagedPrivateZone": False}

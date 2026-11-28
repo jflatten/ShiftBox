@@ -268,9 +268,9 @@ func TestGuestPollContract(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE workspaces SET observed_state='running' WHERE id=$1`, workspaceID); err != nil {
 		t.Fatal(err)
 	}
-	// Legacy CPU/connection telemetry does not prove human activity. Only a
-	// fresh, explicit process-watch report may renew the clock through polls.
-	postGuestContract(t, registered, pollURL, map[string]any{"protocolVersion": "1", "guestRelease": "current",
+	// A previous guest may still send CPU and open-IDE telemetry. Its poll
+	// must succeed without advancing the workspace activity clock.
+	postGuestContract(t, registered, pollURL, map[string]any{"protocolVersion": "1", "guestRelease": "previous",
 		"activity": map[string]any{"sampledAt": now, "cpuPercent": 99, "ideConnections": 1}}, http.StatusOK, "")
 	var activity sql.NullString
 	if err := db.QueryRowContext(ctx, "SELECT last_activity_at FROM workspaces WHERE id=$1", workspaceID).Scan(&activity); err != nil || activity.Valid {

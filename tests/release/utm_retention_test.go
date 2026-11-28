@@ -52,17 +52,16 @@ func verifyNativeRetention(t *testing.T, ctx context.Context, db *sql.DB, machin
 	if len(due) != 1 || due[0].Ref != vm.Ref {
 		t.Fatalf("overdue candidates = %+v, want the original VM", due)
 	}
-	// Feed a fresh observation through the production activity evaluator.
-	sample := &workspace.CPUActivity{SampledAt: now, Percent: 25}
-	if err := workspace.RecordActivity(ctx, db, id, vm.Ref.Generation, now,
-		workspace.ActivityPolicy{CPU: true, CPUThreshold: 10, Freshness: time.Minute}, sample, false); err != nil {
+	// An explicit guest process watch renews the activity deadline.
+	watch := &workspace.ProcessActivity{SampledAt: now, Active: true}
+	if err := workspace.RecordProcessActivity(ctx, db, id, vm.Ref.Generation, now, watch); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.CommitRetentionDeletion(ctx, journal, due[0], now, policy); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("delete after fresh CPU activity = %v, want stale-candidate refusal", err)
+		t.Fatalf("delete after fresh process-watch activity = %v, want stale-candidate refusal", err)
 	}
 	if got := candidates(); len(got) != 0 {
-		t.Fatalf("fresh CPU activity left %d due candidates", len(got))
+		t.Fatalf("fresh process-watch activity left %d due candidates", len(got))
 	}
 	now = now.Add(time.Duration(seconds) * time.Second)
 	due = candidates()

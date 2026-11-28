@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
 
-guard="$(cd -- "$(dirname -- "$0")" && pwd)/mount-data.sh"
+here=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
+# Exercise the script installed by the CloudFormation host bootstrap.
+guard="$scratch/mount-data.sh"
+python3 "$here/../tests/host_script.py" MountScript > "$guard"
 mkdir "$scratch/bin"
 export TEST_LOG="$scratch/commands"
 export TEST_DEVICE="$scratch/expected-volume"

@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -76,5 +77,5 @@ func newManagementRouter(routes []ManagementRoute, session *SessionHandler, hand
 		handler.Route = route
 		mux.Handle(pattern, &handler)
 	}
-	return WithRequestID(mux), nil
+	return WithRequestID(WithRequestLogging(slog.Default(), mux)), nil
 }

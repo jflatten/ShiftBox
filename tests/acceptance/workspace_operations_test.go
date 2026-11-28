@@ -117,13 +117,13 @@ func TestWorkspaceOperationsAcceptance(t *testing.T) {
 		AND EXISTS(SELECT 1 FROM reservations WHERE workspace_id=$1 AND cpu_memory_state='released' AND disk_state='reserved')`, ref.WorkspaceID)
 
 	closed := false
-	unregister, err := registry.Register(proxy.Scope{UserID: owner, SessionID: ownerSession.ID, WorkspaceID: ref.WorkspaceID, IDE: true},
+	unregister, err := registry.Register(proxy.Scope{UserID: owner, SessionID: ownerSession.ID, WorkspaceID: ref.WorkspaceID, Service: "ide"},
 		func() error { return nil }, func() error { closed = true; return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(unregister)
-	if err := sessions.RevokeAndClose(ctx, ownerSession.ID, now, "logout", registry); err != nil || !closed || registry.HasIDEConnection(ref.WorkspaceID) {
+	if err := sessions.RevokeAndClose(ctx, ownerSession.ID, now, "logout", registry); err != nil || !closed {
 		t.Fatalf("revoke and close returned %v and close callback=%t, want synchronous closure", err, closed)
 	}
 	post(ownerToken, actions+"start", "{}", "acceptance-revoked-start", initialVersion, 401, "auth.required")

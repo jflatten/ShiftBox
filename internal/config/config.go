@@ -14,7 +14,8 @@ import (
 // UTMSharedHost is the default Mac address on UTM's private shared network.
 const UTMSharedHost = "192.168.64.1"
 
-// Config holds explicit installation inputs; only composition chooses its path.
+// Config holds explicit installation inputs. RetentionMonitorIDE and
+// RetentionMonitorCPU are accepted for compatibility with older installations.
 type Config struct {
 	InstallationDir                  string             `json:"installationDir"`
 	DataProfile                      string             `json:"dataProfile"`
@@ -77,11 +78,6 @@ func (c Config) RetentionOutageGrace() time.Duration {
 		return 10 * time.Minute
 	}
 	return time.Duration(*c.RetentionOutageGraceSeconds) * time.Second
-}
-
-// RetentionActivitySignals selects the IDE and CPU signals enabled by the operator.
-func (c Config) RetentionActivitySignals() (ide, cpu bool) {
-	return c.RetentionMonitorIDE == nil || *c.RetentionMonitorIDE, c.RetentionMonitorCPU == nil || *c.RetentionMonitorCPU
 }
 
 // AuditHistoryDays returns the configured age limit or the 90-day default.

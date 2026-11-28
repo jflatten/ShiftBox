@@ -3,11 +3,14 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 
 def test_private_install_reuses_certificates_and_separates_trust(tmp_path):
     # Host replacement reuses the same keys, with independent browser and database trust.
-    script = Path(__file__).parents[1] / "cloudformation" / "aws" / "host" / "installation-tls.sh"
+    extract = Path(__file__).parents[1] / "cloudformation" / "aws" / "tests" / "host_script.py"
+    script = tmp_path / "installation-tls.sh"
+    script.write_bytes(subprocess.check_output([sys.executable, str(extract), "InstallationTlsScript"]))
     root = tmp_path / "persist"
     root.mkdir()
     commands = tmp_path / "bin"

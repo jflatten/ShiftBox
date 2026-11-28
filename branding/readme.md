@@ -41,6 +41,16 @@ Maintain clear space around the visible artwork of at least one arrow-stroke thi
 
 The Next.js export serves runtime logos and icons from `ui/public/brand/` at `/brand/`. The Dex login build copies the assets it uses into its own theme. Both select the logo for the active Mantine color scheme and set the browser `theme-color` to violet (`#4834F5`) from the generated `ui/lib/brand-colors.json`.
 
+| Runtime file in `ui/public/brand/` | Source |
+| --- | --- |
+| `shiftbox-logo-light.svg` | `branding/svg/shiftbox-logo-light.svg` |
+| `shiftbox-logo-dark.svg` | `branding/svg/shiftbox-logo-dark.svg` |
+| `shiftbox-mark-light.svg` | `branding/svg/shiftbox-mark-light.svg` |
+| `shiftbox-mark-dark.svg` | `branding/svg/shiftbox-mark-dark.svg` |
+| `favicon.svg` | `branding/icons/favicon.svg` |
+| `favicon.ico` | `branding/icons/favicon.ico` |
+| `apple-touch-icon.png` | `branding/icons/apple-touch-icon.png` |
+
 If a nearby label or link already says ShiftBox, use `alt=""` for its decorative logo. Wrap a logo that navigates home in a labeled link.
 
 The kit includes an optional `icons/site.webmanifest` for integrations that need launch icons. Its icon URLs are relative to that directory, and its start URL and scope assume an application hosted at `/`. Adjust those values for deployments under a path prefix before linking the manifest.

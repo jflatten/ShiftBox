@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
 
-guard="$(cd -- "$(dirname -- "$0")" && pwd)/mount-registry-cache.sh"
+here=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
+# Exercise the script installed by the CloudFormation host bootstrap.
+guard="$scratch/mount-registry-cache.sh"
+python3 "$here/../tests/host_script.py" MountCacheScript > "$guard"
 mkdir "$scratch/bin"
 export TEST_DEVICE="$scratch/cache-device" TEST_MOUNT="$scratch/mounted" TEST_LOG="$scratch/mount-log"
 export PATH="$scratch/bin:$PATH" TEST_FORMATTED="$scratch/formatted"
