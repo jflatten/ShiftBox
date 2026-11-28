@@ -1,8 +1,11 @@
 package web_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +79,45 @@ func TestActiveManagementRouterKeepsSetupLocal(t *testing.T) {
 	delete(handlers, "launchWorkspace")
 	if _, err := web.NewActiveManagementRouter(session, handlers, routerGitCallback()); err == nil || !strings.Contains(err.Error(), "launchWorkspace") {
 		t.Errorf("active router without workspace launch = %v, want incomplete launch wiring", err)
+	}
+}
+
+// TestActiveRouterLogsRedactedRequests verifies that requests through the shipping
+// router get a correlated log record without exposing caller-controlled values.
+func TestActiveRouterLogsRedactedRequests(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	session, _, _ := sessionHandlerFixture(t)
+	session.Revoke = func(context.Context, string) error { return nil }
+	handlers := routerHandlers(t)
+	for _, route := range web.ManagementRoutes() {
+		if strings.HasPrefix(route.Path, "/setup/") || strings.HasPrefix(route.Path, "/recovery/") {
+			delete(handlers, route.OperationID)
+		}
+	}
+	router, err := web.NewActiveManagementRouter(session, handlers, routerGitCallback())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/workspaces/private-id?token=private-token", nil)
+	req.Header.Set("X-Request-ID", "private-id")
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	var record struct {
+		RequestID string `json:"requestId"`
+		Route     string `json:"route"`
+		Status    int    `json:"status"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+		t.Fatalf("active router log = %q, want one JSON record: %v", logs.String(), err)
+	}
+	if record.RequestID == "" || record.RequestID != res.Header().Get("X-Request-ID") ||
+		record.Route != "GET /api/v1/workspaces/{workspaceId}" || record.Status != http.StatusUnauthorized ||
+		strings.Contains(logs.String(), "private-") {
+		t.Errorf("active router log = %s, want a redacted route, 401 and the generated request ID", logs.String())
 	}
 }
 

@@ -98,7 +98,7 @@ func (s serviceProxy) serve(w http.ResponseWriter, r *http.Request) {
 	defer close(done)
 	control := http.NewResponseController(w)
 	unregister, err := s.registry.Register(proxy.Scope{UserID: authority.UserID, SessionID: authority.SessionID,
-		WorkspaceID: workspace, GrantID: authority.ResourceGrantID, Service: service, IDE: service == "ide" || service == "repair"}, func() error {
+		WorkspaceID: workspace, GrantID: authority.ResourceGrantID, Service: service}, func() error {
 		current, currentDeadline, err := lookup(active)
 		if err == nil && (current != authority || currentDeadline.Before(deadline)) {
 			return proxy.ErrOriginGrant

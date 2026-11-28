@@ -24,12 +24,9 @@ type PollReport struct {
 	LastOperationID  string
 	Version          int64
 	Operation        *OperationReport
-	Activity         *workspace.CPUActivity
 	WatchedProcesses *workspace.ProcessActivity
 	SSHActivityAt    *time.Time
 	Probes           []workspace.ProbeResult
-	IDEConnected     func(workspaceID string) bool
-	ActivityPolicy   *workspace.ActivityPolicy
 }
 
 // PollOperation is one controller-approved action and its workspace snapshot.

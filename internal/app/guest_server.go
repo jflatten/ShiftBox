@@ -22,13 +22,11 @@ import (
 	"github.com/jflatten/ShiftBox/internal/release"
 	"github.com/jflatten/ShiftBox/internal/secret"
 	"github.com/jflatten/ShiftBox/internal/web"
-	"github.com/jflatten/ShiftBox/internal/workspace"
 	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
 
 // GuestListenerConfig assigns distinct binds and the guest-reachable TLS host.
 type GuestListenerConfig struct {
-	ActivityPolicy        *workspace.ActivityPolicy
 	EnrollmentAddress     string
 	PollAddress           string
 	PublicHost            string
@@ -189,14 +187,12 @@ func ListenGuests(config GuestListenerConfig, enrollment *guest.Enrollment, auth
 		listeners.TunnelAddress = guestAddress(config.PublicHost, tunnel.network)
 	}
 	exchange := func(ctx context.Context, leaf *x509.Certificate, stamp time.Time, report guest.PollReport) (guest.Contact, *guest.PollOperation, error) {
-		report.ActivityPolicy = config.ActivityPolicy
 		if config.Tunnels != nil {
 			if err := registerGuestPollConnection(ctx, config.Tunnels.Registry, func() (guest.Contact, error) {
 				return enrollment.AuthenticatePoll(ctx, leaf, stamp)
 			}); err != nil {
 				return guest.Contact{}, nil, err
 			}
-			report.IDEConnected = config.Tunnels.Registry.HasIDEConnection
 		}
 		contact, command, err := enrollment.Exchange(ctx, leaf, stamp, report)
 		if err == nil && config.OfferImageCache != nil && contact.DesiredState == "running" {

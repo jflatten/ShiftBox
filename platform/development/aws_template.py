@@ -184,7 +184,7 @@ def main():
         catalog = parsed.regional_catalog.read_bytes() if one_pass else b""
         rendered = render_development(base, published, parsed.controller, ami, one_pass=one_pass, starter_catalog=catalog)
         if parsed.launch_form:
-            rendered = launch_forms["configure_launch_form"](rendered, parsed.launch_form, one_pass_ready=True)
+            rendered = launch_forms["configure_launch_form"](rendered, parsed.launch_form)
         with parsed.output.open("x") as destination:
             json.dump(rendered, destination, indent=2)
             destination.write("\n")

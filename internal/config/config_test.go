@@ -47,24 +47,15 @@ func TestUTMGuestDefaults(t *testing.T) {
 	}
 }
 
-// TestRetentionActivitySelection keeps the default monitors enabled and
-// preserves an operator's explicit decision to turn an individual signal off.
-func TestRetentionActivitySelection(t *testing.T) {
+// TestLegacyRetentionMonitorsLoad keeps older configurations usable with the
+// strict decoder after CPU and idle IDE connections stopped renewing activity.
+func TestLegacyRetentionMonitorsLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(`{"dataProfile":"sqlite","sqlitePath":"/tmp/shiftbox.db","installationDir":"/tmp/shiftbox","managementOrigin":"https://shiftbox.test","retentionMonitorIDE":false}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"dataProfile":"sqlite","sqlitePath":"/tmp/shiftbox.db","installationDir":"/tmp/shiftbox","managementOrigin":"https://shiftbox.test","retentionMonitorIDE":false,"retentionMonitorCPU":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ide, cpu := cfg.RetentionActivitySignals()
-	if ide || !cpu {
-		t.Errorf("configured IDE/CPU signals = %t/%t, want false/true", ide, cpu)
-	}
-	ide, cpu = (config.Config{}).RetentionActivitySignals()
-	if !ide || !cpu {
-		t.Errorf("default IDE/CPU signals = %t/%t, want true/true", ide, cpu)
+	if _, err := config.Load(path); err != nil {
+		t.Fatalf("Load(config with legacy retention monitors) = %v, want success", err)
 	}
 }
 

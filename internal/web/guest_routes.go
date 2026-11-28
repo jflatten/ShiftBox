@@ -154,7 +154,8 @@ func GuestPollHandler(compatibility GuestCompatibility,
 			Probes               []workspace.ProbeResult    `json:"probes"`
 			WatchedProcesses     *workspace.ProcessActivity `json:"watchedProcesses"`
 			SSHActivityAt        *time.Time                 `json:"sshActivityAt"`
-			Activity             *struct {
+			// Accept activity reports from older guests without renewing the clock.
+			Activity *struct {
 				SampledAt      time.Time `json:"sampledAt"`
 				CPUPercent     float64   `json:"cpuPercent"`
 				IDEConnections int64     `json:"ideConnections"`
@@ -184,9 +185,6 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		report := guest.PollReport{GuestRelease: input.GuestRelease, ProtocolVersion: input.ProtocolVersion,
 			Version: input.LastOperationVersion, Operation: input.OperationReport, Probes: input.Probes,
 			WatchedProcesses: input.WatchedProcesses, SSHActivityAt: input.SSHActivityAt}
-		if input.Activity != nil {
-			report.Activity = &workspace.CPUActivity{SampledAt: input.Activity.SampledAt, Percent: input.Activity.CPUPercent}
-		}
 		if input.LastOperationID != nil {
 			report.LastOperationID = *input.LastOperationID
 		}

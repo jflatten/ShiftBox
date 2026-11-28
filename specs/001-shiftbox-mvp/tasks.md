@@ -3341,3 +3341,10 @@ This checkpoint does not itself change the goal status.
 ## Fresh-install session timeout
 
 - [X] T151 Default regular browser sessions to eight hours on fresh installs. Verified PostgreSQL cutover, the 30-minute first-login session, and saved settings through local Dex, API, and admin UI tests.
+
+## Repository cleanup
+
+- [X] T152 Wire redacted request logging into the active management router and verify it through an actual route.
+- [X] T153 Remove the retired CPU and idle-IDE activity paths while accepting legacy config and guest poll fields.
+- [X] T154 Test the mount and TLS scripts from the deployed CloudFormation template and retire duplicate scripts, unused renderer code and the repeated CI invocation.
+- [X] T155 Remove unused UI dependencies and directory placeholders, move the asset mapping to the branding guide, and verify the exported UI.

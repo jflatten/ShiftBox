@@ -53,7 +53,6 @@ type guestPollRequest struct {
 	LastOperationID      string                     `json:"lastOperationId,omitempty"`
 	LastOperationVersion int64                      `json:"lastOperationVersion,omitempty"`
 	Report               *OperationReport           `json:"operationReport,omitempty"`
-	Activity             *workspace.CPUActivity     `json:"activity,omitempty"`
 	WatchedProcesses     *workspace.ProcessActivity `json:"watchedProcesses,omitempty"`
 	SSHActivityAt        *time.Time                 `json:"sshActivityAt,omitempty"`
 	Probes               []workspace.ProbeResult    `json:"probes,omitempty"`
