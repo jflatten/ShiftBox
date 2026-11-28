@@ -16,7 +16,7 @@ cp -R "$site/_layouts" "$fixture_site/"
 cp "$root/branding/png/shiftbox-logo-light-1600.png" "$fixture/branding/png/"
 
 # Build the public guides without exposing neighboring files or branding.
-for guide in index install setup-helper configure first-workspace contributing private-access troubleshooting upgrade-recovery; do
+for guide in index install setup-helper configure first-workspace workspaces contributing private-access troubleshooting upgrade-recovery; do
     cp "$site/$guide.md" "$fixture_site/$guide.md"
 done
 for screenshot in setup-administrator.png setup-activate.png; do
@@ -61,7 +61,7 @@ done
 for output in BrowserCaSecretArn SetupClaimSecretArn ManagementOrigin; do
     grep -Fq "$output" "$install"
 done
-for guide in index.html install/index.html configure/index.html private-access/index.html first-workspace/index.html troubleshooting/index.html upgrade-recovery/index.html; do
+for guide in index.html install/index.html configure/index.html private-access/index.html first-workspace/index.html workspaces/index.html troubleshooting/index.html upgrade-recovery/index.html; do
     if grep -Eq '/(blob|tree)/main|<code[^>]*>main</code>|git (clone|switch|checkout)|one-pass development|SetupOperatorPolicyArn|PostgresCaPem|dns-zones|setup\.sh' "$scratch/rendered/$guide"; then
         exit 1
     fi
@@ -81,6 +81,11 @@ grep -Fq 'id="finish-setup-in-shiftbox"' "$install"
 grep -Fq 'href="/private-access/"' "$install"
 grep -Fq 'href="/first-workspace/"' "$install"
 grep -Fq 'id="connect-your-github-account"' "$scratch/rendered/first-workspace/index.html"
+
+# A developer can follow a shared project from first launch to the published inventory guide.
+grep -Fq 'id="launch-a-workspace"' "$scratch/rendered/first-workspace/index.html"
+grep -Fq 'href="/workspaces/"' "$scratch/rendered/first-workspace/index.html"
+test -s "$scratch/rendered/workspaces/index.html"
 
 # A new administrator can find the configuration guide and both independent cache settings.
 grep -Fq 'href="/configure/"' "$scratch/rendered/index.html"

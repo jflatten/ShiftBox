@@ -10,9 +10,11 @@ ShiftBox gives each developer a virtual machine called a *workspace*, with VS Co
 
 ## From an existing AWS network to an open editor
 
-1. **Choose how people will reach ShiftBox.** Use a private connection if your team already connects to your Amazon Virtual Private Cloud (VPC). Use public HTTPS if they need to connect over the internet from approved addresses. Public access requires a domain you control. [Compare deployment options]({{ '/install/' | relative_url }}#get-the-installation-files)
-2. **Install the controller.** With a current launch form, create one CloudFormation stack, then complete first-login setup in the browser. Start by checking which installation files your release includes. [Install ShiftBox on AWS]({{ '/install/' | relative_url }})
-3. **Open the first workspace.** Connect GitHub, choose a project size, launch a repository and select **Open IDE**. At that point you have tested the path your developers will use. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
+1. **Choose how people will reach ShiftBox.** Use a private connection if your team already connects to your Amazon Virtual Private Cloud (VPC). Use public HTTPS to connect over the internet from approved addresses. Both options in the current template use a domain you control for browser certificates. [Compare deployment options]({{ '/install/' | relative_url }}#get-the-installation-files)
+2. **Install the controller.** Create one CloudFormation stack, then complete first-login setup in the browser. Start with the installation files for your release. [Install ShiftBox on AWS]({{ '/install/' | relative_url }})
+3. **Open the first workspace.** Connect GitHub, create a project or choose one shared with you, then launch a workspace and select **Open IDE**. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
+
+Already have a workspace? Use **Workspaces** to find it, resume it or open its editor. [Find and manage workspaces]({{ '/workspaces/' | relative_url }})
 
 ## Before inviting your team
 
