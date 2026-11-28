@@ -6,6 +6,8 @@ the developer and AI development agents.
 
 ## Agent Rules
 
+  Follow our project constitution at `.specify/memory/constitution.md`
+
   When you are thinking and generating code, use our design decisions as your primary guidance.
   When expanding the scope or design always first confirm with a human.  Your guiding principle
   is to ask when you are unsure. Ground all decisions in our approved architecuture.  Always
