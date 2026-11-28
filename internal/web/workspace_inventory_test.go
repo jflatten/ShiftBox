@@ -51,9 +51,13 @@ func TestInventoryOrderingAcrossPages(t *testing.T) {
 	}
 	// Activity ties include mixed fractional precision and a page boundary
 	// inside the missing-activity bucket, which sorts last both ways.
+	defaultOrder := page("name=Build&sortBy=activity")
 	for _, direction := range []string{"asc", "desc"} {
 		q := "name=Build&sortBy=activity&direction=" + direction
 		p := page(q)
+		if direction == "asc" && !slices.Equal(ids(defaultOrder), ids(p)) {
+			t.Error("omitting the inventory direction must return the same first page as ascending order")
+		}
 		if len(p.Items) != 50 || p.NextCursor == nil {
 			t.Fatalf("activity inventory %s = %d rows, cursor %v, want 50 and cursor", direction, len(p.Items), p.NextCursor)
 		}
@@ -127,6 +131,10 @@ func TestInventoryOrderingAcrossPages(t *testing.T) {
 // sort keys before they can change the shape of the database query.
 func TestInventoryFilterValidation(t *testing.T) {
 	_, request := lifecycleReads(t, keepAliveDatabase(t))
+	// The API accepts a direction only. The database's null ordering is fixed.
+	if got := request("?sortBy=activity&direction=asc+nulls+first").Code; got != 400 {
+		t.Errorf("GET inventory with a null-order modifier = %d, want 400", got)
+	}
 	for _, q := range []string{"sortBy=created", "sortBy=cpu&direction=random", "sortBy=cpu&cursor=bad", "minCpu=-1", "maxMemory=1.5", "minDisk=10&maxDisk=9", "activityFrom=yesterday", "activityBefore=2026-11-01T00:00:00Z&activityFrom=2026-11-02T00:00:00Z", "activityMissing=unknown", "nextState=bogus", "lifecycleMode=bogus"} {
 		if got := request("?" + q).Code; got != 400 {
 			t.Errorf("GET /workspaces?%s = %d, want 400", q, got)

@@ -168,7 +168,12 @@ func workspaceInventoryQuery(values url.Values, p auth.Principal) (inventoryQuer
 		where = append(where, condition)
 	}
 	key := inventorySortKeys[q.Sort]
-	order := key + " " + q.Direction + " NULLS LAST"
+	// SQL keywords cannot be bound as parameters. Select a fixed clause
+	// for each supported direction and keep request text out of the SQL.
+	order := key + " ASC NULLS LAST"
+	if q.Direction == "desc" {
+		order = key + " DESC NULLS LAST"
+	}
 	if q.Sort != "" {
 		order += ",w.id ASC"
 	}
