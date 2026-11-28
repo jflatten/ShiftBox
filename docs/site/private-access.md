@@ -10,6 +10,8 @@ A browser connects to the controller for the management UI, workspace IDEs, prev
 
 ## Route and resolve ShiftBox
 
+Fresh installations use Let’s Encrypt for both public and private access. The installation CA row applies to an older stack that provides **BrowserCaSecretArn**.
+
 | Connection | What DNS should return | What the network must allow |
 | --- | --- | --- |
 | Public HTTPS | From outside the VPC, the deployment name and its IDE, preview and repair names resolve to the load balancer’s Elastic IP. | TCP 443 from the **Public browser source IPv4 range**. Use the hostname in **ManagementOrigin** so the certificate matches. |

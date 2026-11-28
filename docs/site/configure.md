@@ -20,7 +20,11 @@ Open **Administration → Infrastructure → Platform**. The **Provider** sectio
 | **Inactivity shutdown** | The default idle period is 30 minutes. Set the maximum your organization permits, the list of choices developers may select, and the default from that list. **Unlimited** keeps an idle machine running. Fresh installs offer 30 minutes, 1, 2, 4, 8 or 12 hours, and Unlimited. Shorter timeouts reduce idle compute charges. Each workspace can choose an allowed value under **Settings**. |
 | **Launch log retention** | Keep completed launch diagnostics for 1–3,650 days. The default is 30 days. Choose longer if you need to investigate older launches. ShiftBox checks for expired diagnostics every four hours. |
 
+On a fresh AWS installation with a starter catalog, ShiftBox checks the regional AMI and creates **Small**, **Medium** and **Large** profiles. Their starting disk sizes are 32, 64 and 96 GiB respectively, or the AMI’s minimum if larger. ShiftBox chooses an available EC2 type for each size and preserves later profile edits across restarts.
+
 ### When the resource profile list is empty
+
+If the default image is already available, go directly to **New resource profile**. If you also need an image, use the catalog from your installed release.
 
 1. Under **Platform → Official AWS release**, choose **Official AMI catalog manifest** and select the file for your Region in the matching release archive, for example `catalog/us-east-2.json`.
 2. Select **Validate official AMI**. Wait for the check to finish and clean up its temporary EC2 instance. Look for **Validated**.
@@ -44,13 +48,24 @@ Select **Save cache settings** for the public cache controls or **Save built ima
 
 - **Regular sessions.** In **Administration → Settings → Sessions**, set **Session timeout** in whole minutes, hours or days, up to 400 days, then select **Save session timeout**. A fresh installation defaults to eight hours for normal sign-ins. First-login setup uses 30 minutes. Changes apply at the next sign-in. This controls how long the browser session lasts. **Inactivity shutdown** controls the running machine.
 - **Accounts.** Under **Administration → Users**, select **Add local account** and enter the person’s email. Choose **Member** for a developer or **Administrator** for someone who manages the installation. Save the one-time temporary password and deliver it privately. The user changes it at first sign-in.
-- **GitHub access.** Under **Administration → Integrations**, register the GitHub App and select its repositories. Each developer then connects their own GitHub account. Use **Manage repository access on GitHub** to change the selection. **Revoke access** removes the installation and interrupts repository access for the team. [Connect GitHub]({{ '/first-workspace/' | relative_url }}#configure-the-github-app)
-- **User groups.** Under **Administration → Groups**, create a named group and select at least one account. Edit its membership to change who receives its project launch grants. Deleting a group removes grants made through it.
-- **Project access.** In **Projects**, open the project’s **Actions → Share launch access**. Owners and administrators can select multiple users and groups. Review the project’s secrets, acknowledge access for new recipients, and save. Each recipient can launch their own workspace and use project secrets. Removing the last applicable grant blocks future launches and project-secret retrieval. Existing workspaces and files are preserved.
+- **GitHub access.** Under **Administration → Integrations**, use **Manage repository access on GitHub** to change the selected repositories. **Revoke access** removes the app installation for the whole team. To restore access after revocation, reinstall and verify the app, then have each workspace owner reconnect their own GitHub account. [Configure the GitHub App]({{ '/first-workspace/' | relative_url }}#configure-the-github-app)
+
+## Sharing project launch access
+
+A project owner or administrator can share an active project with individual users or groups. Each recipient launches a separate workspace using their own GitHub authorization. Workspace code running for that recipient can retrieve the project’s secrets.
+
+1. For a new group, an administrator opens **Administration → Groups → New group**, enters a unique **Group name**, selects at least one active account under **Members**, and selects **Create group**. Skip this step for an existing group or an individual.
+2. In **Projects**, open the project’s **Actions → Share launch access**. Select recipients under **Users**, **Groups**, or both.
+3. Review who will gain access to the project’s secrets. Select **I acknowledge project secret access**, then **Save changes**.
+4. Reopen **Share launch access** to verify the saved recipients. Members can now find the project on their **Projects** page. [Launch a shared project]({{ '/first-workspace/' | relative_url }}#launch-a-workspace)
+
+To change membership, open **Administration → Groups**, select **Edit** beside the group, update **Members** and select **Save changes**. Adding someone grants access to every project shared with the group. Removing a member or deleting the group leaves direct grants and grants through other groups in effect. When the last grant is removed, future launches and project-secret retrieval are blocked. The developer keeps their existing workspaces and files.
+
+To remove a direct or group grant, remove the recipient from the project’s sharing dialog and select **Save changes**. For an archived project, use **Actions → Manage launch grants** to remove recipients.
 
 ## Secrets and browser certificates
 
-A *secret* is a credential such as a package registry token. Use **Administration → Settings → Secrets** for values everyone is authorized to use, **Projects → Actions → Project secrets** for one project, and **Account → Personal secrets** for individual credentials. If the same name exists in several places, the personal value wins, then the project value, then the organization value. The UI hides saved values. Code running in a workspace can access the secrets its owner is authorized to use there.
+A *secret* is a credential such as a package registry token. Use **Administration → Settings → Secrets** for organization values, **Projects → Actions → Project secrets** for one project, and **User menu → Personal settings → Personal secrets** for individual credentials. If the same name exists in several places, the personal value wins, then the project value, then the organization value. The UI hides saved values. Code running in a workspace can access the secrets its owner is authorized to use there.
 
 Under **Administration → Settings → Certificates**, check the active certificate’s names, issuer and expiry. For Let’s Encrypt, check the last renewal result. For operator-managed certificates, use **Replace certificate** with the PEM certificate chain and its matching private key. Cover the management name and the IDE, preview and repair wildcards. Distribute the issuing CA to clients if needed. [Browser trust and network access]({{ '/private-access/' | relative_url }})
 

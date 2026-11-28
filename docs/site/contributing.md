@@ -19,8 +19,10 @@ make ui-test build
 
 Use the Go version in `go.mod` and the Node version in `ui/package.json`. The build exports and embeds the UI in the Go controller. See the repository's Makefile and fixture setup for integration and browser checks.
 
-For a fresh AWS release test, use the checked-in CloudFormation template with verified release inputs. Choose private or public HTTPS in the same form. [AWS development workflow](https://github.com/jflatten/ShiftBox/tree/main/platform/development)
+## Testing the current source on AWS
 
-For templates with manual deployment phases, follow the [setup helper guide]({{ '/install/setup-helper/' | relative_url }}).
+For maintainers with access to the repository’s **aws-testing** environment, the **Deploy private AWS test from main** GitHub Actions workflow builds private artifacts from the selected commit on `main` and deploys a test stack in Ohio. Use the stack outputs for first login, verify the starter profiles and launch a workspace. Record the tested commit and clean up the test resources. [Private AWS test prerequisites, verification and cleanup](https://github.com/jflatten/ShiftBox/tree/main/platform/development#deploy-the-tip-of-main-from-github-actions)
+
+To test a published release, use its regional CloudFormation link. The same template supports private and public HTTPS. [Install a published ShiftBox release]({{ '/install/' | relative_url }})
 
 Branches and pull requests use normal CI. [ShiftBox architecture on main](https://github.com/jflatten/ShiftBox/blob/main/documentation/architecture/design-readback.md)

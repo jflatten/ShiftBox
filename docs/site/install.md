@@ -6,7 +6,7 @@ permalink: /install/
 
 # Install ShiftBox in an existing AWS VPC
 
-Create one CloudFormation stack, then finish setup in your browser. The stack runs the controller and PostgreSQL database on a shared host. When a developer launches a workspace later, the controller starts a separate private EC2 virtual machine for it.
+Create one CloudFormation stack, then finish setup in your browser. The stack prepares database TLS and obtains the managed browser certificate during the initial deployment. The controller and PostgreSQL run as separate ECS services on a shared EC2 host. Each developer workspace runs on its own private EC2 instance.
 
 ## Get the installation files
 
