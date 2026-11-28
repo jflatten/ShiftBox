@@ -66,6 +66,9 @@ func TestTemplateAPI(t *testing.T) {
 	mux.Handle("POST /api/v1/templates/{templateId}/revisions", &revise)
 	update := web.TemplateUpdateHandler(db, origin, func() time.Time { return now })
 	grant, revoke := web.TemplateGrantHandlers(db, origin, func() time.Time { return now })
+	readSharing, updateSharing := web.TemplateSharingHandlers(db, origin, func() time.Time { return now })
+	mux.Handle("GET /api/v1/templates/{templateId}/grants", &readSharing)
+	mux.Handle("PUT /api/v1/templates/{templateId}/grants", &updateSharing)
 	mux.Handle("PATCH /api/v1/templates/{templateId}", &update)
 	mux.Handle("POST /api/v1/templates/{templateId}/grants", &grant)
 	mux.Handle("DELETE /api/v1/templates/{templateId}/grants/{userId}", &revoke)
@@ -279,4 +282,31 @@ func TestTemplateAPI(t *testing.T) {
 		Scan(&auditCount); err != nil || auditCount != 2 {
 		t.Fatalf("template share audit count = %d, %v, want one grant and one revoke", auditCount, err)
 	}
+	// Launch-only recipients cannot enumerate the directory or change sharing.
+	// An administrator can grant a group on another user's project, and the
+	// owner sees the saved selection when reopening the sharing dialog.
+	group := uuid.NewString()
+	if _, err := db.ExecContext(ctx, "INSERT INTO user_groups(id,name) VALUES($1,'Reviewers')", group); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO user_group_members(group_id,user_id) VALUES($1,$2)", group, grantee); err != nil {
+		t.Fatal(err)
+	}
+	grantPath := projectPath + "/grants"
+	var sharing struct {
+		Version  string
+		GroupIDs []string
+	}
+	if err := json.Unmarshal(send(adminToken, "GET", grantPath, "", "", "", 200).Body.Bytes(), &sharing); err != nil {
+		t.Fatal(err)
+	}
+	mixed := `{"userIds":[],"groupIds":["` + group + `"],"version":"` + sharing.Version + `","acknowledgeProjectSecretExposure":true}`
+	send(adminToken, "PUT", grantPath, mixed, "", "", 204)
+	visible(granteeToken, "", true)
+	send(granteeToken, "GET", grantPath, "", "", "", 403)
+	send(granteeToken, "PUT", grantPath, mixed, "", "", 403)
+	if err := json.Unmarshal(request("GET", grantPath, "", "", "", 200).Body.Bytes(), &sharing); err != nil || len(sharing.GroupIDs) != 1 || sharing.GroupIDs[0] != group {
+		t.Fatalf("owner's reloaded sharing = %+v, %v, want group %s", sharing, err, group)
+	}
+
 }

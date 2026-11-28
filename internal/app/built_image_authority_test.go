@@ -252,3 +252,38 @@ func builtAuthorityExec(t *testing.T, ctx context.Context, tx *sql.Tx, query str
 		t.Fatalf("ExecContext(%s, %v) = %v, want success", query, args, err)
 	}
 }
+
+// TestSharedImageTransferRevocation keeps an overlapping group grant usable
+// and fences the active transfer as soon as its last launch grant disappears.
+func TestSharedImageTransferRevocation(t *testing.T) {
+	db := seedBuiltImageAuthority(t)
+	ctx := t.Context()
+	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		builtAuthorityExec(t, ctx, tx, "INSERT INTO user_groups(id,name) VALUES('review-group','Review group')")
+		builtAuthorityExec(t, ctx, tx, "INSERT INTO user_group_members(group_id,user_id) VALUES('review-group',$1)", builtAuthorityOwner)
+		builtAuthorityExec(t, ctx, tx, `INSERT INTO template_group_grants(template_id,group_id,can_launch,project_secret_warning_ack_at,granted_by,granted_at)
+			VALUES('project-first','review-group',1,'now','cache-project-owner','now')`)
+		builtAuthorityExec(t, ctx, tx, "UPDATE template_grants SET revoked_at='now' WHERE template_id='project-first'")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCurrentProjectAccess(ctx, db, builtAuthorityOwner, "project-first") {
+		t.Fatal("direct revocation closed access through the remaining group grant")
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM user_groups WHERE id='review-group'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		user, project string
+		allowed       bool
+	}{
+		{builtAuthorityOwner, "project-first", false},
+		{builtAuthorityOwner, "project-second", true},
+		{"cache-project-owner", "project-first", true},
+	} {
+		if got := hasCurrentProjectAccess(ctx, db, test.user, test.project); got != test.allowed {
+			t.Errorf("hasCurrentProjectAccess(%q, %q) = %t, want %t", test.user, test.project, got, test.allowed)
+		}
+	}
+}

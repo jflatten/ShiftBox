@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -70,11 +71,9 @@ func TemplateUpdateHandler(db *sql.DB, origin string, now func() time.Time) Auth
 func TemplateGrantHandlers(db *sql.DB, origin string, now func() time.Time) (AuthorizedHandler, AuthorizedHandler) {
 	grant := AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
-		Route: ManagementRoute{Method: http.MethodPost, Path: "/templates/{templateId}/grants", OperationID: "grantTemplateLaunch", Action: "template.share"},
-		Resolve: func(ctx context.Context, tx *sql.Tx, r *http.Request, _ auth.Principal) (AuthorizationTarget, error) {
-			resource, err := loadTemplateResource(ctx, tx, r.PathValue("templateId"))
-			return AuthorizationTarget{Action: "template.share", Resource: resource}, err
-		},
+		Route:   ManagementRoute{Method: http.MethodPost, Path: "/templates/{templateId}/grants", OperationID: "grantTemplateLaunch", Action: "template.share"},
+		Lookup:  serializedMembershipPrincipal(db),
+		Resolve: resolveTemplateSharing,
 		Apply: func(ctx context.Context, tx *sql.Tx, r *http.Request, actor auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
 			var input struct {
 				UserID      string `json:"userId"`
@@ -119,4 +118,53 @@ func TemplateGrantHandlers(db *sql.DB, origin string, now func() time.Time) (Aut
 
 func noContent() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+}
+
+// TemplateSharingHandlers let project managers review and replace explicit
+// account and group grants without exposing administrative account details.
+func TemplateSharingHandlers(db *sql.DB, origin string, now func() time.Time) (AuthorizedHandler, AuthorizedHandler) {
+	read := AuthorizedHandler{
+		DB: db, Origin: origin, Now: now,
+		Route:   ManagementRoute{Method: http.MethodGet, Path: "/templates/{templateId}/grants", OperationID: "getTemplateSharing", Action: "template.share"},
+		Resolve: resolveTemplateSharing,
+		Apply: func(ctx context.Context, tx *sql.Tx, _ *http.Request, _ auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
+			view, err := template.Sharing(ctx, tx, target.Resource.ID)
+			if err != nil {
+				return nil, err
+			}
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(view)
+			}), nil
+		},
+	}
+	update := read
+	update.Lookup = serializedMembershipPrincipal(db)
+	update.Route = ManagementRoute{Method: http.MethodPut, Path: "/templates/{templateId}/grants", OperationID: "updateTemplateSharing", Action: "template.share"}
+	update.Apply = func(ctx context.Context, tx *sql.Tx, r *http.Request, actor auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
+		var change template.SharingChange
+		if err := DecodeJSON(nil, r, &change, 1<<20); err != nil {
+			return nil, err
+		}
+		err := template.ReplaceLaunchRecipients(ctx, tx, target.Resource.ID, actor.User.ID, change, now())
+		switch {
+		case errors.Is(err, template.ErrInvalidInput):
+			return nil, Problem{Status: 400, Code: "template.grant_invalid", Title: "Review the user and group selections"}
+		case errors.Is(err, template.ErrAcknowledgmentRequired):
+			return nil, Problem{Status: 400, Code: "template.grant_acknowledgment_required", Title: "Acknowledge project secret access for new recipients"}
+		case errors.Is(err, template.ErrUnavailable):
+			return nil, Problem{Status: 409, Code: "template.grant_unavailable", Title: "Refresh the project and choose available recipients"}
+		case errors.Is(err, template.ErrVersionMismatch):
+			return nil, Problem{Status: 412, Code: "request.version_mismatch", Title: "Launch access changed. Reopen sharing to review the current selections"}
+		case err != nil:
+			return nil, err
+		}
+		return noContent(), nil
+	}
+	return read, update
+}
+
+func resolveTemplateSharing(ctx context.Context, tx *sql.Tx, r *http.Request, _ auth.Principal) (AuthorizationTarget, error) {
+	resource, err := loadTemplateResource(ctx, tx, r.PathValue("templateId"))
+	return AuthorizationTarget{Action: "template.share", Resource: resource}, err
 }

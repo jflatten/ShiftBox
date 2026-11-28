@@ -36,6 +36,7 @@ Email address, guest-supplied owner/template/scope values, provider display name
 | `secret.resolve` | No browser action | No browser action | Only an active authenticated guest; controller derives owner/template/organization and current launch authorization |
 | `git.manage` | Own Git authorization | Own Git authorization | Organization sign-in remains separate |
 | `git.resolve` | No browser action | No browser action | Only an active authenticated guest for the recorded workspace owner and covered repository |
+| `group.list` / `group.manage` | Never | Allowed | Group membership confers current project launch grants only |
 | `user.list` / `user.create` / `user.approve` / `user.disable` / `user.change_role` | Never | Allowed | Cannot remove the last usable administrator without the protected recovery invariant |
 | `user.reset_password` | Never | Active local accounts | Revokes sessions and browser grants, requires a password change, and preserves a usable administrator |
 | `notice.list` / `notice.read` / `notice.dismiss` | Allowed | Allowed | Dismissal never clears an active persistent condition or maintenance requirement |
@@ -77,11 +78,13 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `listTemplateCatalog` | `template.create` |
 | `updateTemplate` | `template.edit` or `template.archive` according to requested fields |
 | `createTemplateRevision` | `template.create_revision` |
-| `grantTemplateLaunch`, `revokeTemplateLaunch` | `template.share` |
+| `getTemplateSharing`, `updateTemplateSharing`, `grantTemplateLaunch`, `revokeTemplateLaunch` | `template.share` |
 | `listSecretMetadata`, `setSecret`, `deleteSecretOverride` | `secret.manage_user`, `secret.manage_template`, or `secret.manage_organization` from the requested scope |
 | `getGitAuthorization`, `beginGitAuthorization`, `completeGitAuthorization`, `revokeGitAuthorization` | `git.manage` for the state-bound current user |
 | `getGitHubAppSetup`, `beginGitHubAppSetup`, `completeGitHubAppRegistration`, `verifyGitHubAppInstallation`, `revokeGitHubAppInstallation` | `infrastructure.manage` |
 | `returnGitHubAppRegistration` | Same-origin browser redirect to Administration → Integrations. Credential exchange uses the administrator session and its one-use state on the protected POST. |
+| `listGroups` | `group.list` |
+| `createGroup`, `updateGroup`, `deleteGroup` | `group.manage` |
 | `listUsers`, `createLocalUser`, `updateMembership` | `user.list`, `user.create`, or the matching `user.approve` / `user.disable` / `user.change_role` action |
 | `resetLocalUserPassword` | `user.reset_password` |
 | `configureExternalIdentity` | `infrastructure.manage` |

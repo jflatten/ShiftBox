@@ -119,14 +119,16 @@ test('shares a project while preserving workspace and guest owner authority', as
       await templateAction(administrator, fixture.templateName, 'Share launch access');
       const share = administrator.getByRole('dialog', { name: 'Share launch access' });
       await expect(share.getByText(/authorized workspace code can retrieve project secrets/i)).toBeVisible();
-      await share.getByLabel('User ID').fill(memberSession.user.id);
-      const grant = share.getByRole('button', { name: 'Grant launch access' });
+      await share.getByRole('combobox', { name: 'Users', exact: true }).fill(fixture.member.email);
+      await share.getByRole('option', { name: new RegExp(fixture.member.email) }).click();
+      await share.getByRole('combobox', { name: 'Users' }).press('Escape');
+      const grant = share.getByRole('button', { name: 'Save changes' });
       await expect(grant).toBeDisabled();
       await share.getByRole('checkbox', { name: 'I acknowledge project secret access' }).check();
       await grant.click();
       await expect(share).toBeHidden();
       await templateAction(administrator, fixture.templateName, 'Share launch access');
-      await expect(share.getByRole('button', { name: `Revoke launch access for ${fixture.member.email}` })).toBeVisible();
+      await expect(share.getByRole('button', { name: new RegExp(`Remove .*${fixture.member.email}`) })).toBeVisible();
       await share.getByRole('button', { name: 'Cancel' }).click();
 
       await member.reload();
@@ -196,8 +198,9 @@ test('shares a project while preserving workspace and guest owner authority', as
       await administrator.getByLabel('Archived projects').check();
       await templateAction(administrator, fixture.templateName, 'Manage launch grants');
       const share = administrator.getByRole('dialog', { name: 'Share launch access' });
-      await share.getByRole('button', { name: `Revoke launch access for ${fixture.member.email}` }).click();
-      await expect(share.getByText('No launch grants.')).toBeVisible();
+      await share.getByRole('button', { name: new RegExp(`Remove .*${fixture.member.email}`) }).click();
+      await share.getByRole('button', { name: 'Save changes' }).click();
+      await expect(share).toBeHidden();
       await verifyGuestSecret(memberTerminal, projectOnlyKey, undefined);
       await verifyGuestSecret(memberTerminal, secretKey, values.organization);
 

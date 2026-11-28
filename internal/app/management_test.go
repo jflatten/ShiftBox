@@ -43,6 +43,7 @@ func TestManagementServices(t *testing.T) {
 		"createWorkspaceEntryGrant", "listWorkspaceConnectionGrants", "revokeWorkspaceConnectionGrant",
 		"getOperation", "streamOperationEvents", "listTemplates", "listTemplateCatalog", "createTemplate",
 		"createTemplateRevision", "updateTemplate", "grantTemplateLaunch", "revokeTemplateLaunch",
+		"listGroups", "createGroup", "updateGroup", "deleteGroup", "getTemplateSharing", "updateTemplateSharing",
 		"updateCapacityBudget", "updateKeepAlivePolicy", "createResourceProfile", "getInfrastructureStatus", "getBrowserCertificate", "replaceBrowserCertificate",
 		"listSecretMetadata", "setSecret", "deleteSecretOverride", "listUsers", "changeOwnPassword", "createLocalUser", "resetLocalUserPassword",
 		"getGitAuthorization", "beginGitAuthorization", "revokeGitAuthorization", "listMaintenanceCampaigns", "createMaintenanceCampaign"} {

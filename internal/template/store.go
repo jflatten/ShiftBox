@@ -32,8 +32,8 @@ func ResolveLaunchRevision(ctx context.Context, tx *sql.Tx, id string, revision 
 	var names string
 	err := tx.QueryRowContext(ctx, `SELECT t.owner_user_id,t.state,r.repository_url,COALESCE(r.repository_ref,''),
 		r.devcontainer_path,r.resource_profile_id,r.platform_artifact_id,COALESCE(r.network_policy_id,''),r.secret_names_json,
-		EXISTS(SELECT 1 FROM template_grants g
-			WHERE g.template_id=t.id AND g.user_id=$3 AND g.can_launch=1 AND g.revoked_at IS NULL)
+		EXISTS(SELECT 1 FROM effective_template_launch_grants g
+			WHERE g.template_id=t.id AND g.user_id=$3)
 		FROM project_templates t JOIN template_revisions r ON r.template_id=t.id
 		WHERE t.id=$1 AND r.revision=$2`, id, revision, user).
 		Scan(&result.Resource.OwnerID, &result.Resource.State, &result.RepositoryURL, &result.RepositoryRef,
@@ -82,7 +82,7 @@ func List(ctx context.Context, tx *sql.Tx, actor string, admin bool, state, curs
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(search)) + "%"
 	rows, err := tx.QueryContext(ctx, templateViewQuery+`
 		WHERE t.id>$1 AND t.state=$2 AND ($3 OR (t.state='active' AND (t.owner_user_id=$4 OR EXISTS (
-		  SELECT 1 FROM template_grants g WHERE g.template_id=t.id AND g.user_id=$4 AND g.can_launch=1 AND g.revoked_at IS NULL
+		  SELECT 1 FROM effective_template_launch_grants g WHERE g.template_id=t.id AND g.user_id=$4
 		))))
 		AND (LOWER(t.name) LIKE $6 ESCAPE '\' OR LOWER(r.repository_url) LIKE $6 ESCAPE '\')
 		ORDER BY t.id LIMIT $5`, cursor, state, admin, actor, limit+1, pattern)

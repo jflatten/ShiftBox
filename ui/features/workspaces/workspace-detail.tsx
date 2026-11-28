@@ -15,14 +15,14 @@ import { WorkspaceConnectionGrants } from './connection-grants';
 import { WorkspaceKeepAlive } from './keep-alive';
 import { WorkspaceImageCache } from './workspace-image-cache';
 import { WorkspaceLogs } from './workspace-logs';
-import { availableWorkspaceCommands, openWorkspaceEntry, useWorkspaceCommand, useWorkspaceDetail, type WorkspaceService } from './workspace-commands';
+import { availableWorkspaceCommands, openWorkspaceEntry, useWorkspaceCommand, useWorkspaceDetail, workspaceDetailOptions, type WorkspaceService } from './workspace-commands';
 
 const probeNames = { 'code-server': 'Code-server' } satisfies Record<NonNullable<Workspace['probes']>[number]['id'], string>;
 
 export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; userId: string; csrfToken: string; admin: boolean }) {
   const unavailable = useControllerUnavailable();
   const client = useQueryClient();
-  const workspace = useWorkspaceDetail(id);
+  const workspace = useWorkspaceDetail(id, userId);
   const readUnavailable = workspace.error instanceof ControllerUnavailableError;
   const data = !workspace.isError || readUnavailable ? workspace.data : undefined;
   const repairDescriptionId = useId();
@@ -41,7 +41,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
   const { run: requestAction, submitting, error, setError } = useWorkspaceCommand(data, csrfToken, workspace.refetch,
     (action, acceptedId, trigger) => {
       if (action === 'start') {
-        client.setQueryData<Workspace>(['workspaces', 'detail', id], current =>
+        client.setQueryData<Workspace>(workspaceDetailOptions(id, userId).queryKey, current =>
           current ? { ...current, launchOperationId: acceptedId } : current);
       }
       progressFocus.current = { id: acceptedId, trigger };
@@ -410,7 +410,7 @@ function useWorkspaceProgress(workspaceId: string, operationId: string | undefin
       onFinished?.(false);
       void client.invalidateQueries({ queryKey: ['workspaces', 'list'] });
     }
-    if (finished || lastVerifiedStep || lastTimedOutStep) void client.invalidateQueries({ queryKey: ['workspaces', 'detail', workspaceId], exact: true });
+    if (finished || lastVerifiedStep || lastTimedOutStep) void client.invalidateQueries({ queryKey: ['workspaces', 'detail', workspaceId] });
   }, [client, lastTimedOutStep, lastVerifiedStep, onFinished, state, workspaceId]);
   return operation;
 }

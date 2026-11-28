@@ -38,6 +38,7 @@ function mockMenuLayout() {
 }
 
 afterEach(() => {
+  window.sessionStorage.clear();
   jest.useRealTimers();
   jest.restoreAllMocks();
   globalThis.fetch = originalFetch;
@@ -474,7 +475,7 @@ test('retries workspace list domain errors and distinguishes filtered empty resu
   expect(await screen.findByText('No workspaces yet.')).toBeVisible();
   await user.selectOptions(screen.getByLabelText('Current state'), 'unreachable');
   expect(await screen.findByText('No workspaces match this filter.')).toBeVisible();
-  await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+  await user.click(screen.getByRole('button', { name: 'Clear all' }));
   expect(screen.getByLabelText('Current state')).toHaveValue('');
 });
 
@@ -1365,4 +1366,97 @@ test('switches inventory progress to shutdown when a deployment is stopped', asy
   await user.click(stop);
   const workflow = within(await screen.findByRole('dialog', { name: 'Workspace operation' }));
   expect(await workflow.findByRole('button', { name: 'Stop workspace: In progress' })).toBeVisible();
+});
+
+// An admin can identify both owners, narrow the server query from a later page,
+// then clear the filter and see other people's workspaces again.
+test('shows workspace owners and filters the administrator inventory before pagination', async () => {
+  const own = { ...workspace, id: 'own', name: 'Admin workspace', ownerId: 'admin' };
+  const other = { ...workspace, ownerName: 'Member One' };
+  globalThis.fetch = jest.fn(async input => {
+    if (input === '/api/v1/session') return json({ ...session, user: { id: 'admin', role: 'administrator' } });
+    const query = new URL(String(input), 'https://management.test').searchParams;
+    return json({ items: query.get('owner') === 'admin' ? [own] : [own, other], nextCursor: query.has('cursor') ? null : 'next' });
+  });
+  const user = userEvent.setup();
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  const table = within(await screen.findByRole('table', { name: 'Workspaces' }));
+  expect(table.getAllByRole('columnheader').slice(0, 3).map(header => header.textContent)).toEqual(['Workspace', 'Owner', 'State']);
+  expect(table.getByRole('row', { name: /Admin workspace/ })).toHaveTextContent('You');
+  expect(table.getByRole('row', { name: /Example workspace/ })).toHaveTextContent('Member One');
+  await user.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByText('Page 2');
+  await user.click(screen.getByRole('checkbox', { name: 'Only my workspaces' }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/v1/workspaces?owner=admin&excludeDeleted=true', expect.anything()));
+  expect(screen.getByText('Page 1')).toBeVisible();
+  expect(screen.queryByRole('link', { name: 'Example workspace' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Clear all' }));
+  expect(await screen.findByRole('link', { name: 'Example workspace' })).toBeVisible();
+});
+
+// Members already receive their own inventory and need neither admin control.
+test('keeps workspace ownership controls out of the member table', async () => {
+  globalThis.fetch = jest.fn(async input => json(input === '/api/v1/session' ? session : { items: [workspace], nextCursor: null }));
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  await screen.findByRole('table', { name: 'Workspaces' });
+  expect(screen.queryByRole('columnheader', { name: 'Owner' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: 'Only my workspaces' })).not.toBeInTheDocument();
+});
+
+// Service sorting must reach rows beyond the first controller page and must
+// leave the row action menu closed while it compares service availability.
+test('sorts services across controller pages, then restores normal server pagination', async () => {
+  const later = { ...workspace, id: 'later', name: 'Later workspace', services: ['code-server'] };
+  globalThis.fetch = jest.fn(async input => {
+    if (input === '/api/v1/session') return json(session);
+    const url = new URL(String(input), 'https://management.test');
+    if (url.pathname !== '/api/v1/workspaces') throw new Error('Unexpected detail or mutation request');
+    return json(url.searchParams.has('cursor') ? { items: [later], nextCursor: null } : { items: [workspace], nextCursor: 'more' });
+  });
+  const user = userEvent.setup();
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  await screen.findByRole('link', { name: 'Example workspace' });
+  const sort = screen.getByRole('button', { name: 'Sort by Services' });
+  await user.click(sort);
+  await screen.findByRole('link', { name: 'Later workspace' });
+  expect(screen.getByRole('columnheader', { name: 'Services' })).toHaveAttribute('aria-sort', 'ascending');
+  expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+  await user.click(sort);
+  await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Services' })).toHaveAttribute('aria-sort', 'descending'));
+  await user.click(sort);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled());
+  expect(screen.queryByRole('link', { name: 'Later workspace' })).not.toBeInTheDocument();
+});
+
+// Toolbar and drawer changes share one count and restore their controls when
+// dismissed. Hiding deleted workspaces also clears a now-ineligible Deleted state.
+test('keeps applied filters synchronized with the inventory controls', async () => {
+  globalThis.fetch = jest.fn(async input => String(input) === '/api/v1/session'
+    ? json({ ...session, user: { id: 'admin', role: 'administrator' } })
+    : json({ items: [], nextCursor: null }));
+  const user = userEvent.setup();
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  const current = await screen.findByLabelText('Current state');
+  await user.click(screen.getByLabelText('Only my workspaces'));
+  await user.click(screen.getByLabelText('Show deleted workspaces'));
+  await user.selectOptions(current, 'deleted');
+  await user.click(screen.getByRole('button', { name: 'Column filters' }));
+  await user.selectOptions(screen.getByLabelText('Available action'), 'start');
+  await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+  expect(screen.getByText('Applied filters (4)')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Remove Show deleted workspaces' }));
+  expect(current).toHaveValue('');
+  expect(screen.getByLabelText('Show deleted workspaces')).not.toBeChecked();
+  expect(screen.getByText('Applied filters (2)')).toBeVisible();
+  const removeAction = screen.getByRole('button', { name: 'Remove Available action · Start' });
+  removeAction.focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByRole('button', { name: 'Remove Only my workspaces' })).toHaveFocus();
+  await user.click(screen.getByRole('button', { name: 'Column filters' }));
+  expect(screen.getByLabelText('Available action')).toHaveValue('');
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await user.click(screen.getByRole('button', { name: 'Clear all' }));
+  expect(screen.getByLabelText('Only my workspaces')).not.toBeChecked();
+  expect(screen.queryByRole('list', { name: 'Applied filters' })).toBeNull();
+  expect(current).toHaveFocus();
 });

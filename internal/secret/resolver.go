@@ -50,7 +50,7 @@ func workspaceSecretScopes(ctx context.Context, tx *sql.Tx, workspace string, ge
 	err := tx.QueryRowContext(ctx, `SELECT w.installation_id,w.owner_user_id,w.template_id,EXISTS(
 		SELECT 1 FROM project_templates t WHERE t.id=w.template_id
 		  AND (t.owner_user_id=w.owner_user_id OR u.role='administrator' OR EXISTS (
-		    SELECT 1 FROM template_grants g WHERE g.template_id=t.id AND g.user_id=u.id AND g.can_launch=1 AND g.revoked_at IS NULL
+		    SELECT 1 FROM effective_template_launch_grants g WHERE g.template_id=t.id AND g.user_id=u.id
 		  ))
 		) FROM workspaces w JOIN installations i ON i.id=w.installation_id JOIN users u ON u.id=w.owner_user_id
 		WHERE w.id=$1 AND w.generation=$2 AND w.provider_instance_id IS NOT NULL

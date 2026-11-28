@@ -3348,3 +3348,23 @@ This checkpoint does not itself change the goal status.
 - [X] T153 Remove the retired CPU and idle-IDE activity paths while accepting legacy config and guest poll fields.
 - [X] T154 Test the mount and TLS scripts from the deployed CloudFormation template and retire duplicate scripts, unused renderer code and the repeated CI invocation.
 - [X] T155 Remove unused UI dependencies and directory placeholders, move the asset mapping to the branding guide, and verify the exported UI.
+
+## User groups and project launch sharing
+
+- [X] T156 [P] Add persistent groups, membership, administrator CRUD and validation for both database profiles.
+- [X] T157 [P] Add atomic user and group launch sharing and resolve effective permissions for project discovery, launch and project secrets.
+- [X] T158 [P] Add Administration → Groups and the user and group selectors to Share launch access, with browser coverage.
+- [X] T159 Verify the release source, upgrade and deploy sbtest-main in Ohio, and verify signed-in save/reload and cleanup.
+
+## Workspace ownership in the administrator inventory
+
+- [X] T160 Show the workspace owner directly after Workspace, add an administrator-only filter for the signed-in owner's workspaces, and verify on sbtest-main.
+
+## Workspace inventory sorting and filtering
+
+- [X] T161 [P] Support typed, authorized inventory filtering and stable sorting across controller pages.
+- [X] T162 [P] Add Carbon-style sortable headers and an accessible toolbar with field-specific filters.
+- [X] T163 [P] Resolve live service and available-command values for cross-page filtering and sorting.
+- [X] T164 Integrate the workspace inventory, verify compound queries and reload behavior, and verify the review deployment.
+- [X] T165 Keep applied filter labels on one line, wrap whole chips across rows, and verify Stopped and Start in Chrome on sbtest-main.
+- [X] T166 Unify toolbar and drawer filters in a dismissible Applied filters row, deploy to sbtest-main, and verify in Chrome.

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { ControllerUnavailableError, readControllerJSON, readProblem } from '../../lib/api-problem';
 import { controllerPollInterval, controllerReadOptions } from '../../lib/query-client';
 import type { Workspace } from './workspace';
@@ -7,17 +7,23 @@ import type { Workspace } from './workspace';
 export type WorkspaceAction = 'start' | 'stop' | 'rebuild' | 'repair' | 'retry' | 'delete' | 'update';
 export type WorkspaceService = 'ide' | 'repair' | `preview-${number}`;
 
-export function useWorkspaceDetail(id: string, enabled = true) {
-  return useQuery<Workspace>({
-    queryKey: ['workspaces', 'detail', id],
+export function workspaceDetailOptions(id: string, accountId: string) {
+  return queryOptions({
+    queryKey: ['workspaces', 'detail', id, accountId],
     ...controllerReadOptions,
+    queryFn: ({ signal }) => readControllerJSON<Workspace>('/api/v1/workspaces/' + encodeURIComponent(id), { signal, cache: 'no-store' }),
+  });
+}
+
+export function useWorkspaceDetail(id: string, accountId: string, enabled = true) {
+  return useQuery({
+    ...workspaceDetailOptions(id, accountId),
     enabled,
     refetchInterval: query => {
       const workspace = query.state.data;
       if (query.state.error instanceof ControllerUnavailableError) return controllerPollInterval;
       return workspace?.desiredState === 'deleted' && workspace.observedState === 'deleted' ? false : controllerPollInterval;
     },
-    queryFn: ({ signal }) => readControllerJSON<Workspace>('/api/v1/workspaces/' + encodeURIComponent(id), { signal, cache: 'no-store' }),
   });
 }
 

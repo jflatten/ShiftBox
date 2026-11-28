@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { ActionIcon, Code, Group, Modal, Stack, Text, Tooltip, VisuallyHidden } from '@mantine/core';
 import { useClipboard } from '@mantine/hooks';
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 
 const sshLabel = 'Connect with SSH';
 const copyLabel = 'Copy SSH command';
 const tooltipEvents = { hover: true, focus: true, touch: false };
 
-export function WorkspaceSSHService({ workspaceId, accountId }: { workspaceId: string; accountId: string }) {
-  const alias = useQuery({
+export function workspaceSSHOptions(workspaceId: string, accountId: string) {
+  return queryOptions({
     queryKey: ['workspaces', 'ssh', accountId, workspaceId],
-    refetchInterval: 30_000,
+    staleTime: 30_000,
+    networkMode: 'always',
     queryFn: async ({ signal }): Promise<string | null> => {
       const params = new URLSearchParams({ workspace: workspaceId, account: accountId });
       const options = {
@@ -24,11 +25,16 @@ export function WorkspaceSSHService({ workspaceId, accountId }: { workspaceId: s
         const alias = status?.alias;
         return typeof alias === 'string' && /^shiftbox-[a-z0-9-]{1,54}$/.test(alias) && alias === alias.trim() ? alias : null;
       } catch {
+        signal.throwIfAborted();
         // The local helper is optional. Its absence leaves other services available.
         return null;
       }
     },
   });
+}
+
+export function WorkspaceSSHService({ workspaceId, accountId }: { workspaceId: string; accountId: string }) {
+  const alias = useQuery({ ...workspaceSSHOptions(workspaceId, accountId), refetchInterval: 30_000 });
   return alias.data ? <SSHCommand key={alias.data} command={`ssh ${alias.data}`} /> : null;
 }
 

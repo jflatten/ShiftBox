@@ -460,8 +460,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
+        get: operations["getTemplateSharing"];
+        put: operations["updateTemplateSharing"];
         post: operations["grantTemplateLaunch"];
         delete?: never;
         options?: never;
@@ -544,6 +544,38 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listGroups"];
+        put?: never;
+        post: operations["createGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/groups/{groupId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["updateGroup"];
+        post?: never;
+        delete: operations["deleteGroup"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1175,6 +1207,38 @@ export interface components {
              */
             recoveryReviewId?: string;
         };
+        RecipientIds: string[];
+        SharingOption: {
+            /** Format: uuid */
+            value: string;
+            label: string;
+        };
+        ProjectSharing: {
+            users: components["schemas"]["SharingOption"][];
+            groups: components["schemas"]["SharingOption"][];
+            userIds: components["schemas"]["RecipientIds"];
+            groupIds: components["schemas"]["RecipientIds"];
+            version: string;
+        };
+        ProjectSharingUpdate: {
+            userIds: components["schemas"]["RecipientIds"];
+            groupIds: components["schemas"]["RecipientIds"];
+            version: string;
+            /** @description Required to be true when adding recipients */
+            acknowledgeProjectSecretExposure?: boolean;
+        };
+        GroupInput: {
+            name: string;
+            memberIds: string[];
+        };
+        UserGroup: components["schemas"]["GroupInput"] & {
+            /** Format: uuid */
+            id: string;
+            version: number;
+        };
+        GroupList: {
+            items: components["schemas"]["UserGroup"][];
+        };
         User: {
             /** Format: uuid */
             id: string;
@@ -1203,6 +1267,8 @@ export interface components {
             name?: string;
             /** Format: uuid */
             ownerId: string;
+            /** @description Workspace owner display name or primary email. */
+            ownerName?: string;
             /** Format: uuid */
             templateId: string;
             templateRevision: number;
@@ -1820,6 +1886,7 @@ export interface components {
         Cursor: string;
         WorkspaceId: string;
         OperationId: string;
+        GroupId: string;
         TemplateId: string;
         UserId: string;
         ReviewId: string;
@@ -2254,6 +2321,33 @@ export interface operations {
             query?: {
                 owner?: string;
                 state?: string;
+                /** @description Sort the entire authorized inventory. Ties use workspace ID ascending. Unknown activity sorts last in either direction. */
+                sortBy?: "name" | "owner" | "state" | "cpu" | "memory" | "disk" | "activity";
+                /** @description The direction of the selected sort. Without sortBy the inventory uses workspace ID ascending. */
+                direction?: "asc" | "desc";
+                /** @description Case-insensitive substring of the workspace display name. */
+                name?: string;
+                /** @description Case-insensitive substring of the owner's display name or email. */
+                ownerName?: string;
+                minCpu?: number;
+                maxCpu?: number;
+                /** @description Minimum memory in MiB (inclusive). */
+                minMemory?: number;
+                /** @description Maximum memory in MiB (inclusive). */
+                maxMemory?: number;
+                /** @description Minimum disk size in MiB (inclusive). */
+                minDisk?: number;
+                /** @description Maximum disk size in MiB (inclusive). */
+                maxDisk?: number;
+                /** @description Inclusive last activity timestamp. */
+                activityFrom?: string;
+                /** @description Exclusive last activity timestamp. */
+                activityBefore?: string;
+                /** @description Select workspaces without recorded activity. Use independently of the date range. */
+                activityMissing?: boolean;
+                /** @description Match the next lifecycle transition. */
+                nextState?: components["schemas"]["WorkspaceLifecycleMilestone"] | "failed";
+                lifecycleMode?: "settled" | "transitioning" | "timed_out" | "failed";
                 /** @description Match the current lifecycle chip before pagination. */
                 lifecycleState?: components["schemas"]["WorkspaceLifecycleMilestone"];
                 /** @description Exclude workspaces with confirmed observed state deleted before pagination. In-progress deletion remains visible. */
@@ -2719,6 +2813,56 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getTemplateSharing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available recipients and current direct selections for the project manager */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSharing"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateTemplateSharing: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                templateId: components["parameters"]["TemplateId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectSharingUpdate"];
+            };
+        };
+        responses: {
+            /** @description Saved user and group launch grants */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     grantTemplateLaunch: {
         parameters: {
             query?: never;
@@ -2943,6 +3087,108 @@ export interface operations {
             303: {
                 headers: {
                     Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description User groups and their current members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createGroup: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupInput"];
+            };
+        };
+        responses: {
+            /** @description Created user group */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserGroup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateGroup: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                groupId: components["parameters"]["GroupId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupInput"];
+            };
+        };
+        responses: {
+            /** @description Updated group name and membership */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserGroup"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteGroup: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                groupId: components["parameters"]["GroupId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted group and removed group launch grants */
+            204: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content?: never;

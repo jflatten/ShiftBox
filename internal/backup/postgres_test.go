@@ -170,3 +170,24 @@ func TestPostgresCheckpointDrainsDexWriter(t *testing.T) {
 		t.Fatal("checkpoint passed while an existing Dex writer still held its transaction")
 	}
 }
+
+// TestDumpTargetUsesControllerCA verifies that backups on a one-pass AWS
+// installation use the same database trust roots as the active controller.
+func TestDumpTargetUsesControllerCA(t *testing.T) {
+	for _, tc := range []struct{ name, environment, query, want string }{
+		{"one-pass", "/run/database/ca.pem", "", "/run/database/ca.pem"},
+		{"explicit", "/run/database/ca.pem", "&sslrootcert=/custom.pem", "/custom.pem"},
+		{"system roots", "", "", "system"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PGSSLROOTCERT", tc.environment)
+			target, err := parseDumpTarget("postgres://app:fixture@db.test/shiftbox?sslmode=verify-full"+tc.query, "shiftbox", "application.dump")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := target.uri.Query().Get("sslrootcert"); got != tc.want {
+				t.Errorf("parseDumpTarget(%s) root certificate = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+}

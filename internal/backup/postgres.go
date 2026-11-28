@@ -156,7 +156,13 @@ func parseDumpTarget(raw, schema, filename string) (dumpTarget, error) {
 		return dumpTarget{}, invalid
 	}
 	if q.Get("sslrootcert") == "" {
-		q.Set("sslrootcert", "system")
+		// Native dump tools receive an explicit CA after their ambient PG
+		// settings are cleared. Match the controller's libpq CA selection.
+		roots := os.Getenv("PGSSLROOTCERT")
+		if roots == "" {
+			roots = "system"
+		}
+		q.Set("sslrootcert", roots)
 	}
 	if q.Get("connect_timeout") == "" {
 		q.Set("connect_timeout", "5")

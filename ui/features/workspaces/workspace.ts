@@ -11,6 +11,7 @@ export interface Workspace {
   id: string;
   name?: string;
   ownerId: string;
+  ownerName?: string;
   templateId: string;
   templateRevision: number;
   platformRelease: string;

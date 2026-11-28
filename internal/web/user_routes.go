@@ -21,20 +21,25 @@ type membershipChange struct {
 	State *string `json:"membershipState"`
 }
 
+// serializedMembershipPrincipal orders authority checks with concurrent role,
+// group membership, and project-sharing changes before authorizing a mutation.
+func serializedMembershipPrincipal(db *sql.DB) func(context.Context, *sql.Tx, string) (auth.Principal, error) {
+	store := auth.NewStore(db)
+	return func(ctx context.Context, tx *sql.Tx, token string) (auth.Principal, error) {
+		if _, err := tx.ExecContext(ctx, "UPDATE installations SET version=version WHERE singleton=1"); err != nil {
+			return auth.Principal{}, err
+		}
+		return store.Principal(ctx, tx, token)
+	}
+}
+
 // UpdateMembershipHandler applies versioned membership and role changes.
 func UpdateMembershipHandler(db *sql.DB, origin string, now func() time.Time, registry *proxy.Registry, journal *operation.Journal) AuthorizedHandler {
 	store := auth.NewStore(db)
 	return AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
-		Route: ManagementRoute{Method: http.MethodPatch, Path: "/admin/users/{userId}", OperationID: "updateMembership", Resolver: "membership_update"},
-		Lookup: func(ctx context.Context, tx *sql.Tx, token string) (auth.Principal, error) {
-			// Serialize role changes before reading actor authority or checking
-			// that an administrator will remain available.
-			if _, err := tx.ExecContext(ctx, "UPDATE installations SET version=version WHERE singleton=1"); err != nil {
-				return auth.Principal{}, err
-			}
-			return store.Principal(ctx, tx, token)
-		},
+		Route:  ManagementRoute{Method: http.MethodPatch, Path: "/admin/users/{userId}", OperationID: "updateMembership", Resolver: "membership_update"},
+		Lookup: serializedMembershipPrincipal(db),
 		Resolve: func(_ context.Context, _ *sql.Tx, r *http.Request, _ auth.Principal) (AuthorizationTarget, error) {
 			id := r.PathValue("userId")
 			if !ValidUUID(id) {

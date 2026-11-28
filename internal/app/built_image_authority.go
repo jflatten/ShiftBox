@@ -131,23 +131,30 @@ func fenceBuiltImageRevocation(handler web.AuthorizedHandler, registry *proxy.Re
 			return nil, err
 		}
 		var userID, projectID string
+		recheckSharing := false
 		switch handler.Route.OperationID {
 		case "revokeGitAuthorization":
 			userID = principal.User.ID
+		case "updateGroup", "deleteGroup":
+			recheckSharing = true
+		case "updateTemplateSharing":
+			projectID, recheckSharing = target.Resource.ID, true
 		case "revokeTemplateLaunch":
+			recheckSharing = true
 			userID, projectID = r.PathValue("userId"), target.Resource.ID
 		case "updateTemplate":
 			if target.Action == "template.archive" {
 				projectID = target.Resource.ID
 			}
 		}
-		if userID == "" && projectID == "" {
+		if userID == "" && projectID == "" && !recheckSharing {
 			return response, nil
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			err := registry.CloseMatching(func(scope proxy.Scope) bool {
 				return scope.BuiltImageGeneration > 0 &&
-					(userID == "" || scope.UserID == userID) && (projectID == "" || scope.ProjectID == projectID)
+					(userID == "" || scope.UserID == userID) && (projectID == "" || scope.ProjectID == projectID) &&
+					(!recheckSharing || !hasCurrentProjectAccess(r.Context(), handler.DB, scope.UserID, scope.ProjectID))
 			})
 			if err != nil {
 				web.WriteProblem(w, web.RequestID(r.Context()), err)
@@ -157,4 +164,16 @@ func fenceBuiltImageRevocation(handler web.AuthorizedHandler, registry *proxy.Re
 		}), nil
 	}
 	return handler
+}
+
+// hasCurrentProjectAccess rechecks active transfers after membership or grants
+// change. Owners, administrators and users with another grant keep their access.
+func hasCurrentProjectAccess(ctx context.Context, db *sql.DB, user, project string) bool {
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_templates t JOIN users u ON u.id=$1
+		WHERE t.id=$2 AND t.state='active' AND u.membership_state='active'
+		AND (u.role='administrator' OR t.owner_user_id=u.id OR EXISTS (
+			SELECT 1 FROM effective_template_launch_grants g WHERE g.user_id=u.id AND g.template_id=t.id)))`,
+		user, project).Scan(&allowed)
+	return err == nil && allowed
 }

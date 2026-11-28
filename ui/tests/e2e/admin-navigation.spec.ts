@@ -37,7 +37,7 @@ for (const width of [1280, 390]) {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname.endsWith('/session')) return route.fulfill({ json: {
         user: { id: 'admin', role: 'administrator' }, mode: 'normal', installationState: 'active', csrfToken: 'fixture',
-        permissions: ['notice.list', 'infrastructure.view', 'user.list', 'audit.list', 'backup.create'],
+        permissions: ['notice.list', 'infrastructure.view', 'user.list', 'group.list', 'audit.list', 'backup.create'],
       } });
       if (pathname.endsWith('/audit') || pathname.endsWith('/notices')) return route.fulfill({ json: [] });
       if (pathname.endsWith('/users')) return route.fulfill({ json: [] });
@@ -48,7 +48,7 @@ for (const width of [1280, 390]) {
     const nav = page.getByRole('navigation', { name: 'Main navigation' });
     const group = nav.getByRole('button', { name: 'Administration' });
     await expect(group).toHaveAttribute('aria-expanded', 'true');
-    for (const label of ['Notices', 'Infrastructure', 'Users', 'Audit', 'Backup & Recovery']) {
+    for (const label of ['Notices', 'Infrastructure', 'Users', 'Groups', 'Audit', 'Backup & Recovery']) {
       await expect(nav.getByRole('link', { name: label })).toBeVisible();
     }
     await expect(nav.getByRole('link', { name: 'Audit' })).toHaveAttribute('aria-current', 'page');

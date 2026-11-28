@@ -19,6 +19,12 @@ const project = { id: 'template', ownerId: 'owner', name: 'Sample', state: 'acti
   currentRevision: 2, repositoryUrl: 'https://github.com/example/sample', resourceProfileId: 'small',
   platformArtifactId: 'platform', launchGrants: [] };
 const memberID = 'a1234567-1234-4321-8765-123456789abc';
+const groupID = 'eng';
+const selection = {
+  users: [{ value: memberID, label: 'member@example.test' }],
+  groups: [{ value: groupID, label: 'Engineering' }],
+  userIds: [], groupIds: [], version: 'first',
+};
 const fixture = (role: string, fetch: (path: string, init?: RequestInit) => unknown) => {
   globalThis.fetch = jest.fn(async (path: string, init?: RequestInit) => {
     const data = path === '/api/v1/session'
@@ -44,22 +50,25 @@ test('explains when no platform image is available', async () => {
 // A template owner must explicitly acknowledge project secret access
 // before a grant can be submitted. Members never get the archive filter.
 test('requires project secret acknowledgement when sharing a project', async () => {
-  fixture('member', path => path === '/api/v1/templates' ? { items: [project] } : null);
+  fixture('member', path => path.endsWith('/grants') ? selection : { items: [project] });
   const user = userEvent.setup();
   render(<Providers><Templates /></Providers>);
   await user.click(await screen.findByRole('button', { name: 'Actions for Sample' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Share launch access' }));
   const dialog = screen.getByRole('dialog', { name: 'Share launch access' });
-  expect(within(dialog).getByText(/workspace code can retrieve project secrets/i)).toBeVisible();
-  const submit = within(dialog).getByRole('button', { name: 'Grant launch access' });
-  await user.type(within(dialog).getByLabelText('User ID'), memberID);
+  expect(await within(dialog).findByText(/workspace code can retrieve project secrets/i)).toBeVisible();
+  const submit = within(dialog).getByRole('button', { name: 'Save changes' });
+  await user.click(await within(dialog).findByRole('combobox', { name: 'Users' }));
+  await user.click(await screen.findByRole('option', { name: 'member@example.test' }));
+  await user.click(within(dialog).getByRole('combobox', { name: 'Groups' }));
+  await user.click(await screen.findByRole('option', { name: 'Engineering' }));
   expect(submit).toBeDisabled();
   await user.click(within(dialog).getByRole('checkbox', { name: 'I acknowledge project secret access' }));
   await user.click(submit);
   expect(globalThis.fetch).toHaveBeenCalledWith('/api/v1/templates/template/grants', expect.objectContaining({
-    method: 'POST',
-    headers: expect.objectContaining({ 'Idempotency-Key': expect.any(String), 'X-CSRF-Token': 'fixture' }),
-    body: JSON.stringify({ userId: memberID, acknowledgeProjectSecretExposure: true }),
+    method: 'PUT',
+    headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture' }),
+    body: JSON.stringify({ userIds: [memberID], groupIds: [groupID], version: 'first', acknowledgeProjectSecretExposure: true }),
   }));
   expect(screen.queryByRole('switch', { name: 'Archived projects' })).not.toBeInTheDocument();
 });
@@ -128,25 +137,21 @@ test('creates a new revision from the reviewed project', async () => {
   expect(JSON.parse(body)).toMatchObject({ resourceProfileId: 'small', platformArtifactId: 'next-platform' });
 });
 
-// A template manager can revoke a previously granted user's access from
-// the server's list. Revocation waits for an explicit click.
-test('revokes an existing launch grant from the sharing dialog', async () => {
-  let grants = [{ userId: memberID, email: 'member@example.test' }];
-  fixture('member', (path, init) => {
-    if (path.endsWith(memberID) && init?.method === 'DELETE') {
-      grants = [];
-      return null;
-    }
-    return { items: [{ ...project, launchGrants: grants }] };
+// Removing the last direct grant from an archived project preserves its group
+// grant and requires no acknowledgement of new secret access.
+test('removes an archived project grant while preserving remaining recipients', async () => {
+  fixture('administrator', path => {
+    if (path.endsWith('/grants')) return { ...selection, userIds: [memberID], groupIds: [groupID] };
+    return { items: [{ ...project, state: 'archived' }] };
   });
   const user = userEvent.setup();
   render(<Providers><Templates /></Providers>);
   await user.click(await screen.findByRole('button', { name: 'Actions for Sample' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Share launch access' }));
-  expect(screen.getByText('member@example.test')).toBeVisible();
-  await user.click(screen.getByRole('button', { name: 'Revoke launch access for member@example.test' }));
-  expect(globalThis.fetch).toHaveBeenCalledWith('/api/v1/templates/template/grants/' + memberID, expect.objectContaining({
-    method: 'DELETE', headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture' }),
+  await user.click(await screen.findByRole('menuitem', { name: 'Manage launch grants' }));
+  const dialog = screen.getByRole('dialog', { name: 'Share launch access' });
+  await user.click(await within(dialog).findByRole('button', { name: 'Remove member@example.test' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+  expect(globalThis.fetch).toHaveBeenCalledWith('/api/v1/templates/template/grants', expect.objectContaining({
+    method: 'PUT', body: JSON.stringify({ userIds: [], groupIds: [groupID], version: 'first', acknowledgeProjectSecretExposure: false }),
   }));
-  expect(await screen.findByText('No launch grants.')).toBeVisible();
 });

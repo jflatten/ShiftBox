@@ -46,6 +46,8 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	getOperation, streamEvents := web.OperationHandlers(db, origin, now, journal, registry)
 	listTemplates, createTemplate, reviseTemplate := web.TemplateHandlers(db, origin, now, uuid.NewString)
 	grantTemplate, revokeTemplate := web.TemplateGrantHandlers(db, origin, now)
+	readSharing, updateSharing := web.TemplateSharingHandlers(db, origin, now)
+	updateSharing = fenceBuiltImageRevocation(updateSharing, registry)
 	revokeTemplate = fenceBuiltImageRevocation(revokeTemplate, registry)
 	updateTemplate := fenceBuiltImageRevocation(web.TemplateUpdateHandler(db, origin, now), registry)
 	budget, resourceProfile := web.CapacityHandlers(db, origin, now, uuid.NewString, launchPolicy)
@@ -74,6 +76,12 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	for _, handler := range web.ResourceProfileHandlers(db, origin, now, launchPolicy) {
 		handlers[handler.Route.OperationID] = handler
 	}
+	for _, handler := range web.GroupHandlers(db, origin, now) {
+		if handler.Route.OperationID == "updateGroup" || handler.Route.OperationID == "deleteGroup" {
+			handler = fenceBuiltImageRevocation(handler, registry)
+		}
+		handlers[handler.Route.OperationID] = handler
+	}
 	var passwordChange sync.Mutex
 	listConnectionGrants, revokeConnectionGrant := web.WorkspaceConnectionGrantHandlers(db, origin, now, registry)
 	for _, handler := range []web.AuthorizedHandler{
@@ -96,7 +104,7 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 		web.ListAuditEventsHandler(db, origin, now),
 		publishNotice, listNotices, noticeReceipt, listMaintenance, createMaintenance,
 		web.UpdateMembershipHandler(db, origin, now, registry, journal),
-		updateTemplate, grantTemplate, revokeTemplate,
+		updateTemplate, grantTemplate, revokeTemplate, readSharing, updateSharing,
 		web.WorkspaceLaunchHandler(db, origin, now, journal, launchPolicy),
 		web.WorkspacePowerHandler(db, origin, now, journal, registry),
 		web.WorkspacePolicyHandler(db, origin, now, launchPolicy, registry),
