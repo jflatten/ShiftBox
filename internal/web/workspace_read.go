@@ -22,6 +22,7 @@ type workspaceView struct {
 	ID                 string             `json:"id"`
 	Name               string             `json:"name"`
 	OwnerID            string             `json:"ownerId"`
+	OwnerName          string             `json:"ownerName"`
 	TemplateID         string             `json:"templateId"`
 	TemplateRevision   int64              `json:"templateRevision"`
 	PlatformRelease    string             `json:"platformRelease"`
@@ -59,17 +60,18 @@ type workspaceResources struct {
 	DiskMiB   int64 `json:"diskMiB"`
 }
 
-const workspaceProjection = `w.id,w.owner_user_id,w.template_id,w.template_revision,a.release_id,a.provider_kind,
+const workspaceProjection = `w.id,w.owner_user_id,COALESCE(NULLIF(u.display_name,''),u.primary_email),w.template_id,w.template_revision,a.release_id,a.provider_kind,
 	w.desired_state,w.observed_state,w.generation,w.cpu_count,w.memory_mib,w.disk_mib,
 	w.active_operation_id,w.last_activity_at,w.retention_deadline,w.version,w.preview_ports_json,
 	COALESCE(NULLIF(w.name,''),w.id),w.keep_alive_minutes,w.created_at,
 	w.lifecycle_current,w.lifecycle_next,w.lifecycle_mode,w.workflow_operation_id,(w.provider_instance_id IS NOT NULL)`
 
-const workspaceFrom = ` FROM workspace_lifecycle w JOIN platform_artifacts a ON a.id=w.platform_artifact_id`
+const workspaceFrom = ` FROM workspace_lifecycle w JOIN platform_artifacts a ON a.id=w.platform_artifact_id
+	JOIN users u ON u.id=w.owner_user_id`
 
 // List and detail read the same evidence in one SQL statement. Scheduled
 // maintenance waits outside the journal until admitted for this workspace.
-var workspaceLifecycleQuery = `
+var workspaceLifecycleCTEs = `
 ,lifecycle_steps(step_key,milestone,confirms) AS (VALUES ` + lifecycleStepValues() + `
 ), workflow AS (
 	SELECT w.*,
@@ -129,9 +131,9 @@ var workspaceLifecycleQuery = `
 			WHEN target IS NOT NULL THEN 'transitioning' ELSE 'settled' END AS lifecycle_mode
 	FROM evidence w
 )
-SELECT ` + workspaceProjection + workspaceFrom
+`
 
-var workspaceDetailQuery = `WITH workspace_candidates AS (SELECT * FROM workspaces WHERE id=$1)` + workspaceLifecycleQuery
+var workspaceDetailQuery = `WITH workspace_candidates AS (SELECT * FROM workspaces WHERE id=$1)` + workspaceLifecycleCTEs + "SELECT " + workspaceProjection + workspaceFrom
 
 func lifecycleStepValues() string {
 	steps := workspace.LifecycleSteps()
@@ -340,25 +342,11 @@ func resolveWorkspaceView(ctx context.Context, tx *sql.Tx, r *http.Request, prin
 }
 
 func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *auth.Store, principal auth.Principal, now time.Time) (http.Handler, error) {
-	query := r.URL.Query()
-	owner, state, cursor := query.Get("owner"), query.Get("state"), query.Get("cursor")
-	excludeDeleted, lifecycleState := query.Get("excludeDeleted"), query.Get("lifecycleState")
-	states := []string{"unknown", "provisioning", "stopped", "starting", "running", "unreachable", "stopping", "deleting", "deleted", "failed"}
-	milestones := []string{"unknown", "provisioned", "stopped", "vm-running", "container-ready", "ready", "repair-ready", "updated", "unreachable", "deleted"}
-	if (owner != "" && !ValidUUID(owner)) || (cursor != "" && !ValidUUID(cursor)) ||
-		(state != "" && !slices.Contains(states, state)) ||
-		(lifecycleState != "" && !slices.Contains(milestones, lifecycleState)) ||
-		(excludeDeleted != "" && excludeDeleted != "true" && excludeDeleted != "false") {
-		return nil, Problem{Status: 400, Code: "request.invalid_filter", Title: "Check the workspace filters"}
+	q, err := workspaceInventoryQuery(r.URL.Query(), principal)
+	if err != nil {
+		return nil, err
 	}
-	const limit = 50
-	admin := principal.User.Role == "administrator"
-	rows, err := tx.QueryContext(ctx, `WITH workspace_candidates AS (SELECT w.* FROM workspaces w
-		WHERE ($1 OR w.owner_user_id=$2) AND ($3='' OR w.owner_user_id=$3)
-		  AND ($4='' OR w.observed_state=$4) AND w.id>$5
-		  AND (NOT $6 OR w.observed_state<>'deleted'))`+workspaceLifecycleQuery+`
-		WHERE ($7='' OR w.lifecycle_current=$7) ORDER BY w.id LIMIT $8`,
-		admin, principal.User.ID, owner, state, cursor, excludeDeleted == "true", lifecycleState, limit+1)
+	rows, err := tx.QueryContext(ctx, q.statement, q.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -366,16 +354,20 @@ func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *aut
 	result := struct {
 		Items      []workspaceListItem `json:"items"`
 		NextCursor *string             `json:"nextCursor"`
-	}{Items: make([]workspaceListItem, 0, limit)}
+	}{Items: make([]workspaceListItem, 0, workspacePageSize)}
+	var last inventoryCursor
 	for rows.Next() {
-		view, err := scanWorkspace(rows)
+		if len(result.Items) == workspacePageSize {
+			encoded := last.encode()
+			result.NextCursor = &encoded
+			break
+		}
+		var key *string
+		view, err := scanWorkspace(rows, &key)
 		if err != nil {
 			return nil, err
 		}
-		if len(result.Items) == limit {
-			result.NextCursor = &result.Items[limit-1].ID
-			break
-		}
+		last = inventoryCursor{inventoryOrder: q.inventoryOrder, Value: key, ID: view.ID}
 		result.Items = append(result.Items, workspaceListItem{workspaceView: view, Services: []string{}})
 	}
 	if err := rows.Err(); err != nil {
@@ -427,15 +419,16 @@ func codeServerAvailable(ctx context.Context, tx *sql.Tx, store *auth.Store, pri
 	return auth.Authorize(principal, entry.Action, entry.Resource, entry.Grants, now).Allowed, nil
 }
 
-func scanWorkspace(row interface{ Scan(...any) error }) (workspaceView, error) {
+func scanWorkspace(row interface{ Scan(...any) error }, extra ...any) (workspaceView, error) {
 	var view workspaceView
 	var previewJSON string
-	err := row.Scan(&view.ID, &view.OwnerID, &view.TemplateID, &view.TemplateRevision, &view.PlatformRelease, &view.ProviderKind,
+	columns := []any{&view.ID, &view.OwnerID, &view.OwnerName, &view.TemplateID, &view.TemplateRevision, &view.PlatformRelease, &view.ProviderKind,
 		&view.DesiredState, &view.ObservedState, &view.Generation,
 		&view.Resources.CPUCount, &view.Resources.MemoryMiB, &view.Resources.DiskMiB,
 		&view.CurrentOperationID, &view.LastActivityAt, &view.RetentionDeadline, &view.Version, &previewJSON, &view.Name,
 		&view.keepAliveOverride, &view.createdAt, &view.Lifecycle.Current, &view.Lifecycle.Next, &view.Lifecycle.Mode,
-		&view.Lifecycle.WorkflowOperationID, &view.hasProviderVM)
+		&view.Lifecycle.WorkflowOperationID, &view.hasProviderVM}
+	err := row.Scan(append(columns, extra...)...)
 	if err != nil {
 		return view, err
 	}

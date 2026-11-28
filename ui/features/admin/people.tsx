@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Anchor, Badge, Button, Group, Menu, Modal, NativeSelect, Pagination, Paper, Stack, Table, Text, TextInput, Title, UnstyledButton } from '@mantine/core';
-import { useQuery } from '@tanstack/react-query';
+import { usePeople, type Person } from './use-people';
 import { ShiftBoxShell } from '../../components/app-shell';
 import { APIProblemView } from '../../components/api-problem';
 import { APIProblemError, readProblem } from '../../lib/api-problem';
@@ -11,16 +11,6 @@ import { useSession } from '../../lib/use-session';
 import { CreateLocalAccount } from './create-local-account';
 import { Offboarding } from './offboarding';
 import { ResetPassword } from './reset-password';
-
-interface Person {
-  id: string;
-  primaryEmail: string;
-  displayName?: string | null;
-  role: 'member' | 'administrator';
-  membershipState: 'pending' | 'active' | 'disabled';
-  credentialMode: 'local' | 'external';
-  version: number;
-}
 
 const roleLabels = { administrator: 'Administrator', member: 'Member' };
 const membershipLabels = { pending: 'Pending', active: 'Active', disabled: 'Disabled' };
@@ -31,15 +21,7 @@ export function People() {
   const current = session.session;
   const allowed = current?.role === 'administrator' && current.mode === 'normal' &&
     current.installationState === 'active' && current.permissions.includes('user.list');
-  const people = useQuery<Person[]>({
-    queryKey: ['people', current?.user.id],
-    enabled: allowed,
-    queryFn: async ({ signal }) => {
-      const response = await fetch('/api/v1/admin/users', { signal, cache: 'no-store' });
-      if (!response.ok) throw await readProblem(response);
-      return response.json();
-    },
-  });
+  const people = usePeople(current?.user.id, allowed);
   const data = allowed && !people.isError ? people.data : undefined;
   const [selected, setSelected] = useState<Person>();
   const [reset, setReset] = useState<Person>();

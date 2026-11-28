@@ -25,6 +25,7 @@ func TestWorkspaceSecretList(t *testing.T) {
 	CREATE TABLE project_templates(id TEXT,owner_user_id TEXT);
 	INSERT INTO project_templates VALUES('template','another');
 	CREATE TABLE template_grants(template_id TEXT,user_id TEXT,can_launch INTEGER,revoked_at TEXT);
+	CREATE VIEW effective_template_launch_grants AS SELECT template_id,user_id FROM template_grants WHERE can_launch=1 AND revoked_at IS NULL;
 	INSERT INTO template_grants VALUES('template','member',1,NULL);
 	CREATE TABLE workspaces(id TEXT,installation_id TEXT,owner_user_id TEXT,template_id TEXT,generation BIGINT,
 	provider_instance_id TEXT,desired_state TEXT,observed_state TEXT);

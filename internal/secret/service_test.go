@@ -125,6 +125,22 @@ func TestSecretOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkValue("organization-fixture")
+	// Group access applies immediately to an existing workspace and ends as
+	// soon as the owner leaves its last authorized group.
+	for _, query := range []string{
+		"INSERT INTO user_groups(id,name,version) VALUES('team','Team',1)",
+		"INSERT INTO user_group_members(group_id,user_id) VALUES('team','member')",
+		"INSERT INTO template_group_grants(template_id,group_id,can_launch,project_secret_warning_ack_at,granted_by,granted_at) VALUES('template','team',1,'now','owner','now')",
+	} {
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkValue("template-fixture")
+	if _, err := db.ExecContext(ctx, "DELETE FROM user_group_members WHERE group_id='team' AND user_id='member'"); err != nil {
+		t.Fatal(err)
+	}
+	checkValue("organization-fixture")
 	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
 		if _, _, err := service.ResolveWorkspace(ctx, tx, "work", 2, "TOKEN"); !errors.Is(err, ErrWorkspaceDenied) {
 			t.Fatalf("stale workspace generation = %v, want denial", err)

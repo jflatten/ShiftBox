@@ -414,3 +414,24 @@ func TestDeploymentInterruptCapability(t *testing.T) {
 		VALUES('stop',$1,'stop',1,'user','stop','pending','2026-11-13T23:01:00Z',1,'workspace.stop_deployment');`, lifecycleWorkspaceID)
 	check(false)
 }
+
+// TestWorkspaceOwnerLabel checks that an administrator sees the workspace owner's
+// current display name, falling back to email for accounts without a name.
+func TestWorkspaceOwnerLabel(t *testing.T) {
+	db := keepAliveDatabase(t)
+	principal, request := lifecycleReads(t, db)
+	principal.User.Role = "administrator"
+	for _, tc := range []struct{ name, want string }{
+		{"", "owner@example.test"},
+		{"Morgan Lee", "Morgan Lee"},
+	} {
+		executeLifecycleFixture(t, db, "UPDATE users SET display_name=$1 WHERE id='user'", tc.name)
+		var page struct {
+			Items []struct{ OwnerName string } `json:"items"`
+		}
+		decodeLifecycleRead(t, request(""), &page)
+		if len(page.Items) != 1 || page.Items[0].OwnerName != tc.want {
+			t.Errorf("workspace owners = %+v, want %q", page.Items, tc.want)
+		}
+	}
+}

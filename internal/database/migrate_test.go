@@ -18,6 +18,7 @@ func TestCheckSchemaRejectsIncompleteFoundation(t *testing.T) {
 	}{
 		{"missing operation authority", "ALTER TABLE operations DROP COLUMN originating_action"},
 		{"missing audit table", "DROP TABLE audit_events"},
+		{"missing effective grant view", "DROP VIEW effective_template_launch_grants"},
 		{"missing bootstrap journal link", "ALTER TABLE bootstrap_administrator RENAME COLUMN operation_id TO old_operation_id"},
 	} {
 		t.Run(change.name, func(t *testing.T) {

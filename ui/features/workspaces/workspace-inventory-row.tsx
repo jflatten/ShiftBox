@@ -1,17 +1,18 @@
-import { useRef, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import { ActionIcon, Alert, Anchor, Button, Group, Image, Menu, Modal, Stack, Table, Text, Tooltip } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { APIProblemView } from '../../components/api-problem';
 import { DeleteWorkspaceDialog, WorkspaceProgress } from './workspace-detail';
 import { availableWorkspaceCommands, openWorkspaceEntry, useWorkspaceCommand, useWorkspaceDetail, type WorkspaceService } from './workspace-commands';
 import { workspaceName, type Workspace } from './workspace';
+import { inventoryMenuCommands } from './inventory-capabilities';
 import { WorkspaceSSHService } from './workspace-ssh-service';
 import { WorkspaceLifecycleStatus, WorkspaceTime } from './workspace-summary';
 
 const openCodeServerLabel = 'Open VS Code in a new tab';
 
-export function WorkspaceInventoryRow({ row, href, csrfToken, accountId }: {
-  row: Workspace; href: string; csrfToken: string; accountId: string;
+export function WorkspaceInventoryRow({ row, href, csrfToken, accountId, showOwner }: {
+  row: Workspace; href: string; csrfToken: string; accountId: string; showOwner: boolean;
 }) {
   const client = useQueryClient();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -20,10 +21,9 @@ export function WorkspaceInventoryRow({ row, href, csrfToken, accountId }: {
   const [operationID, setOperationID] = useState<string>();
   const [openingService, setOpeningService] = useState(false);
   const [entryError, setEntryError] = useState<unknown>();
-  const detail = useWorkspaceDetail(row.id, opened || dialog === 'delete');
+  const detail = useWorkspaceDetail(row.id, accountId, opened || dialog === 'delete');
   const workspace = !detail.isError ? detail.data : undefined;
   const commands = availableWorkspaceCommands(workspace);
-  const lifecycle = commands.lifecycle;
   const command = useWorkspaceCommand(workspace, csrfToken, detail.refetch, (action, id) => {
     setOperationID(id);
     void client.invalidateQueries({ queryKey: ['workspaces', 'list'] });
@@ -58,6 +58,9 @@ export function WorkspaceInventoryRow({ row, href, csrfToken, accountId }: {
       <Table.Td style={{ maxWidth: 250, overflowWrap: 'anywhere' }}>
         <Anchor fw={600} href={href}>{name}</Anchor>
       </Table.Td>
+      {showOwner ? <Table.Td style={{ maxWidth: 240, overflowWrap: 'anywhere' }}>
+        <Text size="sm">{row.ownerId === accountId ? 'You' : row.ownerName || 'Unknown owner'}</Text>
+      </Table.Td> : null}
       <Table.Td>
         <WorkspaceLifecycleStatus compact lifecycle={row.lifecycle} />
       </Table.Td>
@@ -85,31 +88,22 @@ export function WorkspaceInventoryRow({ row, href, csrfToken, accountId }: {
           <Menu.Dropdown mah="min(24rem, 65vh)" style={{ overflowY: 'auto' }}>
             {detail.isFetching ? <Menu.Label>Checking available actions…</Menu.Label> : detail.isError ? (
               <Menu.Item closeMenuOnClick={false} onClick={() => void detail.refetch()}>Retry loading actions</Menu.Item>
-            ) : workspace ? <>
-              {commands.interrupt ? <Menu.Item disabled={!!command.submitting} onClick={() => void command.run('stop')}>
-                Stop deployment
-              </Menu.Item> : null}
-              {lifecycle && !commands.interrupt ? <Menu.Item disabled={busy} onClick={() => void command.run(lifecycle)}>
-                {lifecycle === 'start' ? 'Start' : 'Stop'}
-              </Menu.Item> : null}
-              {commands.rebuild ? <Menu.Item disabled={busy} onClick={() => void command.run('rebuild')}>Rebuild</Menu.Item> : null}
-              {workspace.canOpenIde ? <Menu.Item disabled={openingService} onClick={() => void openEntry('ide')}>Open IDE</Menu.Item> : null}
-              {workspace.canOpenRepair ? <Menu.Item disabled={openingService} onClick={() => void openEntry('repair')}>Open repair IDE</Menu.Item> : null}
-              {commands.lifecycle && workspace.canStartRepair ? <Menu.Item disabled={busy} onClick={() => void command.run('repair')}>Start repair</Menu.Item> : null}
-              {commands.lifecycle && workspace.canRetryAfterRepair ? <Menu.Item disabled={busy} onClick={() => void command.run('retry')}>Exit repair and retry setup</Menu.Item> : null}
-              {commands.update ? <Menu.Item disabled={busy} onClick={() => void command.run('update')}>Update now</Menu.Item> : null}
-              {workspace.canOpenPreviews ? (workspace.previewPorts ?? []).map(port => (
-                <Menu.Item key={port} disabled={openingService} onClick={() => void openEntry(`preview-${port}`)}>Open preview {port}</Menu.Item>
-              )) : null}
-            </> : null}
-            <Menu.Item component="a" href={href}>Open workspace</Menu.Item>
-            {progressID ? <Menu.Item onClick={() => { setOperationID(progressID); setDialog('progress'); }}>View progress</Menu.Item> : null}
-            {commands.delete && !detail.isFetching ? <>
-              <Menu.Divider />
-              <Menu.Item color="red" disabled={busy} onClick={() => { command.setError(undefined); setDialog('delete'); }}>
-                Delete workspace
-              </Menu.Item>
-            </> : null}
+            ) : null}
+            {inventoryMenuCommands(detail.isError || detail.isFetching ? undefined : workspace, progressID).map(item => {
+              const { value, label } = item;
+              if (value === 'open-workspace') return <Menu.Item key={value} component="a" href={href}>{label}</Menu.Item>;
+              if (value === 'progress') return <Menu.Item key={value} onClick={() => { setOperationID(progressID); setDialog('progress'); }}>{label}</Menu.Item>;
+              if (value === 'delete') return <Fragment key={value}>
+                <Menu.Divider />
+                <Menu.Item color="red" disabled={busy} onClick={() => { command.setError(undefined); setDialog('delete'); }}>{label}</Menu.Item>
+              </Fragment>;
+              if (value === 'ide' || value === 'repair-ide' || value === 'preview') {
+                const service: WorkspaceService = value === 'preview' ? `preview-${item.port!}` : value === 'repair-ide' ? 'repair' : 'ide';
+                return <Menu.Item key={label} disabled={openingService} onClick={() => void openEntry(service)}>{label}</Menu.Item>;
+              }
+              return <Menu.Item key={value} disabled={item.disabled || !!command.submitting}
+                onClick={() => void command.run(value === 'interrupt' ? 'stop' : value)}>{label}</Menu.Item>;
+            })}
           </Menu.Dropdown>
         </Menu>
         {command.error !== undefined && dialog !== 'delete' ? <APIProblemView error={command.error} /> : null}

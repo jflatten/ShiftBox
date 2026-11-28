@@ -1,0 +1,27 @@
+/* Carbon keeps the active direction visible and reveals other sort controls
+   when a header is hovered or reached with the keyboard. */
+.sortIcon {
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+.sortHeader:hover .sortIcon,
+.sortHeader:focus-within .sortIcon,
+.sortHeader[aria-sort] .sortIcon {
+  opacity: 1;
+}
+
+.appliedRow {
+  padding-block: var(--mantine-spacing-xs);
+  border-block: 1px solid var(--mantine-color-default-border);
+}
+
+.filterPill[data-with-remove] {
+  background-color: var(--mantine-color-violet-1);
+  color: var(--mantine-color-violet-9);
+}
+
+:global([data-mantine-color-scheme="dark"]) .filterPill[data-with-remove] {
+  background-color: var(--mantine-color-violet-9);
+  color: var(--mantine-color-violet-0);
+}

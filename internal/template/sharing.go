@@ -43,13 +43,7 @@ func GrantLaunch(ctx context.Context, tx *sql.Tx, id, user, actor, key string, n
 	if !available {
 		return ErrUnavailable
 	}
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	result, err := tx.ExecContext(ctx, `INSERT INTO template_grants(template_id,user_id,can_launch,project_secret_warning_ack_at,granted_by,granted_at)
-		VALUES($1,$2,1,$3,$4,$3) ON CONFLICT(template_id,user_id) WHERE revoked_at IS NULL DO NOTHING`, id, user, stamp, actor)
-	if err != nil {
-		return err
-	}
-	if err := auditGrantChange(ctx, tx, result, id, actor, "launch_granted", now); err != nil {
+	if err := userGrants.change(ctx, tx, id, user, actor, true, now); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO template_requests(actor_id,request_key,request_digest,response_json) VALUES($1,$2,$3,'null')",
@@ -62,12 +56,7 @@ func RevokeLaunch(ctx context.Context, tx *sql.Tx, id, user, actor string, now t
 	if err := lockTemplate(ctx, tx, id); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE template_grants SET revoked_at=$3
-		WHERE template_id=$1 AND user_id=$2 AND revoked_at IS NULL`, id, user, now.UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return err
-	}
-	return auditGrantChange(ctx, tx, result, id, actor, "launch_revoked", now)
+	return userGrants.change(ctx, tx, id, user, actor, false, now)
 }
 
 func auditGrantChange(ctx context.Context, tx *sql.Tx, result sql.Result, id, actor, reason string, now time.Time) error {

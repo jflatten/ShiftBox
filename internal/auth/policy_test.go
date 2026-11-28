@@ -46,6 +46,8 @@ func TestRoleAndOwnershipMatrix(t *testing.T) {
 		{"backup.create", "installation", false, false, true},
 		{"restore.validate", "installation", false, false, true},
 		{"restore.activate", "installation", false, false, true},
+		{"group.list", "group", false, false, true},
+		{"group.manage", "group", false, false, true},
 		{"user.list", "user", false, false, true},
 		{"user.create", "user", false, false, true},
 		{"user.approve", "user", false, false, true},

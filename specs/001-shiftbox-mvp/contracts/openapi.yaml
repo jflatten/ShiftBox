@@ -346,6 +346,35 @@ paths:
       parameters:
         - { name: owner, in: query, schema: { type: string, format: uuid } }
         - { name: state, in: query, schema: { type: string } }
+        - name: sortBy
+          in: query
+          description: Sort the entire authorized inventory. Ties use workspace ID ascending. Unknown activity sorts last in either direction.
+          schema: { type: string, enum: [name, owner, state, cpu, memory, disk, activity] }
+        - name: direction
+          in: query
+          description: The direction of the selected sort. Without sortBy the inventory uses workspace ID ascending.
+          schema: { type: string, enum: [asc, desc], default: asc }
+        - { name: name, in: query, description: Case-insensitive substring of the workspace display name., schema: { type: string } }
+        - { name: ownerName, in: query, description: Case-insensitive substring of the owner's display name or email., schema: { type: string } }
+        - { name: minCpu, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: maxCpu, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: minMemory, in: query, description: Minimum memory in MiB (inclusive)., schema: { type: integer, minimum: 0 } }
+        - { name: maxMemory, in: query, description: Maximum memory in MiB (inclusive)., schema: { type: integer, minimum: 0 } }
+        - { name: minDisk, in: query, description: Minimum disk size in MiB (inclusive)., schema: { type: integer, minimum: 0 } }
+        - { name: maxDisk, in: query, description: Maximum disk size in MiB (inclusive)., schema: { type: integer, minimum: 0 } }
+        - { name: activityFrom, in: query, description: Inclusive last activity timestamp., schema: { type: string, format: date-time } }
+        - { name: activityBefore, in: query, description: Exclusive last activity timestamp., schema: { type: string, format: date-time } }
+        - { name: activityMissing, in: query, description: Select workspaces without recorded activity. Use independently of the date range., schema: { type: boolean, default: false } }
+        - name: nextState
+          in: query
+          description: Match the next lifecycle transition.
+          schema:
+            oneOf:
+              - { $ref: '#/components/schemas/WorkspaceLifecycleMilestone' }
+              - { type: string, const: failed }
+        - name: lifecycleMode
+          in: query
+          schema: { type: string, enum: [settled, transitioning, timed_out, failed] }
         - name: lifecycleState
           in: query
           description: Match the current lifecycle chip before pagination.
@@ -703,6 +732,33 @@ paths:
               schema: { $ref: '#/components/schemas/ProjectTemplate' }
         default: { $ref: '#/components/responses/Error' }
   /templates/{templateId}/grants:
+    get:
+      tags: [Templates]
+      operationId: getTemplateSharing
+      parameters:
+        - $ref: '#/components/parameters/TemplateId'
+      responses:
+        '200':
+          description: Available recipients and current direct selections for the project manager
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectSharing' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Templates]
+      operationId: updateTemplateSharing
+      parameters:
+        - $ref: '#/components/parameters/TemplateId'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectSharingUpdate' }
+      responses:
+        '204':
+          description: Saved user and group launch grants
+        default: { $ref: '#/components/responses/Error' }
     post:
       tags: [Templates]
       operationId: grantTemplateLaunch
@@ -857,6 +913,67 @@ paths:
           description: Authorization recorded for the state-bound user and redirected to management UI
           headers:
             Location: { schema: { type: string, format: uri } }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/groups:
+    get:
+      tags: [Administration]
+      operationId: listGroups
+      responses:
+        '200':
+          description: User groups and their current members
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GroupList' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Administration]
+      operationId: createGroup
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GroupInput' }
+      responses:
+        '201':
+          description: Created user group
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserGroup' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/groups/{groupId}:
+    put:
+      tags: [Administration]
+      operationId: updateGroup
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GroupInput' }
+      responses:
+        '200':
+          description: Updated group name and membership
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserGroup' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Administration]
+      operationId: deleteGroup
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Deleted group and removed group launch grants
         default: { $ref: '#/components/responses/Error' }
 
   /admin/users:
@@ -1699,6 +1816,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    GroupId:
+      name: groupId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     TemplateId:
       name: templateId
       in: path
@@ -1815,6 +1937,53 @@ components:
           format: uuid
           description: Current review available to an authenticated recovery administrator.
 
+    RecipientIds:
+      type: array
+      uniqueItems: true
+      items: { type: string, format: uuid }
+    SharingOption:
+      type: object
+      required: [value, label]
+      properties:
+        value: { type: string, format: uuid }
+        label: { type: string }
+    ProjectSharing:
+      type: object
+      required: [users, groups, userIds, groupIds, version]
+      properties:
+        users: { type: array, items: { $ref: '#/components/schemas/SharingOption' } }
+        groups: { type: array, items: { $ref: '#/components/schemas/SharingOption' } }
+        userIds: { $ref: '#/components/schemas/RecipientIds' }
+        groupIds: { $ref: '#/components/schemas/RecipientIds' }
+        version: { type: string }
+    ProjectSharingUpdate:
+      type: object
+      additionalProperties: false
+      required: [userIds, groupIds, version]
+      properties:
+        userIds: { $ref: '#/components/schemas/RecipientIds' }
+        groupIds: { $ref: '#/components/schemas/RecipientIds' }
+        version: { type: string }
+        acknowledgeProjectSecretExposure: { type: boolean, description: Required to be true when adding recipients }
+    GroupInput:
+      type: object
+      required: [name, memberIds]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        memberIds: { type: array, minItems: 1, uniqueItems: true, items: { type: string, format: uuid } }
+    UserGroup:
+      allOf:
+        - $ref: '#/components/schemas/GroupInput'
+        - type: object
+          required: [id, version]
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer, minimum: 1 }
+    GroupList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/UserGroup' } }
     User:
       type: object
       required: [id, primaryEmail, role, membershipState, credentialMode, version]
@@ -1842,6 +2011,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string, description: Workspace display name. Older workspaces display their ID. }
         ownerId: { type: string, format: uuid }
+        ownerName: { type: string, description: Workspace owner display name or primary email. }
         templateId: { type: string, format: uuid }
         templateRevision: { type: integer, minimum: 1 }
         providerKind: { type: string, enum: [utm, ec2] }
