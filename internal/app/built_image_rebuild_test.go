@@ -278,7 +278,12 @@ func (s *builtRebuildSource) AuthorizationViewInTx(ctx context.Context, tx *sql.
 
 func newBuiltRebuildFixture(t *testing.T) *builtRebuildFixture {
 	t.Helper()
-	db := seedBuiltImageAuthority(t)
+	return newBuiltRepositoryFixture(t, builtAuthorityRepository)
+}
+
+func newBuiltRepositoryFixture(t *testing.T, repository string) *builtRebuildFixture {
+	t.Helper()
+	db := seedBuiltImageAuthority(t, repository)
 	dir := t.TempDir()
 	settings := imagecache.Settings{StoragePath: imagecache.DefaultPath(dir, ""), MaxBytes: imagecache.Bytes(16 << 20),
 		VolumeHighPercent: 98, VolumeLowPercent: 97}
@@ -290,7 +295,7 @@ func newBuiltRebuildFixture(t *testing.T) *builtRebuildFixture {
 	}
 	fixture := &builtRebuildFixture{db: db, settings: settings, configSHA: digest.FromString("exact project config bytes\n").Encoded(),
 		contact: guest.Contact{WorkspaceID: "workspace-first", OwnerID: builtAuthorityOwner,
-			Repository: builtAuthorityRepository, Generation: builtAuthorityGeneration, DesiredState: "running"}}
+			Repository: repository, Generation: builtAuthorityGeneration, DesiredState: "running"}}
 	fixture.exec(t, `UPDATE installations SET image_cache_settings_json=$1`, string(encoded))
 	fixture.runtime, err = newImageCacheRuntime(t.Context(), db, dir, "", "https://guest.test:8444", time.Now)
 	if err != nil {

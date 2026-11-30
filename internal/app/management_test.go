@@ -46,13 +46,14 @@ func TestManagementServices(t *testing.T) {
 		"listGroups", "createGroup", "updateGroup", "deleteGroup", "getTemplateSharing", "updateTemplateSharing",
 		"updateCapacityBudget", "updateKeepAlivePolicy", "createResourceProfile", "getInfrastructureStatus", "getBrowserCertificate", "replaceBrowserCertificate",
 		"listSecretMetadata", "setSecret", "deleteSecretOverride", "listUsers", "changeOwnPassword", "createLocalUser", "resetLocalUserPassword", "resetLocalAuthenticator",
+		"getBitbucketSettings", "saveBitbucketSettings", "disableBitbucketSettings", "getBitbucketAuthorization", "beginBitbucketAuthorization", "revokeBitbucketAuthorization",
 		"getGitAuthorization", "beginGitAuthorization", "revokeGitAuthorization", "listMaintenanceCampaigns", "createMaintenanceCampaign"} {
 		handler, ok := services.Handlers[id]
 		if !ok || handler.Route != catalog[id] || handler.DB != db || handler.Origin != "https://management.test" {
 			t.Errorf("handler for %s = route %+v, want reviewed catalog route %+v", id, handler.Route, catalog[id])
 		}
 	}
-	if _, err := web.NewActiveManagementRouter(services.Session, services.Handlers, services.GitHubCallback); err == nil {
+	if _, err := web.NewActiveManagementRouter(services.Session, services.Handlers, services.GitCallbacks); err == nil {
 		t.Fatal("management API accepted a partial catalog")
 	}
 }

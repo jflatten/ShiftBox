@@ -296,7 +296,7 @@ func newBuiltContractFixture(t *testing.T) *builtContractFixture {
 				}
 			}
 			return guest.Contact{}, guest.ErrGuestUnauthorized
-		}, clock)
+		}, clock, nil)
 	return fixture
 }
 

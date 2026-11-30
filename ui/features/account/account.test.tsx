@@ -93,3 +93,25 @@ test('waits for a password change before retiring the session', async () => {
   expect(await screen.findByRole('link', { name: 'Sign in' })).toBeVisible();
   expect(screen.queryByRole('region', { name: 'Your profile' })).toBeNull();
 });
+
+// Personal Bitbucket consent explains the grant and never redirects to another provider.
+test('discloses the reach of the Bitbucket token before consent', async () => {
+  const endpoint = '/api/v1/git/bitbucket/authorization';
+  const authorizationUrl = 'https://bitbucket.org/site/oauth2/authorize?state=fixture';
+  globalThis.fetch = jest.fn(async (path, init) => {
+    if (path === '/api/v1/session') return json({ ...local, permissions: ['git.manage'] });
+    if (path === '/api/v1/git/authorization') return json({ state: 'connected' });
+    if (path === endpoint && init?.method === 'POST') return json({ authorizationUrl, expiresAt: '2040-01-01T00:00:00Z' });
+    if (path === endpoint) return json({ state: 'revoked' });
+    throw new Error('Unexpected request');
+  });
+  const user = userEvent.setup();
+  render(<Providers><Account /></Providers>);
+  const connection = within(await screen.findByRole('region', { name: 'Bitbucket connection' }));
+  expect(connection.getByText(/other Bitbucket repositories/)).toBeVisible();
+  await user.click(await connection.findByRole('button', { name: 'Connect Bitbucket' }));
+  expect(await connection.findByRole('link', { name: 'Continue to Bitbucket' })).toHaveAttribute('href', authorizationUrl);
+  expect(globalThis.fetch).toHaveBeenCalledWith(endpoint, expect.objectContaining({
+    method: 'POST', headers: { 'X-CSRF-Token': 'fixture' },
+  }));
+});

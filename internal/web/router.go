@@ -13,20 +13,20 @@ import (
 // fails until every operation is wired; an incomplete controller must not appear
 // ready. The separate session handler preserves revoke-before-close semantics.
 // The caller mounts this only on the management HTTPS origin, never a guest host.
-func NewManagementRouter(session *SessionHandler, handlers map[string]AuthorizedHandler, githubCallback http.Handler) (http.Handler, error) {
-	return newManagementRouter(ManagementRoutes(), session, handlers, githubCallback)
+func NewManagementRouter(session *SessionHandler, handlers map[string]AuthorizedHandler, gitCallbacks http.Handler) (http.Handler, error) {
+	return newManagementRouter(ManagementRoutes(), session, handlers, gitCallbacks)
 }
 
 // NewActiveManagementRouter requires all active management operations.
 // Bootstrap APIs are served separately by the protected local setup listener.
-func NewActiveManagementRouter(session *SessionHandler, handlers map[string]AuthorizedHandler, githubCallback http.Handler) (http.Handler, error) {
+func NewActiveManagementRouter(session *SessionHandler, handlers map[string]AuthorizedHandler, gitCallbacks http.Handler) (http.Handler, error) {
 	routes := slices.DeleteFunc(ManagementRoutes(), func(route ManagementRoute) bool {
 		return strings.HasPrefix(route.Path, "/setup/") || strings.HasPrefix(route.Path, "/recovery/")
 	})
-	return newManagementRouter(routes, session, handlers, githubCallback)
+	return newManagementRouter(routes, session, handlers, gitCallbacks)
 }
 
-func newManagementRouter(routes []ManagementRoute, session *SessionHandler, handlers map[string]AuthorizedHandler, githubCallback http.Handler) (http.Handler, error) {
+func newManagementRouter(routes []ManagementRoute, session *SessionHandler, handlers map[string]AuthorizedHandler, gitCallbacks http.Handler) (http.Handler, error) {
 	if session == nil || session.Origin == "" || session.Now == nil || session.Lookup == nil || session.Revoke == nil {
 		return nil, errors.New("management session handler is incomplete")
 	}
@@ -38,9 +38,9 @@ func newManagementRouter(routes []ManagementRoute, session *SessionHandler, hand
 		if route.OperationID == "returnGitHubAppRegistration" {
 			continue
 		}
-		if route.OperationID == "completeGitAuthorization" {
-			if githubCallback == nil {
-				return nil, errors.New("GitHub authorization callback is incompletely wired")
+		if route.OperationID == "completeGitAuthorization" || route.OperationID == "completeBitbucketAuthorization" {
+			if gitCallbacks == nil {
+				return nil, errors.New("Git authorization callbacks is incompletely wired")
 			}
 			continue
 		}
@@ -65,8 +65,8 @@ func newManagementRouter(routes []ManagementRoute, session *SessionHandler, hand
 			mux.Handle(pattern, &sessionCopy)
 			continue
 		}
-		if route.OperationID == "completeGitAuthorization" {
-			mux.Handle(pattern, githubCallback)
+		if route.OperationID == "completeGitAuthorization" || route.OperationID == "completeBitbucketAuthorization" {
+			mux.Handle(pattern, gitCallbacks)
 			continue
 		}
 		if route.OperationID == "returnGitHubAppRegistration" {

@@ -31,7 +31,7 @@ type repositoryEvidence struct {
 
 type repositoryPreparation struct {
 	project string
-	token   func(context.Context) (string, error)
+	token   func(context.Context, string) (string, error)
 	run     func(context.Context, string, string, ...string) ([]byte, error)
 }
 
@@ -48,7 +48,7 @@ func (r repositoryPreparation) prepare(ctx context.Context, source repositorySou
 	if r.token == nil {
 		return repositoryEvidence{}, errors.New("owner Git authorization is unavailable")
 	}
-	token, err := r.token(ctx)
+	token, err := r.token(ctx, source.URL)
 	if err != nil || !ValidGitAccessToken(token) {
 		if ctx.Err() != nil {
 			return repositoryEvidence{}, ctx.Err()
@@ -63,7 +63,23 @@ func (r repositoryPreparation) prepare(ctx context.Context, source repositorySou
 		return repositoryEvidence{}, err
 	}
 	defer os.RemoveAll(staging)
-	if _, err := r.git(ctx, staging, token, "clone", "--no-checkout", "--no-recurse-submodules", "--", source.URL, "."); err != nil {
+	if r.run == nil {
+		r.run = func(ctx context.Context, dir, token string, args ...string) ([]byte, error) {
+			return runRepositoryGit(ctx, dir, source.URL, token, args...)
+		}
+	}
+	clone := []string{"clone", "--no-checkout", "--no-recurse-submodules"}
+	remote := source.URL
+	if canonical, ok := template.BitbucketRepository(source.URL); ok {
+		remote = canonical
+		// Git reads checkout-local settings in the VM and in the mounted IDE
+		// project. Reset inherited helpers so they cannot cache the owner token.
+		clone = append(clone, "--config", "credential.https://bitbucket.org.helper=",
+			"--config", "credential.https://bitbucket.org.helper=!shiftbox git credential",
+			"--config", "credential.https://bitbucket.org.useHttpPath=true")
+	}
+	clone = append(clone, "--", remote, ".")
+	if _, err := r.git(ctx, staging, token, clone...); err != nil {
 		return repositoryEvidence{}, err
 	}
 	if err := r.checkout(ctx, staging, token, source.Ref); err != nil {
@@ -157,11 +173,7 @@ func (r repositoryPreparation) checkout(ctx context.Context, dir, token, ref str
 }
 
 func (r repositoryPreparation) git(ctx context.Context, dir, token string, args ...string) ([]byte, error) {
-	run := r.run
-	if run == nil {
-		run = runRepositoryGit
-	}
-	output, err := run(ctx, dir, token, args...)
+	output, err := r.run(ctx, dir, token, args...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -171,7 +183,7 @@ func (r repositoryPreparation) git(ctx context.Context, dir, token string, args 
 	return output, nil
 }
 
-func runRepositoryGit(ctx context.Context, dir, token string, args ...string) ([]byte, error) {
+func runRepositoryGit(ctx context.Context, dir, repository, token string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
@@ -182,8 +194,12 @@ func runRepositoryGit(ctx context.Context, dir, token string, args ...string) ([
 		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null",
 	}
 	if token != "" {
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_2=http.https://github.com/.extraHeader",
+		host, username := "github.com", "x-access-token"
+		if _, ok := template.BitbucketRepository(repository); ok {
+			host, username = "bitbucket.org", "x-token-auth"
+		}
+		basic := base64.StdEncoding.EncodeToString([]byte(username + ":" + token))
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_2=http.https://"+host+"/.extraHeader",
 			"GIT_CONFIG_VALUE_2=Authorization: Basic "+basic)
 	} else {
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=2")

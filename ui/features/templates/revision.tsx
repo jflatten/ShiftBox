@@ -88,7 +88,7 @@ export function TemplateRevisionForm({ template, csrfToken, onClose, refresh, ad
         <Stack>
           {template ? <Text size="sm">This revision applies to future launches. Existing workspaces keep their current configuration.</Text> : null}
           <TextInput label="Name" required maxLength={120} key={form.key('name')} {...form.getInputProps('name')} />
-          <TextInput label="Repository URL" type="url" required key={form.key('repositoryUrl')} {...form.getInputProps('repositoryUrl')} />
+          <TextInput label="Repository URL" description="Use a GitHub or Bitbucket Cloud HTTPS repository URL." type="url" required key={form.key('repositoryUrl')} {...form.getInputProps('repositoryUrl')} />
           <TextInput label="Repository ref" key={form.key('repositoryRef')} {...form.getInputProps('repositoryRef')} />
           <TextInput label="Dev Container configuration" required key={form.key('devcontainerPath')} {...form.getInputProps('devcontainerPath')} />
           {catalog.isPending ? <Text role="status">Loading resource profiles and platform images…</Text> : null}

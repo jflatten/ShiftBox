@@ -6,7 +6,7 @@ import type { operations } from '../../lib/api-types';
 import { APIProblemError, readProblem } from '../../lib/api-problem';
 import { providerLabel } from '../../lib/provider-label';
 import type { TemplateRevision } from '../templates/use-templates';
-import { useGitAuthorization } from '../git/use-git-authorization';
+import { type GitProvider, useGitAuthorization } from '../git/use-git-authorization';
 import { markWorkspaceLaunch, workspaceURL } from './workspace';
 
 type AcceptedLaunch = operations['launchWorkspace']['responses'][202]['content']['application/json'];
@@ -21,12 +21,15 @@ export function LaunchFlow({ csrfToken, gitUserID, children }: {
   const [review, setReview] = useState<TemplateRevision>();
   const [error, setError] = useState<unknown>();
   const [submitting, setSubmitting] = useState(false);
-  const gitAuthorization = useGitAuthorization(review ? gitUserID : undefined);
+  const provider: GitProvider = review && URL.parse(review.repositoryUrl)?.hostname === 'bitbucket.org' ? 'Bitbucket' : 'GitHub';
+  const accountURL = provider === 'Bitbucket' ? '/account/#bitbucket' : '/account/';
+  const gitAuthorization = useGitAuthorization(review ? gitUserID : undefined, provider);
   const checkingGit = !!gitUserID && (gitAuthorization.isPending || gitAuthorization.isFetching);
-  const reconnectGit = gitAuthorization.data?.state === 'reconnect_required';
+  const problem = error instanceof APIProblemError ? error.problem : undefined;
+  const reconnectGit = gitAuthorization.data?.state === 'reconnect_required' || problem?.code === 'git.reconnect_required';
   const connectGit = gitAuthorization.data?.state === 'revoked';
   const gitUnavailable = gitAuthorization.error instanceof APIProblemError && gitAuthorization.error.problem.code === 'git.unavailable';
-  const waitingForGit = checkingGit || reconnectGit || connectGit || gitUnavailable;
+  const waitingForGit = checkingGit || reconnectGit || connectGit || gitUnavailable || (provider === 'Bitbucket' && gitAuthorization.isError);
   const requestKeys = useRef(new Map<string, string>());
 
   function closeReview() {
@@ -79,21 +82,21 @@ export function LaunchFlow({ csrfToken, gitUserID, children }: {
               <LaunchDetail label="Platform image" value={review.platformImageName || 'Unavailable'} />
               <LaunchDetail label="Secret references" value={review.secretNames?.join(', ') || 'None'} />
             </SimpleGrid>
-            {checkingGit ? <Text size="sm" role="status">Checking GitHub authorization…</Text> : null}
-            {reconnectGit || connectGit ? <Alert color="yellow" title={reconnectGit ? 'GitHub reconnection required' : 'GitHub connection required'}>
+            {checkingGit ? <Text size="sm" role="status">Checking {provider} authorization…</Text> : null}
+            {reconnectGit || connectGit ? <Alert color="yellow" title={reconnectGit ? `${provider} reconnection required` : `${provider} connection required`}>
               <Stack gap="xs">
-                <Text size="sm">{reconnectGit ? 'Reconnect' : 'Connect'} your GitHub account before launching this workspace.</Text>
-                <Anchor href="/account/">{reconnectGit ? 'Reconnect GitHub' : 'Connect GitHub'}</Anchor>
+                <Text size="sm">{reconnectGit ? 'Reconnect' : 'Connect'} your {provider} account before launching this workspace.</Text>
+                <Anchor href={accountURL}>{reconnectGit ? `Reconnect ${provider}` : `Connect ${provider}`}</Anchor>
               </Stack>
             </Alert> : null}
             {gitAuthorization.isError ? <Stack align="flex-start" gap="xs">
               <APIProblemView error={gitAuthorization.error} />
-              <Button variant="default" onClick={() => void gitAuthorization.refetch()}>Check GitHub connection again</Button>
+              <Button type="button" variant="default" onClick={() => void gitAuthorization.refetch()}>Check {provider} connection again</Button>
             </Stack> : null}
             {error !== undefined ? <APIProblemView error={error} /> : null}
             <Group grow gap={0} mx="calc(-1 * var(--mantine-spacing-lg))" wrap="nowrap">
               <Button variant="default" radius={0} size="lg" disabled={submitting} onClick={closeReview}>Cancel</Button>
-              <Button type="submit" radius={0} size="lg" disabled={!name.trim() || waitingForGit} loading={submitting}>Launch workspace</Button>
+              <Button type="submit" radius={0} size="lg" disabled={!name.trim() || waitingForGit} loading={submitting}>{problem?.retryable ? 'Retry launch' : 'Launch workspace'}</Button>
             </Group>
           </Stack>
         ) : null}

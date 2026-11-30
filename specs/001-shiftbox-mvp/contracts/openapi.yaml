@@ -915,6 +915,58 @@ paths:
             Location: { schema: { type: string, format: uri } }
         default: { $ref: '#/components/responses/Error' }
 
+  /git/bitbucket/authorization:
+    get:
+      tags: [Git]
+      operationId: getBitbucketAuthorization
+      responses:
+        '200':
+          description: Current user's Bitbucket Cloud authorization metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BitbucketAuthorizationView' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      tags: [Git]
+      operationId: beginBitbucketAuthorization
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: Short-lived Bitbucket Cloud authorization URL bound to current user and state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorizationUrl, expiresAt]
+                properties:
+                  authorizationUrl: { type: string, format: uri }
+                  expiresAt: { type: string, format: date-time }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Git]
+      operationId: revokeBitbucketAuthorization
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204': { description: Current user's Git authorization revoked }
+        default: { $ref: '#/components/responses/Error' }
+
+  /git/bitbucket/authorization/callback:
+    get:
+      tags: [Git]
+      security: []
+      operationId: completeBitbucketAuthorization
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        '303':
+          description: Authorization recorded for the state-bound user and redirected to management UI
+          headers:
+            Location: { schema: { type: string, format: uri } }
+        default: { $ref: '#/components/responses/Error' }
+
   /admin/groups:
     get:
       tags: [Administration]
@@ -1437,6 +1489,53 @@ paths:
             schema: { $ref: '#/components/schemas/SessionTimeout' }
       responses:
         '204': { description: Session timeout saved }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/settings/bitbucket:
+    get:
+      tags: [Administration]
+      operationId: getBitbucketSettings
+      responses:
+        '200':
+          description: Saved installation connection and management callback URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BitbucketSettings' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Administration]
+      operationId: saveBitbucketSettings
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientId, clientSecret]
+              properties:
+                clientId: { type: string, minLength: 1 }
+                clientSecret: { type: string, minLength: 1, writeOnly: true }
+      responses:
+        '200':
+          description: Saved connection.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BitbucketSettings' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Administration]
+      operationId: disableBitbucketSettings
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: Disabled connection.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BitbucketSettings' }
         default: { $ref: '#/components/responses/Error' }
 
   /admin/settings/github-app:
@@ -2513,6 +2612,24 @@ components:
         state: { type: string, enum: [connected, refreshing, reconnect_required, revoked] }
         accessExpiresAt: { type: [string, 'null'], format: date-time }
         version: { type: integer, minimum: 1 }
+
+    BitbucketAuthorizationView:
+      type: object
+      required: [provider, state, version]
+      properties:
+        provider: { const: bitbucket.org }
+        providerUserId: { type: [string, 'null'] }
+        state: { type: string, enum: [connected, reconnect_required, revoked] }
+        accessExpiresAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+
+    BitbucketSettings:
+      type: object
+      additionalProperties: false
+      required: [state, callbackUrl]
+      properties:
+        state: { type: string, enum: [configured, disabled] }
+        callbackUrl: { type: string, format: uri }
 
     AuditEvent:
       type: object

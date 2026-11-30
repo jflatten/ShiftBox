@@ -21,6 +21,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/release"
 	"github.com/jflatten/ShiftBox/internal/secret"
+	"github.com/jflatten/ShiftBox/internal/template"
 	"github.com/jflatten/ShiftBox/internal/web"
 	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
@@ -31,6 +32,7 @@ type GuestListenerConfig struct {
 	PollAddress           string
 	PublicHost            string
 	GitHub                *identity.GitHub
+	Bitbucket             *identity.Bitbucket
 	Secrets               *secret.Service
 	WorkspaceLogs         *workspacelog.Store
 	TunnelAddress         string
@@ -43,6 +45,24 @@ type GuestListenerConfig struct {
 	GuestUpdates          func(context.Context, string) (release.GuestUpdate, error)
 	EC2Bootstrap          *guest.EC2Bootstrap
 	EC2Region, EC2Account string
+}
+
+// gitToken selects a provider using the source already verified by guest mTLS authority.
+func (c GuestListenerConfig) gitToken(ctx context.Context, owner, repository string) (string, error) {
+	if _, ok := template.BitbucketRepository(repository); ok {
+		if c.Bitbucket == nil {
+			return "", web.BitbucketProblem(identity.ErrBitbucketDisabled)
+		}
+		token, err := c.Bitbucket.AccessToken(ctx, owner, repository)
+		if err != nil {
+			return "", web.BitbucketProblem(err)
+		}
+		return token, nil
+	}
+	if !template.ValidGitHubRepository(repository) {
+		return "", identity.ErrGitHubRepositoryDenied
+	}
+	return c.GitHub.AccessToken(ctx, owner, repository)
 }
 
 // GuestListeners owns the initial enrollment and authenticated poll listeners.
@@ -106,8 +126,8 @@ func ListenGuests(config GuestListenerConfig, enrollment *guest.Enrollment, auth
 			return enrollment.UpdateRelease(ctx, leaf, stamp)
 		}, config.GuestUpdates, now))
 	}
-	if config.GitHub != nil {
-		internal.Handle(guest.GitAccessTokenPath, web.GuestGitTokenHandler(enrollment.Authenticate, config.GitHub.AccessToken, now))
+	if config.GitHub != nil || config.Bitbucket != nil {
+		internal.Handle(guest.GitAccessTokenPath, web.GuestGitTokenHandler(enrollment.Authenticate, config.gitToken, now))
 	}
 	if config.Secrets != nil {
 		internal.Handle("GET "+guest.SecretListPath, web.GuestSecretListHandler(
@@ -218,12 +238,15 @@ func ListenGuests(config GuestListenerConfig, enrollment *guest.Enrollment, auth
 // BuiltImageHandler binds negotiation and private OCI transfers to the same
 // enrollment, connection registry, and storage as the workspace runtime.
 func (s *ControllerState) BuiltImageHandler(registry *proxy.Registry, source builtImageSource,
-	authenticate func(context.Context, *x509.Certificate, time.Time) (guest.Contact, error), now func() time.Time,
+	authenticate func(context.Context, *x509.Certificate, time.Time) (guest.Contact, error), now func() time.Time, bitbucket *identity.Bitbucket,
 ) http.Handler {
 	if s == nil || s.imageCache == nil || source == nil || registry == nil || authenticate == nil || now == nil {
 		return http.NotFoundHandler()
 	}
 	service := newBuiltImageService(s.imageCache, source, registry, now)
+	if bitbucket != nil {
+		service.bitbucket = bitbucket
+	}
 	return web.GuestBuiltImageCacheHandler(web.GuestBuiltImageOperations{
 		Authenticate: authenticate,
 		Lookup:       service.lookup,

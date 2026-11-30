@@ -155,3 +155,40 @@ test('confirms before revoking GitHub repository access', async () => {
   expect(await screen.findByRole('link', { name: 'Select repositories on GitHub' })).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Revoke access' })).not.toBeInTheDocument();
 });
+
+// Saving, reloading and disabling exercise the same operator controls used during setup.
+test('saves Bitbucket configuration without redisplaying the secret', async () => {
+  const endpoint = '/api/v1/admin/settings/bitbucket';
+  const callbackUrl = 'https://rc6.shiftbox.dev/api/v1/git/bitbucket/authorization/callback';
+  let state = 'disabled';
+  const fetch = jest.fn<Promise<Response>, Parameters<typeof globalThis.fetch>>(async (path, init) => {
+    if (path === '/api/v1/session') return json(session);
+    if (path === '/api/v1/admin/infrastructure') return json({ conditions: [] });
+    if (path === '/api/v1/admin/settings/github-app') return json({ state: 'not_configured' });
+    if (path !== endpoint) throw new Error('Unexpected request');
+    if (init?.method === 'PUT') state = 'configured';
+    if (init?.method === 'DELETE') state = 'disabled';
+    return json({ state, callbackUrl });
+  });
+  globalThis.fetch = fetch;
+  const user = userEvent.setup();
+  const page = render(<Providers><AdministrationIntegrations /></Providers>);
+  const settings = within(await screen.findByRole('region', { name: 'Bitbucket Cloud' }));
+  expect(await settings.findByDisplayValue(callbackUrl)).toBeVisible();
+  await user.type(settings.getByLabelText(/^Consumer key/), 'test-key');
+  await user.type(settings.getByLabelText(/^Consumer secret/), 'test-secret');
+  await user.click(settings.getByRole('button', { name: 'Save Bitbucket connection' }));
+  expect(await settings.findByText('Configured')).toBeVisible();
+  expect(fetch).toHaveBeenCalledWith(endpoint, expect.objectContaining({
+    method: 'PUT', body: JSON.stringify({ clientId: 'test-key', clientSecret: 'test-secret' }),
+    headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture' }),
+  }));
+  page.unmount();
+  render(<Providers><AdministrationIntegrations /></Providers>);
+  expect(await screen.findByText('Configured')).toBeVisible();
+  expect(screen.queryByDisplayValue('test-secret')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Disable Bitbucket' }));
+  const confirmation = within(await screen.findByRole('dialog', { name: 'Disable Bitbucket?' }));
+  await user.click(confirmation.getByRole('button', { name: 'Disable Bitbucket' }));
+  expect(await screen.findByRole('button', { name: 'Save Bitbucket connection' })).toBeVisible();
+});

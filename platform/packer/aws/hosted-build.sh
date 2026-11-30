@@ -50,10 +50,10 @@ attempt=$(jq -er .attempt_id "$network")
 if [[ $# == 5 ]]; then
   [[ "$attempt" == "$REHEARSAL_ATTEMPT" && "$attempt" =~ ^rehearsal-[a-z0-9]{1,8}$ ]] ||
     fail 'the rehearsal must use its exact reviewed attempt'
-  [[ "$(git -C "$here" rev-parse HEAD)" == "$source_commit" ]] || fail 'the reviewed rehearsal commit changed'
 else
   [[ "$attempt" != rehearsal-* ]] || fail 'the release cannot consume a rehearsal attempt'
 fi
+[[ "$(git -C "$here" rev-parse HEAD)" == "$source_commit" ]] || fail 'checkout does not match the approved source commit'
 
 key="$scratch/build-key"
 printf '%s\n' "$private_key" > "$key"

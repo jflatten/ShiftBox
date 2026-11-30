@@ -156,3 +156,29 @@ func TestValidSource(t *testing.T) {
 		}
 	}
 }
+
+// TestBitbucketRepository checks the accepted Cloud clone URL and prevents URL
+// credentials, alternate hosts and ambiguous paths from reaching Git or REST.
+func TestBitbucketRepository(t *testing.T) {
+	const canonical = "https://bitbucket.org/team/tool.git"
+	for _, input := range []string{canonical, "https://bitbucket.org/team/tool", "https://BITBUCKET.org/Team/Tool.git/"} {
+		got, ok := BitbucketRepository(input)
+		if !ok || got != canonical || !ValidSource(input, ".devcontainer/devcontainer.json") {
+			t.Errorf("BitbucketRepository(%q) = (%q, %t), want accepted %q", input, got, ok, canonical)
+		}
+	}
+	for _, input := range []string{
+		"https://github.com/team/tool", "http://bitbucket.org/team/tool", "https://token@bitbucket.org/team/tool",
+		"https://bitbucket.org.evil.test/team/tool", "https://bitbucket.org:443/team/tool", "https://bitbucket.org/team",
+		"https://bitbucket.org/team/tool?key=value", "https://bitbucket.org/team/tool#", "https://bitbucket.org/team/%2ftool",
+		"https://bitbucket.org/team/..", "https://bitbucket.org/../tool", "https://bitbucket.org/team/.git",
+		"https://bitbucKet.org/team/tool", "https://bitbucket.org/team/..git", "https://bitbucket.org/team/tool/src/main",
+	} {
+		if got, ok := BitbucketRepository(input); ok || got != "" {
+			t.Errorf("BitbucketRepository(%q) = (%q, %t), want rejection", input, got, ok)
+		}
+	}
+	if ValidSource(canonical, "../config.json") {
+		t.Error("ValidSource(Bitbucket, ../config.json) accepted an invalid config path")
+	}
+}

@@ -28,7 +28,7 @@ const (
 // TestBuiltImageAuthority derives scope from the authenticated workspace and
 // fences an existing grant when any current source or local authority changes.
 func TestBuiltImageAuthority(t *testing.T) {
-	db := seedBuiltImageAuthority(t)
+	db := seedBuiltImageAuthority(t, builtAuthorityRepository)
 	ctx := t.Context()
 	cipher, err := cryptostore.New(make([]byte, 32))
 	if err != nil {
@@ -182,7 +182,7 @@ func TestBuiltImageAuthority(t *testing.T) {
 
 // seedBuiltImageAuthority creates two real project/guest/dispatch paths with
 // the same current config and a member who relies on explicit launch grants.
-func seedBuiltImageAuthority(t *testing.T) *sql.DB {
+func seedBuiltImageAuthority(t *testing.T, repository string) *sql.DB {
 	t.Helper()
 	ctx := t.Context()
 	db, err := database.Open(ctx, database.Config{Profile: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "built-authority.db")})
@@ -219,7 +219,7 @@ func seedBuiltImageAuthority(t *testing.T) *sql.DB {
 				devcontainer_path,resource_profile_id,platform_artifact_id,secret_names_json,created_by,created_at)
 				VALUES($1,1,$2,'previous',$3,'cache-profile','cache-artifact','[]','cache-project-owner',$4),
 				($1,2,$2,'main',$3,'cache-profile','cache-artifact','[]','cache-project-owner',$4)`,
-				project, builtAuthorityRepository, builtAuthorityConfig, builtAuthorityStamp)
+				project, repository, builtAuthorityConfig, builtAuthorityStamp)
 			builtAuthorityExec(t, ctx, tx, `INSERT INTO template_grants(template_id,user_id,can_launch,project_secret_warning_ack_at,granted_by,granted_at)
 				VALUES($1,$2,1,$3,'cache-project-owner',$3)`, project, builtAuthorityOwner, builtAuthorityStamp)
 			builtAuthorityExec(t, ctx, tx, `INSERT INTO workspaces(id,installation_id,owner_user_id,template_id,template_revision,platform_artifact_id,
@@ -227,7 +227,7 @@ func seedBuiltImageAuthority(t *testing.T) *sql.DB {
 				observed_state,generation,ownership_marker,provider_instance_id,created_at,updated_at,version)
 				VALUES($1,$2,$3,$4,1,'cache-artifact',$5,'previous',$6,2,1024,40,'{"mode":"shared"}','running',
 				'running',$7,'cache-fixture',$1,$8,$8,1)`, workspace, builtAuthorityInstallation, builtAuthorityOwner,
-				project, builtAuthorityRepository, builtAuthorityConfig, builtAuthorityGeneration, builtAuthorityStamp)
+				project, repository, builtAuthorityConfig, builtAuthorityGeneration, builtAuthorityStamp)
 			builtAuthorityExec(t, ctx, tx, `INSERT INTO guest_registrations(workspace_id,generation,state,certificate_serial,
 				certificate_not_after,public_key_fingerprint) VALUES($1,$2,'active','01','2099-11-21T01:00:00Z',$3)`,
 				workspace, builtAuthorityGeneration, strings.Repeat("a", 64))
@@ -256,7 +256,7 @@ func builtAuthorityExec(t *testing.T, ctx context.Context, tx *sql.Tx, query str
 // TestSharedImageTransferRevocation keeps an overlapping group grant usable
 // and fences the active transfer as soon as its last launch grant disappears.
 func TestSharedImageTransferRevocation(t *testing.T) {
-	db := seedBuiltImageAuthority(t)
+	db := seedBuiltImageAuthority(t, builtAuthorityRepository)
 	ctx := t.Context()
 	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
 		builtAuthorityExec(t, ctx, tx, "INSERT INTO user_groups(id,name) VALUES('review-group','Review group')")

@@ -18,12 +18,11 @@ const GitAccessTokenPath = "/internal/v1/guest/git/github:access-token"
 // GitRepositoryHeader carries an optional expected repository, never a scope selector.
 const GitRepositoryHeader = "X-ShiftBox-Git-Repository"
 
-// ErrGitReconnect indicates that the owner must renew GitHub consent.
-var ErrGitReconnect = errors.New("GitHub authorization requires reconnection")
+// ErrGitReconnect indicates that the owner must renew personal Git consent.
+var ErrGitReconnect = errors.New("Git authorization requires reconnection")
 
-func guestGitAccessToken(ctx context.Context, client *http.Client, pollEndpoint string) (string, error) {
-	return requestGitToken(ctx, client, pollEndpoint, "")
-}
+// ErrGitDisabled indicates that an administrator must enable the integration.
+var ErrGitDisabled = errors.New("Git integration is disabled")
 
 func requestGitToken(ctx context.Context, client *http.Client, pollEndpoint, repository string) (string, error) {
 	if !validPollEndpoint(pollEndpoint) {
@@ -53,12 +52,17 @@ func requestGitToken(ctx context.Context, client *http.Client, pollEndpoint, rep
 	if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized {
 		return "", ErrGuestUnauthorized
 	}
-	if response.StatusCode == http.StatusConflict {
+	if response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusServiceUnavailable {
 		var problem struct {
 			Code string `json:"code"`
 		}
-		if err := json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&problem); err == nil && problem.Code == "git.reconnect_required" {
-			return "", ErrGitReconnect
+		if err := json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&problem); err == nil {
+			if response.StatusCode == http.StatusConflict && problem.Code == "git.reconnect_required" {
+				return "", ErrGitReconnect
+			}
+			if _, bitbucket := template.BitbucketRepository(repository); bitbucket && response.StatusCode == http.StatusServiceUnavailable && problem.Code == "git.unavailable" {
+				return "", ErrGitDisabled
+			}
 		}
 	}
 	if response.StatusCode != http.StatusOK {
@@ -78,18 +82,21 @@ func ValidGitAccessToken(token string) bool {
 	return token != "" && len(token) <= 4096 && !strings.ContainsAny(token, " \r\n\t\x00")
 }
 
-// SameGitRepository compares the HTTPS GitHub repository paths, allowing Git's
+// SameGitRepository compares the HTTPS repository hosts and paths, allowing Git's
 // optional .git suffix. Both inputs must identify a valid repository.
 func SameGitRepository(a, b string) bool {
 	first, second := gitRepositoryPath(a), gitRepositoryPath(b)
 	return first != "" && strings.EqualFold(first, second)
 }
 
-// ValidGitRepository checks an HTTPS GitHub repository used by the helper.
+// ValidGitRepository checks a supported HTTPS repository used by the helper.
 func ValidGitRepository(repository string) bool { return gitRepositoryPath(repository) != "" }
 
 func gitRepositoryPath(repository string) string {
-	if len(repository) > 2048 || !template.ValidSource(repository, "devcontainer.json") {
+	if canonical, ok := template.BitbucketRepository(repository); ok {
+		return canonical
+	}
+	if len(repository) > 2048 || !template.ValidGitHubRepository(repository) {
 		return ""
 	}
 	url, err := url.Parse(repository)
@@ -109,5 +116,5 @@ func gitRepositoryPath(repository string) string {
 	if repo == "" || repo == "." || repo == ".." {
 		return ""
 	}
-	return owner + "/" + repo
+	return "https://github.com/" + owner + "/" + repo + ".git"
 }

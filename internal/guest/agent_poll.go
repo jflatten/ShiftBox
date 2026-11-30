@@ -350,8 +350,8 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 		applyImageCache: func(mode string) error { return updateImageCache(stateDir, identity.PollEndpoint, mode) },
 		repairImageFile: "/usr/local/share/shiftbox/repair-image", repairSocketDir: repairDirectory, repository: &repositoryPreparation{
 			project: project,
-			token: func(ctx context.Context) (string, error) {
-				return guestGitAccessToken(ctx, client, identity.PollEndpoint)
+			token: func(ctx context.Context, repository string) (string, error) {
+				return requestGitToken(ctx, client, identity.PollEndpoint, repository)
 			},
 		}}
 	if built := newBuiltImageGuestTransport(stateDir, identity.PollEndpoint, client); built != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/jflatten/ShiftBox/internal/auth"
@@ -48,8 +49,35 @@ func ResolveLaunchRevision(ctx context.Context, tx *sql.Tx, id string, revision 
 	return result, nil
 }
 
-// ValidSource checks the repository and configuration path accepted in MVP.
+// BitbucketRepository identifies a Bitbucket Cloud Git source. The canonical
+// URL is also used when matching guest credentials and verifying build inputs.
+func BitbucketRepository(repository string) (string, bool) {
+	if len(repository) > 2048 || strings.ContainsFunc(repository, func(r rune) bool { return r > 127 }) {
+		return "", false
+	}
+	parts := bitbucketCloneURL.FindStringSubmatch(strings.ToLower(repository))
+	if parts == nil {
+		return "", false
+	}
+	name := strings.TrimSuffix(parts[2], ".git")
+	if name == "" || name == "." || name == ".." || parts[1] == "." || parts[1] == ".." {
+		return "", false
+	}
+	return "https://bitbucket.org/" + parts[1] + "/" + name + ".git", true
+}
+
+var bitbucketCloneURL = regexp.MustCompile(`^https://bitbucket\.org/([a-z0-9_.-]+)/([a-z0-9_.-]+)/?$`)
+
+// ValidSource checks the repository and the config path within its checkout.
 func ValidSource(repository, devcontainer string) bool {
+	if _, ok := BitbucketRepository(repository); !ok && !ValidGitHubRepository(repository) {
+		return false
+	}
+	return devcontainer != "." && fs.ValidPath(devcontainer) && !strings.ContainsAny(devcontainer, "\\\x00")
+}
+
+// ValidGitHubRepository checks the HTTPS repository accepted by GitHub projects.
+func ValidGitHubRepository(repository string) bool {
 	repo, err := url.Parse(repository)
 	if err != nil || repo.Scheme != "https" || !strings.EqualFold(repo.Host, "github.com") ||
 		repo.User != nil || repo.RawQuery != "" || repo.ForceQuery || repo.Fragment != "" {
@@ -59,7 +87,7 @@ func ValidSource(repository, devcontainer string) bool {
 	if len(parts) != 2 || !fs.ValidPath(strings.Join(parts, "/")) || strings.ContainsAny(repo.Path, "\\ \r\n\t") {
 		return false
 	}
-	return devcontainer != "." && fs.ValidPath(devcontainer) && !strings.ContainsAny(devcontainer, "\\\x00")
+	return true
 }
 
 // ValidRepositoryRef accepts refs supported by the guest checkout.

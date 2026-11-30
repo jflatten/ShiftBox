@@ -15,6 +15,7 @@ type Scope struct {
 	Service              string
 	GuestPoll            bool
 	BuiltImageGeneration int64
+	Bitbucket            bool // Identifies Bitbucket-sourced image transfers for provider revocation.
 }
 
 type connection struct {
