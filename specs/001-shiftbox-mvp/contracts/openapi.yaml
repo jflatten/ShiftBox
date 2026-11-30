@@ -1319,6 +1319,98 @@ paths:
         '204': { description: Capacity budget updated without evicting existing workspaces }
         default: { $ref: '#/components/responses/Error' }
 
+  /admin/settings/local-mfa:
+    get:
+      tags: [Administration]
+      operationId: getLocalMFAPolicy
+      responses:
+        '200':
+          description: Saved installation policy and this administrator's change eligibility
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, version, canChange]
+                properties:
+                  mode: { type: string, enum: [off, required] }
+                  version: { type: integer, minimum: 1 }
+                  canChange: { type: boolean }
+                  reason: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/settings/local-mfa/begin:
+    post:
+      tags: [Administration]
+      operationId: beginLocalMFAChange
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [off, required] }
+      responses:
+        '200':
+          description: Five-minute verification for the initiating local administrator
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changeId, authorizationUrl]
+                properties:
+                  changeId: { type: string }
+                  authorizationUrl: { type: string, format: uri-reference }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/settings/local-mfa/confirm:
+    post:
+      tags: [Administration]
+      operationId: confirmLocalMFAChange
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [changeId]
+              properties:
+                changeId: { type: string }
+      responses:
+        '200':
+          description: Policy committed after fresh verification by the initiating administrator
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, version, signInRequired]
+                properties:
+                  mode: { type: string, enum: [off, required] }
+                  version: { type: integer, minimum: 1 }
+                  signInRequired: { type: boolean }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/users/{userId}/authenticator-reset:
+    post:
+      tags: [Administration]
+      operationId: resetLocalAuthenticator
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { description: Target authenticator cleared and existing access revoked }
+        default: { $ref: '#/components/responses/Error' }
+
   /admin/settings/session:
     get:
       tags: [Administration]

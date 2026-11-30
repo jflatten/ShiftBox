@@ -525,3 +525,43 @@ func TestOIDCProvesFreshExternalAuthorization(t *testing.T) {
 		t.Fatalf("VerifyExternal(fresh) = (%s, %v), want %s", verified.AuthorizedAt, err, start)
 	}
 }
+
+// TestDexTOTPClientRequiresOnlyLocalAuthenticator keeps bootstrap and external sign-ins separate from the enforced local client.
+func TestDexTOTPClientRequiresOnlyLocalAuthenticator(t *testing.T) {
+	cfg := validDexConfig(t)
+	cfg.TOTPClientSecret = "distinct-private-secret"
+	path := filepath.Join(t.TempDir(), "dex.json")
+	if err := identity.WriteDexConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		StaticClients []struct {
+			ID                string
+			Secret            string
+			MFAChain          []string
+			AllowedConnectors []string
+		}
+		MFA struct {
+			Authenticators  []struct{ ID, Type string }
+			DefaultMFAChain []string
+		}
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.StaticClients) != 2 || len(doc.MFA.Authenticators) != 1 {
+		t.Fatal("configured Dex must register two clients and a single authenticator")
+	}
+	base, totp := doc.StaticClients[0], doc.StaticClients[1]
+	factor := doc.MFA.Authenticators[0]
+	if base.ID != cfg.ClientID || len(base.MFAChain) != 0 || len(doc.MFA.DefaultMFAChain) != 0 ||
+		totp.ID != identity.LocalTOTPClientID || totp.Secret != cfg.TOTPClientSecret ||
+		len(totp.AllowedConnectors) != 1 || totp.AllowedConnectors[0] != "local" ||
+		len(totp.MFAChain) != 1 || totp.MFAChain[0] != factor.ID || factor.Type != "TOTP" {
+		t.Fatal("native TOTP must apply only to the dedicated local client")
+	}
+}

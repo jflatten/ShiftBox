@@ -37,6 +37,7 @@ type DexProcess struct {
 	StartupTimeout           time.Duration
 	ShutdownTimeout          time.Duration
 	ManageExternalConnectors bool
+	EnableLocalTOTP          bool
 	healthy                  atomic.Bool
 	running                  atomic.Bool
 }
@@ -89,6 +90,9 @@ func (p *DexProcess) Run(ctx context.Context) error {
 	command.Env = []string{}
 	if p.ManageExternalConnectors {
 		command.Env = append(command.Env, "DEX_API_CONNECTORS_CRUD=true")
+	}
+	if p.EnableLocalTOTP {
+		command.Env = append(command.Env, "DEX_SESSIONS_ENABLED=true", "DEX_API_SESSIONS_IDENTITIES_CRUD=true")
 	}
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard // Child diagnostics can contain identity or database secrets.

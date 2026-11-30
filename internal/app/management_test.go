@@ -45,7 +45,7 @@ func TestManagementServices(t *testing.T) {
 		"createTemplateRevision", "updateTemplate", "grantTemplateLaunch", "revokeTemplateLaunch",
 		"listGroups", "createGroup", "updateGroup", "deleteGroup", "getTemplateSharing", "updateTemplateSharing",
 		"updateCapacityBudget", "updateKeepAlivePolicy", "createResourceProfile", "getInfrastructureStatus", "getBrowserCertificate", "replaceBrowserCertificate",
-		"listSecretMetadata", "setSecret", "deleteSecretOverride", "listUsers", "changeOwnPassword", "createLocalUser", "resetLocalUserPassword",
+		"listSecretMetadata", "setSecret", "deleteSecretOverride", "listUsers", "changeOwnPassword", "createLocalUser", "resetLocalUserPassword", "resetLocalAuthenticator",
 		"getGitAuthorization", "beginGitAuthorization", "revokeGitAuthorization", "listMaintenanceCampaigns", "createMaintenanceCampaign"} {
 		handler, ok := services.Handlers[id]
 		if !ok || handler.Route != catalog[id] || handler.DB != db || handler.Origin != "https://management.test" {

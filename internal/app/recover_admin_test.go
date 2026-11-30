@@ -56,7 +56,7 @@ func TestRecoverLocalAdministrator(t *testing.T) {
 	}
 	fails, calls := true, 0
 	var digest []byte
-	dex := resetHashFixture(func(ctx context.Context, email, user string, hash []byte) error {
+	hashes := resetHashFixture(func(ctx context.Context, email, user string, hash []byte) error {
 		calls++
 		var revoked, forced bool
 		err := db.QueryRowContext(ctx, `SELECT s.revoked_at IS NOT NULL,u.must_change_password FROM users u
@@ -70,6 +70,21 @@ func TestRecoverLocalAdministrator(t *testing.T) {
 		digest = append([]byte(nil), hash...)
 		return nil
 	})
+	factorCalls := 0
+	dex := struct {
+		resetHashFixture
+		resetFactorFixture
+	}{hashes, func(ctx context.Context, user string) error {
+		factorCalls++
+		var pending bool
+		if err := db.QueryRowContext(ctx, "SELECT mfa_reset_pending FROM users WHERE id=$1", admin.ID).Scan(&pending); err != nil || user != admin.ID || !pending {
+			t.Fatalf("native recovery target=%s, pending=%t, error=%v", user, pending, err)
+		}
+		if factorCalls == 1 {
+			return errors.New("fixture Dex session termination failed")
+		}
+		return nil
+	}}
 	recover := func(email string) (string, error) {
 		return recoverLocalAdministrator(ctx, db, installation, email, dex, now)
 	}
@@ -82,9 +97,17 @@ func TestRecoverLocalAdministrator(t *testing.T) {
 		t.Fatal("failed Dex write returned a password or success")
 	}
 	fails = false
+	if value, err := recover(admin.PrimaryEmail); err == nil || value != "" {
+		t.Fatal("incomplete authenticator reset returned a usable temporary password")
+	}
 	password, err := recover(admin.PrimaryEmail)
 	if err != nil || bcrypt.CompareHashAndPassword(digest, []byte(password)) != nil {
 		t.Fatal("successful recovery did not return the credential sent to Dex")
+	}
+	var pending bool
+	var cutoff string
+	if err := db.QueryRowContext(ctx, "SELECT mfa_reset_pending,mfa_reset_at FROM users WHERE id=$1", admin.ID).Scan(&pending, &cutoff); err != nil || pending || cutoff == "" || factorCalls != 2 {
+		t.Fatalf("offline recovery pending=%t cutoff=%q native resets=%d error=%v", pending, cutoff, factorCalls, err)
 	}
 	var users, finished int
 	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM users),

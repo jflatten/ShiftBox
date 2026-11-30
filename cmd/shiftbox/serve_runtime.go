@@ -147,6 +147,8 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 	}
 	configureExternal := app.ExternalConfigurationHandler(state.DB, origin, tunnels.Registry,
 		identity.ExternalConnectorAdmin{Client: connectors}, time.Now)
+	login.LockLocalCredentials = state.LockLocalCredentials
+	services.RegisterLocalMFA(ctx, login, tunnels.Registry)
 	services.Handlers[reauthorize.Route.OperationID] = reauthorize
 	services.Handlers[configureExternal.Route.OperationID] = configureExternal
 	catalog := release.NewCatalog(artifactStore, filepath.Join(cfg.InstallationDir, "platform-artifacts"))

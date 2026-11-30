@@ -22,6 +22,12 @@ type SetupLogin struct {
 	Provider *identity.OIDC
 	Config   oauth2.Config
 	Issuer   string
+	// Active controllers supply a separate local client with a required TOTP chain.
+	TOTP                 *SetupLogin
+	BindMFARequest       func(*http.Request, string) bool
+	MFAAccess            func(*http.Request, string, string) bool
+	LockLocalCredentials func() func()
+	localMFA             *localMFA
 }
 
 const setupLoginCookie = "__Secure-shiftbox-setup-login"
@@ -31,6 +37,7 @@ type loginFlow struct {
 	cookiePrefix    string
 	cookiePath      string
 	attemptLifetime time.Duration
+	normalRedirect  string
 	redirect        string
 	retryURL        string
 	deny            http.HandlerFunc
@@ -43,7 +50,10 @@ func loginBinding(label, verifier string) string {
 }
 
 func (f loginFlow) start(w http.ResponseWriter, r *http.Request) {
-	verifier := oauth2.GenerateVerifier()
+	f.startWithVerifier(w, r, oauth2.GenerateVerifier())
+}
+
+func (f loginFlow) startWithVerifier(w http.ResponseWriter, r *http.Request, verifier string) {
 	state := loginBinding("state", verifier)
 	// Each form owns its verifier, even when session expiry opens login in several tabs.
 	http.SetCookie(w, &http.Cookie{Name: f.cookiePrefix + state, Value: verifier, Path: f.cookiePath,
@@ -55,27 +65,32 @@ func (f loginFlow) start(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
+func localCallbackParameters(r *http.Request) (code, state string, ok bool) {
+	q := r.URL.Query()
+	codes, states := q["code"], q["state"]
+	if len(codes) != 1 || codes[0] == "" || len(states) != 1 || len(states[0]) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return "", "", false
+	}
+	_, err := base64.RawURLEncoding.Strict().DecodeString(states[0])
+	return codes[0], states[0], err == nil
+}
+
 func (f loginFlow) finish(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	query := r.URL.Query()
-	code, state := query["code"], query["state"]
-	if len(code) != 1 || code[0] == "" || len(state) != 1 || len(state[0]) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+	code, state, ok := localCallbackParameters(r)
+	if !ok {
 		f.deny(w, r)
 		return
 	}
-	if _, err := base64.RawURLEncoding.Strict().DecodeString(state[0]); err != nil {
-		f.deny(w, r)
-		return
-	}
-	cookieName := f.cookiePrefix + state[0]
+	cookieName := f.cookiePrefix + state
 	cookies := r.CookiesNamed(cookieName)
 	if len(cookies) == 0 && f.retryURL != "" {
 		http.Redirect(w, r, f.retryURL, http.StatusSeeOther)
 		return
 	}
 	if len(cookies) != 1 || len(cookies[0].Value) != 43 ||
-		subtle.ConstantTimeCompare([]byte(state[0]), []byte(loginBinding("state", cookies[0].Value))) != 1 {
+		subtle.ConstantTimeCompare([]byte(state), []byte(loginBinding("state", cookies[0].Value))) != 1 {
 		f.deny(w, r)
 		return
 	}
@@ -83,7 +98,7 @@ func (f loginFlow) finish(w http.ResponseWriter, r *http.Request) {
 		Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	verified, err := f.login.Provider.ExchangeLocal(ctx, f.login.Config, code[0], cookies[0].Value,
+	verified, err := f.login.Provider.ExchangeLocal(ctx, f.login.Config, code, cookies[0].Value,
 		loginBinding("nonce", cookies[0].Value), f.login.Issuer)
 	if err != nil {
 		f.deny(w, r)
@@ -102,6 +117,9 @@ func (f loginFlow) finish(w http.ResponseWriter, r *http.Request) {
 	switch session.Mode {
 	case "normal":
 		redirect = projectsHome
+		if f.normalRedirect != "" {
+			redirect = f.normalRedirect
+		}
 	case "recovery_review":
 		redirect = "/recovery/"
 	}

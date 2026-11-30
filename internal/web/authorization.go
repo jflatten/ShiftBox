@@ -30,6 +30,10 @@ type AuthorizationTarget struct {
 // after commit. Resolve, Audit, and Apply must not perform external effects.
 // Streaming responses must continue to recheck authority after admission.
 type AuthorizedHandler struct {
+	// Lock, when supplied, orders a credential-policy transition with native
+	// identity requests. Acquire it before opening the transaction because both
+	// sides read the installation database.
+	Lock   func() func()
 	DB     *sql.DB
 	Origin string
 	Now    func() time.Time
@@ -65,6 +69,10 @@ func (h *AuthorizedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lookup := h.Lookup
 	if lookup == nil {
 		lookup = auth.NewStore(h.DB).Principal
+	}
+	if h.Lock != nil {
+		release := h.Lock()
+		defer release()
 	}
 	var response http.Handler
 	err = database.Transaction(r.Context(), h.DB, func(tx *sql.Tx) error {

@@ -8,6 +8,7 @@ import { useSession } from '../../lib/use-session';
 import { Secrets } from '../secrets/secrets';
 import { SignInChoices } from '../session/sign-in';
 import { BrowserCertificate } from './browser-certificate';
+import { LocalMFA } from './local-mfa';
 import { SessionTimeoutEditor } from './session-timeout';
 
 export function AdministrationSettings() {
@@ -36,7 +37,7 @@ export function AdministrationSettings() {
     window.addEventListener('popstate', fromURL);
     return () => window.removeEventListener('popstate', fromURL);
   }, []);
-  const sections = [...(canManage ? ['session', 'certificates'] : []), ...(organization ? ['secrets'] : [])];
+  const sections = [...(canManage ? ['session', 'local-mfa', 'certificates'] : []), ...(organization ? ['secrets'] : [])];
   const active = section && sections.includes(section) ? section : sections[0];
   const selectSection = (value: string | null) => {
     if (!value) return;
@@ -56,6 +57,7 @@ export function AdministrationSettings() {
       <Tabs.List aria-label="Administration settings">
         {canManage ? <>
           <Tabs.Tab value="session">Sessions</Tabs.Tab>
+          <Tabs.Tab value="local-mfa">Local sign-in</Tabs.Tab>
           <Tabs.Tab value="certificates">Certificates</Tabs.Tab>
         </> : null}
         {organization ? <Tabs.Tab value="secrets">Secrets</Tabs.Tab> : null}
@@ -65,6 +67,9 @@ export function AdministrationSettings() {
           <Paper component="section" aria-labelledby="session-settings-heading" withBorder radius="md" p="lg">
             <SessionTimeoutEditor key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} active={active === 'session'} />
           </Paper>
+        </Tabs.Panel>
+        <Tabs.Panel value="local-mfa" pt="lg">
+          {active === 'local-mfa' ? <LocalMFA key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} /> : null}
         </Tabs.Panel>
         <Tabs.Panel value="certificates" pt="lg">
           <BrowserCertificate key={current.user.id} userId={current.user.id} active={active === 'certificates'}

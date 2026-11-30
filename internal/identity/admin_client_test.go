@@ -1,9 +1,13 @@
 package identity_test
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	api "github.com/dexidp/dex/api/v2"
 	"github.com/jflatten/ShiftBox/internal/identity"
+	"google.golang.org/grpc"
 	"testing"
 )
 
@@ -23,5 +27,37 @@ func TestAdminClientRejectsInsecureTransport(t *testing.T) {
 			conn.Close()
 			t.Errorf("NewDexAdminClient(%s) accepted unsafe transport", tc.address)
 		}
+	}
+}
+
+type resetAPI struct {
+	passwordAPI
+	target *api.DeleteMFASecretReq
+	user   *api.TerminateSessionsByUserReq
+	err    error
+}
+
+func (f *resetAPI) DeleteMFASecret(_ context.Context, req *api.DeleteMFASecretReq, _ ...grpc.CallOption) (*api.DeleteMFASecretResp, error) {
+	f.target = req
+	return &api.DeleteMFASecretResp{NotFound: true}, nil
+}
+func (f *resetAPI) TerminateSessionsByUser(_ context.Context, req *api.TerminateSessionsByUserReq, _ ...grpc.CallOption) (*api.TerminateSessionsByUserResp, error) {
+	f.user = req
+	return &api.TerminateSessionsByUserResp{}, f.err
+}
+
+// TestResetLocalAuthenticatorResumesAfterDeletion requires session termination even when the secret was cleared on a prior attempt.
+func TestResetLocalAuthenticatorResumesAfterDeletion(t *testing.T) {
+	f := &resetAPI{err: errors.New("private diagnostic")}
+	admin := identity.PasswordAdmin{Client: f}
+	if err := admin.ResetLocalAuthenticator(t.Context(), "subject"); err == nil || err.Error() == f.err.Error() {
+		t.Fatalf("ResetLocalAuthenticator returned %v, want a sanitized error", err)
+	}
+	f.err = nil
+	if err := admin.ResetLocalAuthenticator(t.Context(), "subject"); err != nil {
+		t.Fatal(err)
+	}
+	if f.target.GetUserId() != "subject" || f.target.GetConnectorId() != "local" || f.target.GetAuthenticatorId() != "shiftbox-totp" || f.user.GetUserId() != "subject" {
+		t.Fatal("reset must remove the configured local factor and end this user's Dex sessions")
 	}
 }

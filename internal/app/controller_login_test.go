@@ -1,10 +1,10 @@
 package app
 
 import (
-	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +22,8 @@ func TestActiveLoginKeepsAttemptsIndependent(t *testing.T) {
 			Endpoint:    oauth2.Endpoint{AuthURL: "https://manage.test/dex/auth"},
 		},
 	}
-	handler, err := NewActiveLoginHandler(&sql.DB{}, "installation", login, time.Now, func() string { return "session" })
+	db, installation := localMFATestDB(t)
+	handler, err := NewActiveLoginHandler(db, installation, login, time.Now, func() string { return "session" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,5 +66,57 @@ func TestActiveLoginKeepsAttemptsIndependent(t *testing.T) {
 	}
 	if cookies := w.Header().Values("Set-Cookie"); len(cookies) != 0 {
 		t.Errorf("callback with a missing attempt cookie set %d cookies, want zero", len(cookies))
+	}
+}
+
+// TestRequiredLoginBindsNativeEnrollment checks a real browser attempt through
+// the proxy gate, including a form opened before a factor reset.
+func TestRequiredLoginBindsNativeEnrollment(t *testing.T) {
+	db, install := localMFATestDB(t)
+	start := time.Now().UTC()
+	login := &SetupLogin{Provider: &identity.OIDC{}, Config: oauth2.Config{ClientID: "ordinary", RedirectURL: "https://manage.test/auth/callback", Endpoint: oauth2.Endpoint{AuthURL: "https://manage.test/dex/auth"}}}
+	required := *login
+	required.Config.ClientID = "required"
+	login.TOTP = &required
+	handler, err := NewActiveLoginHandler(db, install, login, func() time.Time { return start }, func() string { return "session" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE installations SET local_mfa_mode='required'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO users(id,primary_email,role,membership_state,credential_mode,created_by,created_at,updated_at,version) VALUES('member','member@example.test','member','active','local','setup','now','now',1)"); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "https://manage.test/auth/login", nil))
+	u, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || u.Query().Get("client_id") != "required" {
+		t.Fatalf("required client was not selected: status %d", w.Code)
+	}
+	req := httptest.NewRequest("GET", u.String(), nil)
+	cookie := w.Result().Cookies()[0]
+	if login.BindMFARequest(req, "native") {
+		t.Fatal("accepted unbound browser")
+	}
+	req.AddCookie(cookie)
+	if !login.BindMFARequest(req, "native") {
+		t.Fatal("valid native redirect denied")
+	}
+	password := httptest.NewRequest("POST", "https://manage.test/dex/auth/local/login", strings.NewReader(""))
+	password.AddCookie(cookie)
+	if !login.MFAAccess(password, "native", "member@example.test") {
+		t.Fatal("password step denied")
+	}
+	factor := httptest.NewRequest("GET", "https://manage.test/dex/mfa/totp", nil)
+	factor.AddCookie(cookie)
+	if !login.MFAAccess(factor, "native", "") {
+		t.Fatal("valid enrollment denied")
+	}
+	if _, err := db.Exec("UPDATE users SET mfa_reset_at=$1 WHERE id='member'", start.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if login.MFAAccess(factor, "native", "") {
+		t.Fatal("old enrollment form still usable after reset")
 	}
 }

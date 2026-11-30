@@ -4,7 +4,7 @@ const { copyFileSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { createElement: h } = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { Alert, Anchor, Button, ColorSchemeScript, Container, Group, Image, MantineProvider, PasswordInput, Stack, TextInput, Title, createTheme, mantineHtmlProps } = require('@mantine/core');
+const { Alert, Anchor, Button, ColorSchemeScript, Container, Group, Image, MantineProvider, PasswordInput, Stack, Text, TextInput, Title, createTheme, mantineHtmlProps } = require('@mantine/core');
 const brandColors = require('../lib/brand-colors.json');
 
 const root = join(__dirname, '../out/dex/frontend');
@@ -13,7 +13,7 @@ const themeDir = join(root, 'themes/light');
 const theme = createTheme({ primaryColor: 'violet', defaultRadius: 'sm', fontFamily: 'system-ui, sans-serif' });
 const asset = '/dex/theme/';
 
-function page(children) {
+function page(children, title = 'Log in to ShiftBox') {
   return '<!doctype html>' + renderToStaticMarkup(
     h('html', { lang: 'en', ...mantineHtmlProps },
       h('head', null,
@@ -21,7 +21,7 @@ function page(children) {
         h('meta', { name: 'viewport', content: 'width=device-width, initial-scale=1' }),
         h('meta', { name: 'theme-color', content: brandColors.violet }),
         h('meta', { name: 'referrer', content: 'no-referrer' }),
-        h('title', null, 'Log in to ShiftBox'),
+        h('title', null, title),
         h('link', { rel: 'icon', href: asset + 'favicon.svg' }),
         h('link', { rel: 'stylesheet', href: asset + 'mantine.css' }),
         h('link', { rel: 'stylesheet', href: asset + 'login.css' }),
@@ -63,6 +63,35 @@ const loginOptions = renderToStaticMarkup(h(MantineProvider, { env: 'test' },
   h(Anchor, { href: '/SHIFTBOX_LOGIN_OPTIONS_URL', size: 'sm' }, 'Other login options'),
 )).replace('/SHIFTBOX_LOGIN_OPTIONS_URL', '{{ extra "loginOptionsURL" }}');
 
+// Dex supplies its own single-use form target and displays the QR only while
+// enrollment is pending. Keep the code and enrollment secret inside this form.
+const totpTitle = '{{ if .QRCode }}Set up your authenticator app{{ else }}Enter your verification code{{ end }}';
+
+function codeField(invalid) {
+  return h(TextInput, {
+    id: 'totp', name: 'totp', label: '6-digit code', type: 'text', inputMode: 'numeric',
+    pattern: '[0-9]{6}', minLength: 6, maxLength: 6, autoComplete: 'one-time-code',
+    required: true, withAsterisk: false, maw: '14rem',
+    error: invalid ? 'That code didn’t work. Enter the current code from your app.' : undefined,
+  });
+}
+
+const totpVerification = page(h(Stack, { gap: 24 },
+  h(Title, { order: 1, fw: 400 }, totpTitle),
+  '{{ if .QRCode }}',
+  h(Text, null, 'In your authenticator app, add an account and scan this QR code. Then enter the 6-digit code the app shows.'),
+  h(Image, { src: 'data:image/png;base64,SHIFTBOX_QR', alt: 'QR code to add ShiftBox to your authenticator app', w: 200, h: 200 }),
+  '{{ else }}',
+  h(Text, null, 'Enter the 6-digit code for ShiftBox from your authenticator app.'),
+  '{{ end }}',
+  h('form', { method: 'post', action: '/SHIFTBOX_POST_URL' },
+    h(Stack, { gap: 16 },
+      '{{ if .Invalid }}', codeField(true), '{{ else }}', codeField(false), '{{ end }}',
+      h(Group, null, h(Button, { type: 'submit', size: 'md' }, 'Verify code')),
+    ),
+  ),
+), totpTitle + ' · ShiftBox');
+
 const retry = page(h(Stack, { gap: 24 },
   h(Title, { order: 1, fw: 400 }, 'Log in to ShiftBox'),
   h(Alert, { color: 'red', variant: 'light', role: 'alert' }, 'We couldn’t complete your login. Start again.'),
@@ -78,9 +107,12 @@ writeFileSync(join(templateDir, 'password.html'), login
   .replace('SHIFTBOX_ERROR', `{{ if .Invalid }}${error}{{ end }}`)
   .replace('SHIFTBOX_LOGIN_OPTIONS', `{{ if extra "loginOptionsURL" }}${loginOptions}{{ end }}`));
 writeFileSync(join(templateDir, 'error.html'), retry);
+writeFileSync(join(templateDir, 'totp_verify.html'), totpVerification
+  .replace('/SHIFTBOX_POST_URL', '{{ .PostURL }}')
+  .replace('SHIFTBOX_QR', '{{ .QRCode }}'));
 // The managed authorization-code client selects its connector explicitly.
 // All other pages Dex requires at startup share the branded recovery screen.
-for (const name of ['login', 'approval', 'oob', 'device', 'device_success', 'totp_verify', 'webauthn_verify', 'home', 'logout']) {
+for (const name of ['login', 'approval', 'oob', 'device', 'device_success', 'webauthn_verify', 'home', 'logout']) {
   writeFileSync(join(templateDir, name + '.html'), `{{ template "error.html" . }}`);
 }
 copyFileSync(require.resolve('@mantine/core/styles.css'), join(themeDir, 'mantine.css'));

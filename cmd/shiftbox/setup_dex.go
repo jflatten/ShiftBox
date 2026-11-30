@@ -12,7 +12,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/jflatten/ShiftBox/internal/app"
 	"github.com/jflatten/ShiftBox/internal/identity"
-	"github.com/jflatten/ShiftBox/internal/proxy"
 )
 
 type dexMode uint8
@@ -122,6 +120,11 @@ func startDex(ctx context.Context, dir, binary, origin string, server tls.Certif
 		TLSCertFile: serverFile, TLSKeyFile: keyFile, GRPCCertFile: serverFile, GRPCKeyFile: keyFile, GRPCClientCAFile: clientCA,
 		SQLitePath: filepath.Join(dir, "dex.db"), ClientID: "shiftbox-local", ClientSecret: hex.EncodeToString(secret[:]),
 	}
+	if mode == controllerDex {
+		var totpSecret [32]byte
+		rand.Read(totpSecret[:])
+		cfg.TOTPClientSecret = hex.EncodeToString(totpSecret[:])
+	}
 	if postgres != nil {
 		cfg.SQLitePath = ""
 		cfg.Postgres = postgres
@@ -157,7 +160,7 @@ func startDex(ctx context.Context, dir, binary, origin string, server tls.Certif
 	process := identity.DexProcess{BinaryPath: binary, ConfigPath: configPath,
 		HealthURL: "http://" + cfg.TelemetryAddress + "/healthz/ready",
 		Client:    &http.Client{Transport: transport, Timeout: time.Second}, PollInterval: 50 * time.Millisecond,
-		ManageExternalConnectors: mode == controllerDex}
+		ManageExternalConnectors: mode == controllerDex, EnableLocalTOTP: mode == controllerDex}
 	dexCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -184,16 +187,16 @@ func startDex(ctx context.Context, dir, binary, origin string, server tls.Certif
 		ResponseHeaderTimeout: 10 * time.Second,
 	}
 	cleanup = append(cleanup, browserTransport.CloseIdleConnections)
+	var public, private *url.URL
 	var dexWeb http.Handler
 	clientTransport := http.RoundTripper(browserTransport)
 	if mode != localSetupDex {
-		public, err := url.Parse(issuer)
+		public, err = url.Parse(issuer)
 		if err != nil {
 			return admin, nil, nil, nil, nil, errors.New("invalid management identity origin")
 		}
-		private := &url.URL{Scheme: "https", Host: addresses[0]}
+		private = &url.URL{Scheme: "https", Host: addresses[0]}
 		clientTransport = dexBackchannel{issuer: public, target: private, transport: browserTransport}
-		dexWeb = dexBrowserHandler(public, private, browserTransport)
 	}
 	oidcClient := &http.Client{Transport: clientTransport, Timeout: 5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -202,6 +205,16 @@ func startDex(ctx context.Context, dir, binary, origin string, server tls.Certif
 		return admin, nil, nil, nil, nil, errors.New("cannot discover local Dex identity provider")
 	}
 	login := &app.SetupLogin{Provider: provider, Config: provider.LocalLogin(cfg.ClientSecret, cfg.RedirectURI), Issuer: cfg.Issuer}
+	if cfg.TOTPClientSecret != "" {
+		totp, err := identity.NewOIDC(startup, cfg.Issuer, identity.LocalTOTPClientID, oidcClient, time.Now)
+		if err != nil {
+			return admin, nil, nil, nil, nil, errors.New("cannot discover local Dex TOTP client")
+		}
+		login.TOTP = &app.SetupLogin{Provider: totp, Config: totp.LocalLogin(cfg.TOTPClientSecret, cfg.RedirectURI), Issuer: cfg.Issuer}
+	}
+	if public != nil {
+		dexWeb = dexBrowserHandler(public, private, browserTransport, login)
+	}
 	success = true
 	return identity.PasswordAdmin{Client: client}, login, dexWeb, done, closeAll, nil
 }
@@ -222,39 +235,6 @@ func (d dexBackchannel) RoundTrip(r *http.Request) (*http.Response, error) {
 	out := r.Clone(r.Context())
 	out.URL.Host = d.target.Host
 	return d.transport.RoundTrip(out)
-}
-
-func dexBrowserHandler(issuer, target *url.URL, transport http.RoundTripper) http.Handler {
-	upstream := &httputil.ReverseProxy{
-		Transport: transport,
-		Rewrite: func(req *httputil.ProxyRequest) {
-			req.SetURL(target)
-			proxy.Sanitize(req.Out)
-			req.Out.Header.Del("Authorization")
-		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		},
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if r.TLS == nil || r.Host != issuer.Host {
-			w.WriteHeader(http.StatusMisdirectedRequest)
-			return
-		}
-		// Only the interactive login and its assets are browser-facing.
-		// The controller exchanges codes and reads keys over private TLS.
-		path := strings.TrimPrefix(r.URL.Path, issuer.Path)
-		switch {
-		case path == "/auth", strings.HasPrefix(path, "/auth/"),
-			path == "/approval", path == "/callback", strings.HasPrefix(path, "/callback/"),
-			strings.HasPrefix(path, "/static/"), strings.HasPrefix(path, "/theme/"):
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		upstream.ServeHTTP(w, r)
-	})
 }
 
 func setupDexClientCertificate() (tls.Certificate, error) {

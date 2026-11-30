@@ -11,6 +11,7 @@ import { useSession } from '../../lib/use-session';
 import { CreateLocalAccount } from './create-local-account';
 import { Offboarding } from './offboarding';
 import { ResetPassword } from './reset-password';
+import { ResetAuthenticator } from './reset-authenticator';
 
 const roleLabels = { administrator: 'Administrator', member: 'Member' };
 const membershipLabels = { pending: 'Pending', active: 'Active', disabled: 'Disabled' };
@@ -25,16 +26,18 @@ export function People() {
   const data = allowed && !people.isError ? people.data : undefined;
   const [selected, setSelected] = useState<Person>();
   const [reset, setReset] = useState<Person>();
+  const [authenticator, setAuthenticator] = useState<Person>();
+  const [resetNotice, setResetNotice] = useState('');
   const [editing, setEditing] = useState<Person>();
   const actionButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (selected || reset || editing || !actionButton.current) return;
+    if (selected || reset || authenticator || editing || !actionButton.current) return;
     // Disabling an account can remove the trigger from the updated table.
     const destination = actionButton.current.isConnected ? actionButton.current : heading.current;
     actionButton.current = null;
     destination?.focus();
-  }, [reset, selected, editing]);
+  }, [reset, authenticator, selected, editing]);
   return (
     <ShiftBoxShell session={current} alerts={[]} error={session.error ?? (allowed ? people.error : undefined) ?? undefined}>
       <Group justify="space-between" align="flex-start">
@@ -53,6 +56,7 @@ export function People() {
       {allowed && people.isError ? (
         <Button variant="default" style={{ alignSelf: 'flex-start' }} onClick={() => void people.refetch()}>Retry</Button>
       ) : null}
+      {allowed && resetNotice ? <Text role="status" size="sm">{resetNotice}</Text> : null}
       {data && current ? <PeopleTable people={data}
         currentUserID={current.user.id}
         canApprove={current.permissions.includes('user.approve')}
@@ -68,7 +72,19 @@ export function People() {
         onReset={current.permissions.includes('user.reset_password') ? (person, trigger) => {
           actionButton.current = trigger;
           setReset(person);
+        } : undefined}
+        onResetAuthenticator={current.permissions.includes('user.reset_authenticator') ? (person, trigger) => {
+          actionButton.current = trigger;
+          setResetNotice('');
+          setAuthenticator(person);
         } : undefined} /> : null}
+      {authenticator && allowed && current.permissions.includes('user.reset_authenticator') ? (
+        <ResetAuthenticator person={authenticator} csrfToken={current.csrfToken} onClose={() => setAuthenticator(undefined)}
+          refresh={people.refetch} onSuccess={() => {
+            setResetNotice('Authenticator reset for ' + authenticator.primaryEmail + '.');
+            setAuthenticator(undefined);
+          }} />
+      ) : null}
       {editing && allowed && (editing.membershipState === 'pending'
         ? current.permissions.includes('user.approve') : current.permissions.includes('user.change_role')) ? (
         <MembershipRoleForm person={editing} csrfToken={current.csrfToken}
@@ -105,7 +121,7 @@ function sortValue(person: Person, column: SortColumn) {
 
 type PersonAction = (person: Person, trigger: HTMLButtonElement) => void;
 
-function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit, onDisable, onReset }: {
+function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit, onDisable, onReset, onResetAuthenticator }: {
   people: Person[];
   currentUserID: string;
   canApprove: boolean;
@@ -113,6 +129,7 @@ function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit,
   onEdit: PersonAction;
   onDisable?: PersonAction;
   onReset?: PersonAction;
+  onResetAuthenticator?: PersonAction;
 }) {
   const [search, setSearch] = useState('');
   const [role, setRole] = useState('');
@@ -120,7 +137,7 @@ function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit,
   const [sort, setSort] = useState<{ column: SortColumn; direction: 'ascending' | 'descending' }>({ column: 'account', direction: 'ascending' });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const hasActions = canApprove || canChangeRole || !!onDisable || !!onReset;
+  const hasActions = canApprove || canChangeRole || !!onDisable || !!onReset || !!onResetAuthenticator;
   const query = search.trim().toLocaleLowerCase();
   // The API returns the complete directory. Filter and sort before slicing so
   // people outside the current page remain discoverable.
@@ -188,6 +205,7 @@ function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit,
                     <Table.Td><PersonActions person={person}
                       onEdit={(person.membershipState === 'pending' && canApprove) || (person.membershipState === 'active' && canChangeRole) ? onEdit : undefined}
                       onReset={person.membershipState === 'active' && person.credentialMode === 'local' ? onReset : undefined}
+                      onResetAuthenticator={person.membershipState === 'active' && person.credentialMode === 'local' && person.id !== currentUserID ? onResetAuthenticator : undefined}
                       onDisable={person.membershipState !== 'disabled' ? onDisable : undefined} /></Table.Td>
                   ) : null}
                 </Table.Tr>
@@ -213,17 +231,18 @@ function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit,
   );
 }
 
-function PersonActions({ person, onEdit, onReset, onDisable }: {
-  person: Person; onEdit?: PersonAction; onReset?: PersonAction; onDisable?: PersonAction;
+function PersonActions({ person, onEdit, onReset, onResetAuthenticator, onDisable }: {
+  person: Person; onEdit?: PersonAction; onReset?: PersonAction; onResetAuthenticator?: PersonAction; onDisable?: PersonAction;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  if (!onEdit && !onReset && !onDisable) return <Text size="sm" c="dimmed">—</Text>;
+  if (!onEdit && !onReset && !onResetAuthenticator && !onDisable) return <Text size="sm" c="dimmed">—</Text>;
   const run = (action: PersonAction) => { if (trigger.current) action(person, trigger.current); };
   return <Menu position="bottom-end" withinPortal transitionProps={{ duration: 0 }}>
     <Menu.Target><Button ref={trigger} size="xs" variant="default" aria-label={`Actions for ${person.primaryEmail}`}>Actions</Button></Menu.Target>
     <Menu.Dropdown>
       {onEdit ? <Menu.Item onClick={() => run(onEdit)}>{person.membershipState === 'pending' ? 'Approve account' : 'Change role'}</Menu.Item> : null}
       {onReset ? <Menu.Item onClick={() => run(onReset)}>Reset password</Menu.Item> : null}
+      {onResetAuthenticator ? <Menu.Item onClick={() => run(onResetAuthenticator)}>Reset authenticator</Menu.Item> : null}
       {onDisable ? <><Menu.Divider /><Menu.Item color="red" onClick={() => run(onDisable)}>Disable account</Menu.Item></> : null}
     </Menu.Dropdown>
   </Menu>;

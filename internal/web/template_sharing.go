@@ -72,7 +72,7 @@ func TemplateGrantHandlers(db *sql.DB, origin string, now func() time.Time) (Aut
 	grant := AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
 		Route:   ManagementRoute{Method: http.MethodPost, Path: "/templates/{templateId}/grants", OperationID: "grantTemplateLaunch", Action: "template.share"},
-		Lookup:  serializedMembershipPrincipal(db),
+		Lookup:  SerializedMembershipPrincipal(db),
 		Resolve: resolveTemplateSharing,
 		Apply: func(ctx context.Context, tx *sql.Tx, r *http.Request, actor auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
 			var input struct {
@@ -139,7 +139,7 @@ func TemplateSharingHandlers(db *sql.DB, origin string, now func() time.Time) (A
 		},
 	}
 	update := read
-	update.Lookup = serializedMembershipPrincipal(db)
+	update.Lookup = SerializedMembershipPrincipal(db)
 	update.Route = ManagementRoute{Method: http.MethodPut, Path: "/templates/{templateId}/grants", OperationID: "updateTemplateSharing", Action: "template.share"}
 	update.Apply = func(ctx context.Context, tx *sql.Tx, r *http.Request, actor auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
 		var change template.SharingChange

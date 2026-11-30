@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,7 +81,6 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 		}
 		handlers[handler.Route.OperationID] = handler
 	}
-	var passwordChange sync.Mutex
 	listConnectionGrants, revokeConnectionGrant := web.WorkspaceConnectionGrantHandlers(db, origin, now, registry)
 	for _, handler := range []web.AuthorizedHandler{
 		listConnectionGrants, revokeConnectionGrant,
@@ -97,8 +95,9 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 		web.NetworkPolicyHandler(db, origin, now, uuid.NewString, launchPolicy.Capabilities),
 		state.browserCertificateHandler(journal, now),
 		state.browserCertificateReadHandler(now),
-		activePasswordHandler(db, origin, registry, passwords, now, &passwordChange),
-		resetPasswordHandler(db, origin, registry, passwords, now, &passwordChange),
+		activePasswordHandler(db, origin, registry, passwords, now, &state.localCredentials),
+		resetPasswordHandler(db, origin, registry, passwords, now, &state.localCredentials),
+		resetAuthenticatorHandler(db, origin, registry, passwords, now, &state.localCredentials),
 		state.createLocalUserHandler(passwords, now),
 		web.ListUsersHandler(db, origin, now),
 		web.ListAuditEventsHandler(db, origin, now),

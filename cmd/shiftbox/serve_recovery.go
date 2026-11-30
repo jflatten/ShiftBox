@@ -31,6 +31,7 @@ func serveRecoveryController(ctx context.Context, cfg config.Config, state *app.
 		return err
 	}
 	defer closeDex()
+	login.LockLocalCredentials = state.LockLocalCredentials
 	signIn, err := app.NewActiveLoginHandler(state.DB, active.InstallationID, login, time.Now, uuid.NewString)
 	if err != nil {
 		return err

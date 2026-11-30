@@ -39,6 +39,7 @@ Email address, guest-supplied owner/template/scope values, provider display name
 | `group.list` / `group.manage` | Never | Allowed | Group membership confers current project launch grants only |
 | `user.list` / `user.create` / `user.approve` / `user.disable` / `user.change_role` | Never | Allowed | Cannot remove the last usable administrator without the protected recovery invariant |
 | `user.reset_password` | Never | Active local accounts | Revokes sessions and browser grants, requires a password change, and preserves a usable administrator |
+| `user.reset_authenticator` | Never | Another active local account | Revokes sessions and browser grants, clears the local authenticator and records the reset outcome |
 | `notice.list` / `notice.read` / `notice.dismiss` | Allowed | Allowed | Dismissal never clears an active persistent condition or maintenance requirement |
 | `notice.publish` | Never | Allowed | Security-relevant publication is audited |
 | `audit.list` | Never | Allowed | Returned metadata is redacted and bounded |
@@ -87,13 +88,14 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `createGroup`, `updateGroup`, `deleteGroup` | `group.manage` |
 | `listUsers`, `createLocalUser`, `updateMembership` | `user.list`, `user.create`, or the matching `user.approve` / `user.disable` / `user.change_role` action |
 | `resetLocalUserPassword` | `user.reset_password` |
+| `resetLocalAuthenticator` | `user.reset_authenticator` |
 | `configureExternalIdentity` | `infrastructure.manage` |
 | `publishNotice` | `notice.publish` |
 | `listNotices` | `notice.list` |
 | `updateNoticeReceipt` | `notice.read` or `notice.dismiss` from requested receipt state |
 | `listAuditEvents` | `audit.list` |
 | `getInfrastructureStatus`, `getBrowserCertificate`, `listResourceProfiles`, `getImageCache` | `infrastructure.view` |
-| `replaceBrowserCertificate`, `importPlatformArtifact`, `retireAMI`, `createResourceProfile`, `updateResourceProfile`, `deleteResourceProfile`, `updateCapacityBudget`, `updateKeepAlivePolicy`, `createNetworkPolicy`, `updateImageCache`, `updateBuiltImagePolicy`, `getSessionTimeout`, `updateSessionTimeout`, `updateLaunchLogRetention` | `infrastructure.manage` |
+| `replaceBrowserCertificate`, `importPlatformArtifact`, `retireAMI`, `createResourceProfile`, `updateResourceProfile`, `deleteResourceProfile`, `updateCapacityBudget`, `updateKeepAlivePolicy`, `createNetworkPolicy`, `updateImageCache`, `updateBuiltImagePolicy`, `getSessionTimeout`, `updateSessionTimeout`, `getLocalMFAPolicy`, `beginLocalMFAChange`, `confirmLocalMFAChange`, `updateLaunchLogRetention` | `infrastructure.manage` |
 | `listMaintenanceCampaigns` | `infrastructure.view` |
 | `createMaintenanceCampaign` | `maintenance.manage` |
 | `runMigrationPreflight` | `migration.preflight` |
