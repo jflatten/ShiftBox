@@ -6,6 +6,7 @@ import { AdministrationSettings } from './settings';
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  window.sessionStorage.removeItem('shiftbox:local-mfa:operator');
   window.history.replaceState(null, '', '/');
 });
 
@@ -145,4 +146,102 @@ test('retries a certificate upload and shows the committed replacement', async (
     headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture', 'Idempotency-Key': expect.any(String) }),
     body: JSON.stringify({ certificateChainPem: 'chain fixture', privateKeyPem: 'key fixture' }),
   });
+});
+
+// External administrators can inspect the saved local policy without receiving
+// an activation or downgrade control, including on a direct Settings link.
+test('shows a read-only local sign-in policy for an external administrator', async () => {
+  window.history.replaceState(null, '', '/settings/?section=local-mfa');
+  globalThis.fetch = jest.fn(async path => {
+    if (path === '/api/v1/session') return json(session);
+    if (path === '/api/v1/admin/settings/local-mfa') return json({
+      mode: 'required', version: 3, canChange: false, reason: 'Sign in with a local administrator account to change this setting.',
+    });
+    return json({ conditions: [] });
+  });
+  render(<Providers><AdministrationSettings /></Providers>);
+  expect(await screen.findByText('Required', { selector: 'label *' })).toBeVisible();
+  expect(screen.getByText('Sign in with a local administrator account to change this setting.')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Turn off MFA' })).toBeNull();
+});
+
+// Returning from Dex retains just the tab's change handle. Confirmation
+// submits the original version and re-reads the persisted policy after save.
+test.each([
+  { before: 'required', target: 'off', saved: 'Off', confirm: 'Turn off MFA' },
+  { before: 'off', target: 'required', saved: 'Required', confirm: 'Require MFA' },
+])('confirms a verified change from $before to $target', async ({ before, target, saved, confirm }) => {
+  const endpoint = '/api/v1/admin/settings/local-mfa';
+  window.history.replaceState(null, '', '/settings/?section=local-mfa&verified=1');
+  window.sessionStorage.setItem('shiftbox:local-mfa:operator', JSON.stringify({ changeId: 'fixture-change', version: 4, mode: target }));
+  let policy = { mode: before, version: 4, canChange: true };
+  const fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (input === '/api/v1/session') return json(session);
+    if (input === endpoint) return json(policy);
+    if (input === endpoint + '/confirm' && init?.method === 'POST') {
+      policy = { ...policy, mode: target, version: 5 };
+      return json({ ...policy, signInRequired: false });
+    }
+    return json({ conditions: [] });
+  });
+  globalThis.fetch = fetch;
+  const user = userEvent.setup();
+  const page = render(<Providers><AdministrationSettings /></Providers>);
+  expect(await screen.findByRole('heading', { name: confirm + ' for local accounts?' })).toBeVisible();
+  expect(screen.queryByText('Confirm policy')).toBeNull();
+  await user.click(screen.getByRole('button', { name: confirm }));
+  expect(await screen.findByText('Local sign-in policy saved.')).toBeVisible();
+  expect(fetch).toHaveBeenCalledWith(endpoint + '/confirm', expect.objectContaining({
+    body: JSON.stringify({ changeId: 'fixture-change' }),
+    headers: expect.objectContaining({ 'If-Match': '"4"', 'X-CSRF-Token': 'fixture' }),
+  }));
+  expect(window.sessionStorage.getItem('shiftbox:local-mfa:operator')).toBeNull();
+  page.unmount();
+  render(<Providers><AdministrationSettings /></Providers>);
+  expect(await screen.findByText(saved, { selector: 'label *' })).toBeVisible();
+});
+
+// The controller may commit a downgrade even if its reply never reaches the
+// browser. Read back the version before letting the operator act again.
+test('reads the saved policy after an interrupted confirmation', async () => {
+  const endpoint = '/api/v1/admin/settings/local-mfa';
+  window.history.replaceState(null, '', '/settings/?section=local-mfa&verified=1');
+  window.sessionStorage.setItem('shiftbox:local-mfa:operator', JSON.stringify({ changeId: 'c', version: 2, mode: 'off' }));
+  let policy = { mode: 'required', version: 2, canChange: true };
+  globalThis.fetch = jest.fn(async input => {
+    if (input === '/api/v1/session') return json(session);
+    if (input === endpoint) return json(policy);
+    if (input === endpoint + '/confirm') {
+      policy = { ...policy, mode: 'off', version: 3 };
+      throw new TypeError('response lost');
+    }
+    return json({ conditions: [] });
+  });
+  const user = userEvent.setup();
+  render(<Providers><AdministrationSettings /></Providers>);
+  expect(await screen.findByRole('heading', { name: 'Turn off MFA for local accounts?' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Turn off MFA' }));
+  expect(await screen.findByText('Local sign-in policy saved.')).toBeVisible();
+  expect(screen.getByText('Off', { selector: 'label *' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Turn off MFA' })).toBeNull();
+});
+
+// Canceling a verified change drops the tab's handle without posting a mutation.
+test('cancels a verified confirmation and keeps the saved policy', async () => {
+  const endpoint = '/api/v1/admin/settings/local-mfa';
+  window.history.replaceState(null, '', '/settings/?section=local-mfa&verified=1');
+  window.sessionStorage.setItem('shiftbox:local-mfa:operator', JSON.stringify({ changeId: 'c', version: 2, mode: 'off' }));
+  const fetch = jest.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    if (input === '/api/v1/session') return json(session);
+    if (input === endpoint) return json({ mode: 'required', version: 2, canChange: true });
+    return json({ conditions: [] });
+  });
+  globalThis.fetch = fetch;
+  const user = userEvent.setup();
+  render(<Providers><AdministrationSettings /></Providers>);
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+  expect(screen.getByRole('button', { name: 'Turn off MFA' })).toBeVisible();
+  expect(screen.getByText('Required', { selector: 'label *' })).toBeVisible();
+  expect(window.sessionStorage.getItem('shiftbox:local-mfa:operator')).toBeNull();
+  expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });

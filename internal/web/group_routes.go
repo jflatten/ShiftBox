@@ -42,7 +42,7 @@ func GroupHandlers(db *sql.DB, origin string, now func() time.Time) []Authorized
 	}
 	mutation := AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
-		Lookup: serializedMembershipPrincipal(db),
+		Lookup: SerializedMembershipPrincipal(db),
 		Resolve: func(context.Context, *sql.Tx, *http.Request, auth.Principal) (AuthorizationTarget, error) {
 			return AuthorizationTarget{Action: "group.manage"}, nil
 		},

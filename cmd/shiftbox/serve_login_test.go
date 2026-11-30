@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -450,4 +451,99 @@ func TestActiveLoginUsesCurrentMembership(t *testing.T) {
 			t.Fatal("PostgreSQL identity startup did not leave the local fallback absent")
 		}
 	}
+}
+
+type dexBrowserTransport func(*http.Request) (*http.Response, error)
+
+func (f dexBrowserTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestDexBrowserNativeEnrollment follows Dex's password-form redirect and checks
+// that a policy-authorized browser alone can receive the native enrollment form.
+func TestDexBrowserNativeEnrollment(t *testing.T) {
+	issuer, _ := url.Parse("https://management.test/dex")
+	target, _ := url.Parse("https://127.0.0.1:1234")
+	const passwordForm = "login=admin%40example.test&password=password"
+	const factorURL = "/dex/mfa/totp?req=native&authenticator=shiftbox-totp&hmac=mac"
+	var bound bool
+	var credentialsLocked bool
+	transport := dexBrowserTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != target.Host || r.Header.Get("Cookie") != "form_state=keep" {
+			t.Fatalf("Dex received host %q and permitted cookies %t, want private host and form cookie only", r.URL.Host, r.Header.Get("Cookie") == "form_state=keep")
+		}
+		res := &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody, Request: r}
+		res.Header.Add("Set-Cookie", "dex_session=discard; Secure")
+		res.Header.Add("Set-Cookie", "form_state=keep; Secure")
+		switch r.URL.Path {
+		case "/dex/auth/local":
+			res.StatusCode = http.StatusFound
+			res.Header.Set("Location", "/dex/auth/local/login?state=native")
+		case "/dex/auth/local/login":
+			b, err := io.ReadAll(r.Body)
+			if err != nil || string(b) != passwordForm {
+				t.Fatal("Dex password form was changed")
+			}
+		case "/dex/mfa", "/dex/mfa/totp":
+			if !credentialsLocked {
+				t.Fatal("Dex factor processed without ShiftBox authorization")
+			}
+		default:
+			t.Fatalf("Dex received unexpected route %q", r.URL.Path)
+		}
+		return res, nil
+	})
+	login := &app.SetupLogin{TOTP: &app.SetupLogin{}}
+	login.BindMFARequest = func(r *http.Request, id string) bool {
+		_, err := r.Cookie("__Host-shiftbox_session")
+		bound = err == nil && id == "native" && r.URL.Query().Get("state") == "approved"
+		return bound
+	}
+	login.MFAAccess = func(r *http.Request, id, email string) bool {
+		if !bound || id != "native" {
+			return false
+		}
+		if r.URL.Path == "/dex/auth/local/login" {
+			return email == "admin@example.test"
+		}
+		return credentialsLocked
+	}
+	login.LockLocalCredentials = func() func() {
+		if credentialsLocked {
+			t.Fatal("credential lock was already held")
+		}
+		credentialsLocked = true
+		return func() { credentialsLocked = false }
+	}
+	handler := dexBrowserHandler(issuer, target, transport, login)
+	request := func(method, path, body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, "https://management.test"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Cookie", "dex_session=old; __Host-shiftbox_session=management; __Secure-shiftbox-setup-login=private; form_state=keep")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s returned %d, want %d", method, r.URL.Path, w.Code, want)
+		}
+		if want < 400 {
+			got := w.Result().Cookies()
+			if len(got) != 1 || got[0].Name != "form_state" {
+				t.Fatalf("%s returned unexpected browser cookies", r.URL.Path)
+			}
+		}
+		if credentialsLocked {
+			t.Fatal("native factor authorization outlived response")
+		}
+	}
+	request("GET", factorURL, "", 403)
+	request("GET", "/dex/auth/local?client_id=shiftbox-local-totp&state=unknown", "", 403)
+	request("GET", "/dex/auth/local?client_id=shiftbox-local-totp&state=approved", "", 302)
+	request("POST", "/dex/auth/local/login?state=native", "login=other%40example.test&password=password", 403)
+	request("POST", "/dex/auth/local/login?state=native", passwordForm, 200)
+	request("GET", "/dex/mfa?req=native&hmac=mac", "", 200)
+	request("GET", factorURL, "", 200)
+	request("POST", factorURL, "totp=123456", 200)
+	request("POST", factorURL, "req=unbound&totp=123456", 403)
+	request("GET", "/dex/keys", "", 404)
+	request("POST", "/dex/token", "", 404)
+	request("GET", "/dex/mfa/webauthn", "", 404)
 }

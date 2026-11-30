@@ -83,7 +83,7 @@ func runRecoverAdmin(ctx context.Context, args []string, out, status io.Writer) 
 	if _, err := fmt.Fprintln(out, password); err != nil {
 		return report(1, "recovery.output_failed", "Temporary password output failed. Rerun local administrator recovery.")
 	}
-	return report(0, "", "Temporary administrator password issued.")
+	return report(0, "", "Administrator authenticator reset and temporary password issued.")
 }
 
 // Recovery keeps the one-time credential on stdout and reports status on stderr.

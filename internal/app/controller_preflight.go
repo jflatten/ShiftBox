@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 // ControllerState carries the active database and trust material loaded at startup.
 type ControllerState struct {
 	DB                 *sql.DB
+	localCredentials   sync.Mutex
 	Installation       ActiveInstallation
 	BrowserTLS         tls.Certificate
 	GuestCA            *guest.Authority
@@ -39,6 +41,13 @@ type ControllerState struct {
 	imageCache         *imageCacheRuntime
 	workspaceLogs      workspacelog.Store
 	githubAppSetup     *githubAppSetup
+}
+
+// LockLocalCredentials serializes native enrollment writes and credential resets
+// so the proxy can recheck the attempt cutoff immediately before forwarding.
+func (s *ControllerState) LockLocalCredentials() func() {
+	s.localCredentials.Lock()
+	return s.localCredentials.Unlock
 }
 
 // Close releases the authoritative database on shutdown or failed composition.

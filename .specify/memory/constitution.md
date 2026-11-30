@@ -43,8 +43,13 @@ load tests until the product is fully implemented.
 
 ### V. Make Workflows Visible
 
-The UI MUST show workflow progress in real time using Mantine Stepper. Use Mantine
-controls, consult the Mantine MCP server when selecting components, and apply the
+Use Mantine Stepper for a fixed sequence of at least three distinct user-facing steps when
+seeing progress helps users know what comes next. The indicator MUST update as users advance.
+Short tasks, such as entering a one-time code or confirming an authenticator reset, MUST use
+a focused form or confirmation dialog with inline feedback.
+[IBM Carbon progress indicator guidance](https://carbondesignsystem.com/components/progress-indicator/usage/)
+
+Use Mantine controls, consult the Mantine MCP server when selecting components, and apply the
 project's branding assets from `branding/`. Show actionable failures and make
 destructive consequences clear before users commit. Verify keyboard access and
 focus behavior for affected workflows. Operator-facing changes MUST ship with discoverable
@@ -115,4 +120,4 @@ Use semantic versioning. Increment the major version for incompatible changes to
 governance or principles, the minor version for new or materially expanded guidance,
 and the patch version for clarifications that preserve existing obligations.
 
-**Version**: 2.0.0 | **Ratified**: 2026-11-13 | **Last Amended**: 2026-11-28
+**Version**: 3.0.0 | **Ratified**: 2026-11-13 | **Last Amended**: 2026-11-29

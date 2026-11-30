@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+// LocalTOTPClientID identifies authorizations that require native Dex TOTP.
+const LocalTOTPClientID = "shiftbox-local-totp"
+
+// The stored enrollment refers to this stable authenticator ID across restarts.
+const localTOTPAuthenticator = "shiftbox-totp"
+
 // DexPostgres contains scoped identity-store credentials. Schema/search-path
 // ownership is verified during profile activation; Dex has no schema option.
 type DexPostgres struct {
@@ -38,6 +44,7 @@ type DexConfig struct {
 	Postgres         *DexPostgres
 	ClientID         string
 	ClientSecret     string
+	TOTPClientSecret string
 	RedirectURI      string
 	FrontendDir      string
 }
@@ -74,6 +81,7 @@ func WriteDexConfig(path string, cfg DexConfig) error {
 	default:
 		return errors.New("choose exactly one explicit identity data profile")
 	}
+	clients := []map[string]any{{"id": cfg.ClientID, "secret": cfg.ClientSecret, "name": "ShiftBox", "redirectURIs": []string{cfg.RedirectURI}}}
 	document := map[string]any{
 		"issuer": cfg.Issuer, "storage": storage, "enablePasswordDB": true,
 		"web":       map[string]any{"https": cfg.WebAddress, "tlsCert": cfg.TLSCertFile, "tlsKey": cfg.TLSKeyFile, "tlsMinVersion": "1.3"},
@@ -82,11 +90,25 @@ func WriteDexConfig(path string, cfg DexConfig) error {
 		"logger":    map[string]any{"level": "error", "format": "json", "excludeFields": []string{"email", "username", "preferred_username", "groups"}},
 		"oauth2": map[string]any{
 			"responseTypes": []string{"code"}, "grantTypes": []string{"authorization_code", "refresh_token"},
-			// The managed server registers ShiftBox as its sole first-party client.
+			// Both clients are managed by ShiftBox.
 			"skipApprovalScreen": true,
 			"pkce":               map[string]any{"enforce": true, "codeChallengeMethodsSupported": []string{"S256"}},
 		},
-		"staticClients": []any{map[string]any{"id": cfg.ClientID, "secret": cfg.ClientSecret, "name": "ShiftBox", "redirectURIs": []string{cfg.RedirectURI}}},
+		"staticClients": clients,
+	}
+	if cfg.TOTPClientSecret != "" {
+		if cfg.ClientID == LocalTOTPClientID || cfg.ClientSecret == cfg.TOTPClientSecret {
+			return errors.New("local TOTP requires separate managed client credentials")
+		}
+		clients[0]["mfaChain"] = []string{}
+		document["staticClients"] = append(clients, map[string]any{
+			"id": LocalTOTPClientID, "secret": cfg.TOTPClientSecret, "name": "ShiftBox local sign-in",
+			"redirectURIs": []string{cfg.RedirectURI}, "allowedConnectors": []string{"local"},
+			"mfaChain": []string{localTOTPAuthenticator},
+		})
+		document["mfa"] = map[string]any{"authenticators": []map[string]any{{
+			"id": localTOTPAuthenticator, "type": "TOTP", "config": map[string]string{"issuer": "ShiftBox"},
+		}}}
 	}
 	if cfg.FrontendDir != "" {
 		origin := strings.TrimSuffix(cfg.RedirectURI, "/auth/callback")

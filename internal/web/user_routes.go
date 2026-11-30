@@ -21,9 +21,9 @@ type membershipChange struct {
 	State *string `json:"membershipState"`
 }
 
-// serializedMembershipPrincipal orders authority checks with concurrent role,
+// SerializedMembershipPrincipal orders authority checks with concurrent role,
 // group membership, and project-sharing changes before authorizing a mutation.
-func serializedMembershipPrincipal(db *sql.DB) func(context.Context, *sql.Tx, string) (auth.Principal, error) {
+func SerializedMembershipPrincipal(db *sql.DB) func(context.Context, *sql.Tx, string) (auth.Principal, error) {
 	store := auth.NewStore(db)
 	return func(ctx context.Context, tx *sql.Tx, token string) (auth.Principal, error) {
 		if _, err := tx.ExecContext(ctx, "UPDATE installations SET version=version WHERE singleton=1"); err != nil {
@@ -39,7 +39,7 @@ func UpdateMembershipHandler(db *sql.DB, origin string, now func() time.Time, re
 	return AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
 		Route:  ManagementRoute{Method: http.MethodPatch, Path: "/admin/users/{userId}", OperationID: "updateMembership", Resolver: "membership_update"},
-		Lookup: serializedMembershipPrincipal(db),
+		Lookup: SerializedMembershipPrincipal(db),
 		Resolve: func(_ context.Context, _ *sql.Tx, r *http.Request, _ auth.Principal) (AuthorizationTarget, error) {
 			id := r.PathValue("userId")
 			if !ValidUUID(id) {
@@ -99,11 +99,12 @@ func UpdateMembershipHandler(db *sql.DB, origin string, now func() time.Time, re
 			if user.Role == "administrator" && user.MembershipState == "active" && (disabling || demotion) {
 				var another bool
 				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id<>$1 AND role='administrator'
-					AND membership_state='active' AND must_change_password=0)`, id).Scan(&another); err != nil {
+					AND membership_state='active' AND must_change_password=0 AND mfa_reset_pending=0
+					AND (credential_mode='local' OR $2<>'local' OR (SELECT local_mfa_mode FROM installations WHERE singleton=1)='off'))`, id, user.CredentialMode).Scan(&another); err != nil {
 					return nil, err
 				}
 				if !another {
-					return nil, Problem{Status: 409, Code: "user.last_administrator", Title: "Keep at least one active administrator with sign-in access"}
+					return nil, Problem{Status: 409, Code: "user.last_administrator", Title: "Keep an active administrator with sign-in access. Local MFA requires an active local administrator."}
 				}
 			}
 			stamp := now()

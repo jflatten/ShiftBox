@@ -236,6 +236,17 @@ func TestDemoteAdministrator(t *testing.T) {
 	memberToken := token
 	token = selfToken
 	demote(409)
+	// A second administrator with an external identity cannot take over local recovery.
+	if _, err := db.ExecContext(ctx, "UPDATE installations SET local_mfa_mode='required'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE users SET role='administrator', credential_mode='external' WHERE id='member'"); err != nil {
+		t.Fatal(err)
+	}
+	demote(409)
+	if _, err := db.ExecContext(ctx, "UPDATE users SET credential_mode='local' WHERE id='member'"); err != nil {
+		t.Fatal(err)
+	}
 	if closed {
 		t.Fatal("rejected demotion closed a connection")
 	}

@@ -48,9 +48,14 @@ func checkRecoveryLogin(t *testing.T, cfg database.Config) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		mfaDDL, err := migrations.Files.ReadFile("postgres/00045_local_mfa.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mfaUp, _, _ := strings.Cut(string(mfaDDL), "-- +goose Down")
 		up, _, _ := strings.Cut(string(ddl), "-- +goose Down")
 		timeoutUp, _, _ := strings.Cut(string(timeoutDDL), "-- +goose Down")
-		if _, err := db.ExecContext(ctx, strings.ReplaceAll(up, "CREATE TABLE ", "CREATE TEMPORARY TABLE ")+timeoutUp); err != nil {
+		if _, err := db.ExecContext(ctx, strings.ReplaceAll(up, "CREATE TABLE ", "CREATE TEMPORARY TABLE ")+timeoutUp+mfaUp); err != nil {
 			t.Fatal(err)
 		}
 	} else if err := database.Migrate(ctx, db, cfg.Profile); err != nil {
@@ -69,7 +74,7 @@ func checkRecoveryLogin(t *testing.T, cfg database.Config) {
 		t.Fatal(err)
 	}
 	issue := func(id string) (auth.Session, string, error) {
-		return issueControllerSession(ctx, db, installation, id, now, uuid.NewString)
+		return issueControllerSession(ctx, db, installation, id, now, uuid.NewString, localLoginProof{started: now})
 	}
 	if _, _, err := issue(member); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("member recovery sign-in = %v; want rejection", err)

@@ -349,3 +349,71 @@ test('confirms a local password reset and clears the temporary password', async 
   expect(screen.queryByText('reset-once-fixture')).toBeNull();
   expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
 });
+
+// A permitted administrator must confirm the named target before the versioned
+// reset. Reload the directory and return focus to that account's action menu.
+test('resets another local authenticator and refreshes the directory', async () => {
+  const person = { id: 'member', primaryEmail: 'member@example.test', displayName: 'Member One', role: 'member',
+    credentialMode: 'local', membershipState: 'active', version: 2 };
+  const fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (input === '/api/v1/session') return json({ ...session, permissions: ['user.list', 'user.reset_authenticator'] });
+    if (input === '/api/v1/admin/users') return json([person, { ...person, id: 'operator', primaryEmail: 'operator@example.test' }]);
+    if (input === '/api/v1/admin/users/member/authenticator-reset' && init?.method === 'POST') return { ok: true, status: 204 } as Response;
+    throw new Error('unexpected request');
+  });
+  globalThis.fetch = fetch;
+  const user = userEvent.setup();
+  render(<Providers><People /></Providers>);
+  const trigger = await screen.findByRole('button', { name: 'Actions for member@example.test' });
+  expect(screen.queryByRole('button', { name: 'Actions for operator@example.test' })).toBeNull();
+  await user.click(trigger);
+  await user.click(screen.getByRole('menuitem', { name: 'Reset authenticator' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Reset authenticator' });
+  expect(within(dialog).getByText('member@example.test')).toBeVisible();
+  await user.click(within(dialog).getByRole('button', { name: 'Reset authenticator' }));
+  expect(await screen.findByText('Authenticator reset for member@example.test.')).toBeVisible();
+  expect(fetch).toHaveBeenCalledWith('/api/v1/admin/users/member/authenticator-reset', expect.objectContaining({
+    method: 'POST', headers: { 'If-Match': '"2"', 'X-CSRF-Token': 'fixture' },
+  }));
+  expect(fetch.mock.calls.filter(([path]) => path === '/api/v1/admin/users').length).toBeGreaterThan(1);
+  expect(dialog).not.toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+});
+
+// Starting a reset advances the account version even if Dex is unavailable.
+// The operator reopens the refreshed account before resuming that reset.
+test('reviews the refreshed account before retrying an incomplete authenticator reset', async () => {
+  const account = { id: 'member', primaryEmail: 'member@example.test', role: 'member',
+    credentialMode: 'local', membershipState: 'active', version: 2 };
+  const versions: string[] = [];
+  globalThis.fetch = jest.fn(async (input, init) => {
+    if (input === '/api/v1/session') return json({ ...session, permissions: ['user.list', 'user.reset_authenticator'] });
+    if (input === '/api/v1/admin/users') return json([{ ...account }]);
+    if (input === '/api/v1/admin/users/member/authenticator-reset') {
+      versions.push((init?.headers as Record<string, string>)['If-Match']);
+      if (versions.length === 1) {
+        account.version++;
+        return { ok: false, status: 503, headers: new Headers({ 'Content-Type': 'application/problem+json' }),
+          json: async () => ({ type: 'about:blank', title: 'Reset interrupted', status: 503,
+            code: 'user.authenticator_reset_unavailable', requestId: 'fixture' }) } as Response;
+      }
+      return { ok: true, status: 204 } as Response;
+    }
+    throw new Error('unexpected request');
+  });
+  const user = userEvent.setup();
+  render(<Providers><People /></Providers>);
+  const openReset = async () => {
+    await user.click(await screen.findByRole('button', { name: 'Actions for member@example.test' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Reset authenticator' }));
+    return within(await screen.findByRole('dialog', { name: 'Reset authenticator' }));
+  };
+  const first = await openReset();
+  await user.click(first.getByRole('button', { name: 'Reset authenticator' }));
+  await user.click(await first.findByRole('button', { name: 'Review account' }));
+  expect(versions).toEqual(['"2"']);
+  const second = await openReset();
+  await user.click(second.getByRole('button', { name: 'Reset authenticator' }));
+  expect(await screen.findByText('Authenticator reset for member@example.test.')).toBeVisible();
+  expect(versions).toEqual(['"2"', '"3"']);
+});

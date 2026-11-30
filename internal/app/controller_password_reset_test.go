@@ -23,44 +23,9 @@ import (
 // TestControllerPasswordReset verifies that authorization, revocation and
 // audit surround the Dex write and that an old request cannot issue a second password.
 func TestControllerPasswordReset(t *testing.T) {
+	db, admin, member, external, sessions, tokens, now := localAccessFixture(t)
 	ctx := t.Context()
-	now := time.Now().UTC()
 	const origin = "https://management.test"
-	db, installation, err := database.OpenBootstrap(ctx, filepath.Join(t.TempDir(), "installation.db"), database.BootstrapSeed{
-		ID: uuid.NewString(), Organization: "ShiftBox", Origin: origin, IDEPattern: "{workspace}.ide.test",
-		PreviewPattern: "{service}--{workspace}.preview.test", Release: "test", MinGuestRelease: "test", Now: now,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	store := auth.NewStore(db)
-	admin, member, external := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	sessions := make(map[string]auth.Session)
-	tokens := make(map[string]string)
-	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
-		for _, user := range []auth.User{
-			{ID: admin, PrimaryEmail: "admin@example.test", Role: "administrator", MembershipState: "active", CredentialMode: "local"},
-			{ID: member, PrimaryEmail: "member@example.test", Role: "member", MembershipState: "active", CredentialMode: "local"},
-			{ID: external, PrimaryEmail: "external@example.test", Role: "member", MembershipState: "active", CredentialMode: "external"},
-		} {
-			if _, err := store.CreateUser(ctx, tx, user, "fixture", now); err != nil {
-				return err
-			}
-			session, token, err := auth.NewSession(uuid.NewString(), user.ID, "normal", now, time.Hour)
-			if err != nil {
-				return err
-			}
-			sessions[user.ID], tokens[user.ID] = session, token
-			if err := store.SaveSession(ctx, tx, session); err != nil {
-				return err
-			}
-		}
-		_, err := tx.ExecContext(ctx, "UPDATE installations SET state='active' WHERE id=$1", installation)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	grant := uuid.NewString()
 	if _, err := db.ExecContext(ctx, `INSERT INTO origin_grants (id,token_digest,user_id,session_id,workspace_id,generation,service_key,origin,permission_basis,expires_at)
 		VALUES ($1,$2,$3,$4,$5,1,'ide','https://workspace.ide.test','workspace.connect_owner',$6)`,
@@ -92,7 +57,15 @@ func TestControllerPasswordReset(t *testing.T) {
 		dexHash = append([]byte(nil), hash...)
 		return nil
 	})
-	handler := resetPasswordHandler(db, origin, registry, dex, func() time.Time { return now }, &sync.Mutex{})
+	// Ordinary password reset must preserve the enrolled authenticator.
+	credentials := struct {
+		resetHashFixture
+		resetFactorFixture
+	}{dex, func(context.Context, string) error {
+		t.Fatal("password reset cleared the authenticator")
+		return nil
+	}}
+	handler := resetPasswordHandler(db, origin, registry, credentials, func() time.Time { return now }, &sync.Mutex{})
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/v1/admin/users/{userId}/password-reset", &handler)
 	send := func(actor, target, version string, csrf bool, status int) *httptest.ResponseRecorder {
@@ -146,4 +119,48 @@ func TestControllerPasswordReset(t *testing.T) {
 		Scan(&started, &allowed, &leaked); err != nil || calls != 2 || started != 2 || allowed != 1 || leaked != 0 {
 		t.Fatalf("reset completion: Dex writes=%d started=%d allowed=%d leaked=%d (%v), want 2/2/1/0", calls, started, allowed, leaked, err)
 	}
+}
+
+// localAccessFixture creates a working local administrator, local member and external member with browser sessions.
+func localAccessFixture(t *testing.T) (*sql.DB, string, string, string, map[string]auth.Session, map[string]string, time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	const origin = "https://management.test"
+	db, installation, err := database.OpenBootstrap(ctx, filepath.Join(t.TempDir(), "installation.db"), database.BootstrapSeed{
+		ID: uuid.NewString(), Organization: "ShiftBox", Origin: origin, IDEPattern: "{workspace}.ide.test",
+		PreviewPattern: "{service}--{workspace}.preview.test", Release: "test", MinGuestRelease: "test", Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	store := auth.NewStore(db)
+	admin, member, external := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	sessions := make(map[string]auth.Session)
+	tokens := make(map[string]string)
+	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		for _, user := range []auth.User{
+			{ID: admin, PrimaryEmail: "admin@example.test", Role: "administrator", MembershipState: "active", CredentialMode: "local"},
+			{ID: member, PrimaryEmail: "member@example.test", Role: "member", MembershipState: "active", CredentialMode: "local"},
+			{ID: external, PrimaryEmail: "external@example.test", Role: "member", MembershipState: "active", CredentialMode: "external"},
+		} {
+			if _, err := store.CreateUser(ctx, tx, user, "fixture", now); err != nil {
+				return err
+			}
+			session, token, err := auth.NewSession(uuid.NewString(), user.ID, "normal", now, time.Hour)
+			if err != nil {
+				return err
+			}
+			sessions[user.ID], tokens[user.ID] = session, token
+			if err := store.SaveSession(ctx, tx, session); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE installations SET state='active' WHERE id=$1", installation)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return db, admin, member, external, sessions, tokens, now
 }

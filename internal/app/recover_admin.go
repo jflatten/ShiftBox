@@ -48,8 +48,14 @@ type passwordHashResetter interface {
 	ResetPasswordHash(context.Context, string, string, []byte) error
 }
 
-func recoverLocalAdministrator(ctx context.Context, db *sql.DB, installation, email string, dex passwordHashResetter, now time.Time) (string, error) {
+type localAdministratorResetter interface {
+	passwordHashResetter
+	authenticatorResetter
+}
+
+func recoverLocalAdministrator(ctx context.Context, db *sql.DB, installation, email string, dex localAdministratorResetter, now time.Time) (string, error) {
 	var userID string
+	var event audit.Event
 	err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `SELECT u.id FROM users u CROSS JOIN installations i
 			WHERE i.id=$1 AND i.state='active' AND u.primary_email=$2 AND u.role='administrator'
@@ -62,7 +68,7 @@ func recoverLocalAdministrator(ctx context.Context, db *sql.DB, installation, em
 			return err
 		}
 		stamp := now.UTC().Format(time.RFC3339Nano)
-		if _, err := tx.ExecContext(ctx, "UPDATE users SET must_change_password=1,updated_at=$1,version=version+1 WHERE id=$2", stamp, userID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET must_change_password=1,mfa_reset_pending=1,updated_at=$1,version=version+1 WHERE id=$2", stamp, userID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE origin_grants SET revoked_at=$1 WHERE user_id=$2 AND revoked_at IS NULL", stamp, userID); err != nil {
@@ -71,29 +77,23 @@ func recoverLocalAdministrator(ctx context.Context, db *sql.DB, installation, em
 		if err := auth.NewStore(db).RevokeUserSessions(ctx, tx, userID, now, "administrator_recovery"); err != nil {
 			return err
 		}
-		_, err = audit.Append(ctx, tx, audit.Event{OccurredAt: now, ActorType: "local_recovery", ActorID: userID,
-			Action: "user.recover_admin", ResourceType: "user", ResourceID: userID, Outcome: "started", ReasonCode: "sessions_revoked"})
+		event = audit.Event{OccurredAt: now, ActorType: "local_recovery", ActorID: userID,
+			Action: "user.recover_admin", ResourceType: "user", ResourceID: userID, Outcome: "started", ReasonCode: "sessions_revoked"}
+		_, err = audit.Append(ctx, tx, event)
 		return err
 	})
 	if err != nil {
 		return "", err
 	}
 	password, hash, err := identity.NewTemporaryPassword()
-	if err != nil {
-		return "", err
-	}
 	defer clear(hash)
-	if err := dex.ResetPasswordHash(ctx, email, userID, hash); err != nil {
-		return "", err
+	if err == nil {
+		err = dex.ResetPasswordHash(ctx, email, userID, hash)
 	}
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	err = database.Transaction(finish, db, func(tx *sql.Tx) error {
-		_, err := audit.Append(finish, tx, audit.Event{OccurredAt: time.Now(), ActorType: "local_recovery", ActorID: userID,
-			Action: "user.recover_admin", ResourceType: "user", ResourceID: userID, Outcome: "allowed", ReasonCode: "temporary_password_reissued"})
-		return err
-	})
-	if err != nil {
+	if err == nil {
+		err = dex.ResetLocalAuthenticator(ctx, userID)
+	}
+	if err := finishAuthenticatorReset(ctx, db, event, time.Now(), err, "temporary_password_reissued"); err != nil {
 		return "", err
 	}
 	return password, nil

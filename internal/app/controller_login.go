@@ -63,18 +63,22 @@ func activeLoginHandler(db *sql.DB, installation string, login *SetupLogin, exte
 				Status: http.StatusUnauthorized, Code: "auth.sign_in_failed", Title: "Sign-in could not be completed",
 			})
 		},
-		issue: func(ctx context.Context, verified identity.VerifiedIdentity) (auth.Session, string, error) {
-			return issueControllerSession(ctx, db, installation, verified.Subject, now(), newID)
-		},
 	}
+	mfa := newLocalMFA(db, installation, login, now, newID)
+	login.localMFA = mfa
+	login.BindMFARequest, login.MFAAccess = mfa.bindRequest, mfa.nativeAccess
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /auth/login", flow.start)
+	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) { mfa.startLogin(w, r, flow) })
 	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
 		if external != nil && strings.HasPrefix(r.URL.Query().Get("state"), externalStatePrefix) {
 			external.finish(w, r)
 			return
 		}
-		flow.finish(w, r)
+		if strings.HasPrefix(r.URL.Query().Get("state"), policyStatePrefix) {
+			mfa.finishChange(w, r)
+			return
+		}
+		mfa.finishLogin(w, r, flow, newID)
 	})
 	if external != nil {
 		mux.HandleFunc("GET /auth/external", external.start)
@@ -89,20 +93,45 @@ func activeLoginHandler(db *sql.DB, installation string, login *SetupLogin, exte
 	})), nil
 }
 
-func issueControllerSession(ctx context.Context, db *sql.DB, installation, subject string, now time.Time, newID func() string) (auth.Session, string, error) {
+type localLoginProof struct {
+	totp    bool
+	started time.Time
+}
+
+// Compare parsed instants because RFC3339Nano omits trailing fractional zeros.
+func localLoginAfterReset(started time.Time, cutoff sql.NullString) bool {
+	if started.IsZero() {
+		return false
+	}
+	if !cutoff.Valid {
+		return true
+	}
+	completed, err := time.Parse(time.RFC3339Nano, cutoff.String)
+	return err == nil && started.After(completed)
+}
+
+func issueControllerSession(ctx context.Context, db *sql.DB, installation, subject string, now time.Time, newID func() string, proof localLoginProof) (auth.Session, string, error) {
 	var session auth.Session
 	var token string
 	err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
-		var state string
+		// Serialize session admission with both policy activation and reset intent.
+		if _, err := tx.ExecContext(ctx, "UPDATE installations SET version=version WHERE id=$1", installation); err != nil {
+			return err
+		}
+		var state, policy string
+		var cutoff sql.NullString
 		var passwordChange bool
-		err := tx.QueryRowContext(ctx, `SELECT i.state,u.must_change_password
+		err := tx.QueryRowContext(ctx, `SELECT i.state,u.must_change_password,i.local_mfa_mode,u.mfa_reset_at
 			FROM users u CROSS JOIN installations i
-			WHERE i.id=$1 AND u.id=$2 AND u.credential_mode='local' AND u.membership_state='active'
+			WHERE i.id=$1 AND u.id=$2 AND u.credential_mode='local' AND u.membership_state='active' AND u.mfa_reset_pending=0
 			AND ((i.state='active' AND u.role IN ('administrator','member'))
 				OR (i.state='recovery' AND u.role='administrator' AND u.must_change_password=0))`,
-			installation, subject).Scan(&state, &passwordChange)
+			installation, subject).Scan(&state, &passwordChange, &policy, &cutoff)
 		if err != nil {
 			return err
+		}
+		if proof.totp != (policy == "required") || proof.started.After(now) || !localLoginAfterReset(proof.started, cutoff) {
+			return errors.New("local sign-in attempt is no longer valid")
 		}
 		mode := "normal"
 		switch {
@@ -122,7 +151,13 @@ func issueControllerSession(ctx context.Context, db *sql.DB, installation, subje
 		if err != nil {
 			return err
 		}
-		return auth.NewStore(db).SaveSession(ctx, tx, session)
+		if err := auth.NewStore(db).SaveSession(ctx, tx, session); err != nil {
+			return err
+		}
+		if proof.totp {
+			_, err = tx.ExecContext(ctx, "UPDATE sessions SET local_totp_verified=1 WHERE id=$1", session.ID)
+		}
+		return err
 	})
 	return session, token, err
 }

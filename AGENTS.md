@@ -53,7 +53,11 @@ the developer and AI development agents.
 - Simplicity in ALL things
 - Components displayed in the UI should have human readible name and not UUID's
 - Human readible code with comments that help a reader understand the context of the code as it relates to the application as a whole.
-- Workflows are always expressed visually in our UI in realtime using Mantine Stepper.
+- Use Mantine Stepper when a workflow has a fixed sequence of at least three distinct
+  user-facing steps and seeing progress helps the user know what comes next. Update the
+  indicator as the user advances. For short tasks such as entering an OTP or confirming
+  an authenticator reset, use a focused form or confirmation dialog with inline feedback.
+  [IBM Carbon progress indicator guidance](https://carbondesignsystem.com/components/progress-indicator/usage/)
 - Always use Mantine controls for our UI. Reference: <https://mantine.dev/llms.txt>
 - Always use IBM's Carbon Design System for our UI. Reference: <https://www.carbondesignsystem.com/>
 - States should always be displayed in the UI using chips. Reference: <https://mantine.dev/core/chip/>

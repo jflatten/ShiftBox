@@ -113,7 +113,7 @@ func Authorize(p Principal, action string, resource Resource, grants []ResourceG
 		if admin && resource.Type == "organization" {
 			return allow
 		}
-	case "user.reset_password":
+	case "user.reset_password", "user.reset_authenticator":
 		if admin && resource.Type == "user" && resource.ID != "" {
 			return allow
 		}
