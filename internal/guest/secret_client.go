@@ -266,6 +266,8 @@ func readLocalCredential(ctx context.Context, socket, path, name, repository str
 		return "", ErrGuestUnauthorized
 	case http.StatusConflict:
 		return "", ErrGitReconnect
+	case http.StatusFailedDependency:
+		return "", ErrGitDisabled
 	default:
 		return "", errors.New("workspace secret service is unavailable")
 	}
@@ -283,6 +285,8 @@ func localGitToken(w http.ResponseWriter, r *http.Request, client *http.Client, 
 		w.WriteHeader(http.StatusForbidden)
 	case errors.Is(err, ErrGitReconnect):
 		w.WriteHeader(http.StatusConflict)
+	case errors.Is(err, ErrGitDisabled):
+		w.WriteHeader(http.StatusFailedDependency)
 	case err != nil:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	default:

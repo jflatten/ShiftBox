@@ -293,6 +293,8 @@ func assertRestoredAuthority(t *testing.T, db *sql.DB, intact bool) {
 		{"browser sessions", "SELECT count(*) FROM sessions WHERE revoked_at IS NULL", 1},
 		{"origin grants and cookies", "SELECT count(*) FROM origin_grants WHERE revoked_at IS NULL", 1},
 		{"enrollment grants", "SELECT count(*) FROM enrollment_grants WHERE state IN ('issued','consumed')", 2},
+		{"Bitbucket OAuth states", "SELECT count(*) FROM bitbucket_oauth_states WHERE used=0", 1},
+		{"Bitbucket user credentials", "SELECT count(*) FROM bitbucket_authorizations WHERE nonce IS NOT NULL OR ciphertext IS NOT NULL OR state<>'reconnect_required'", 1},
 		{"GitHub OAuth states", "SELECT count(*) FROM github_oauth_states WHERE used=0", 1},
 	} {
 		want := 0
@@ -357,6 +359,10 @@ func recoveryProfileFixture(t *testing.T, profile, uri string) (*sql.DB, *operat
 		permission_basis,expires_at,consumed_at,cookie_digest,cookie_expires_at)
 		VALUES('restored-origin','origin-token',$1,'restored-session','fixture-workspace',1,'ide',
 			'https://fixture.ide.test','workspace.connect_owner',$2,$3,'origin-cookie',$2)`, recoveryActor, expiry, before)
+	exec(`INSERT INTO bitbucket_oauth_states(installation_id,user_id,registration_version,redirect_uri,digest,expires_at,used)
+		VALUES($1,$2,1,'https://management.test/api/v1/git/bitbucket/authorization/callback','fixture-bitbucket-state',$3,0)`, recoveryInstallation, recoveryActor, expiry)
+	exec(`INSERT INTO bitbucket_authorizations(installation_id,user_id,state,nonce,ciphertext,expires_at,updated_at,version)
+		VALUES($1,$2,'connected',$3,$4,$5,$6,1)`, recoveryInstallation, recoveryActor, []byte("nonce"), []byte("ciphertext"), expiry, before)
 	exec(`INSERT INTO github_oauth_states(user_id,app_id,digest,redirect_uri,nonce,ciphertext,expires_at)
 		VALUES($1,'fixture-app','oauth-digest','https://management.test/api/v1/git/authorization/callback',$2,$3,$4)`,
 		recoveryActor, []byte("fixture nonce"), []byte("fixture ciphertext"), expiry)

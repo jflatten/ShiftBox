@@ -155,7 +155,7 @@ func (g *githubService) accessToken(ctx context.Context, owner, repository strin
 }
 
 func (g *githubService) repositoryAuthorization(ctx context.Context, owner, repository string) (githubAuthorization, error) {
-	if !template.ValidSource(repository, "devcontainer.json") {
+	if !template.ValidGitHubRepository(repository) {
 		return githubAuthorization{}, ErrGitHubRepositoryDenied
 	}
 	auth, err := g.currentAuthorization(ctx, owner)

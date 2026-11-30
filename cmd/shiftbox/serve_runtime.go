@@ -205,7 +205,7 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 	restoreRoute := web.RestoreValidationRoute(state.DB, journal, origin, active.InstallationID, time.Now,
 		func(job web.RestoreValidationJob) { restoreJobs <- job })
 	services.Handlers[restoreRoute.Route.OperationID] = restoreRoute
-	api, err := web.NewActiveManagementRouter(services.Session, services.Handlers, services.GitHubCallback)
+	api, err := web.NewActiveManagementRouter(services.Session, services.Handlers, services.GitCallbacks)
 	if err != nil {
 		return err
 	}
@@ -225,7 +225,7 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 	defer browser.Close()
 	workspaces, err := app.ListenWorkspaceRuntime(state, app.GuestListenerConfig{
 		EnrollmentAddress: settings.EnrollmentAddress, PollAddress: settings.PollAddress,
-		TunnelAddress: settings.TunnelAddress, PublicHost: settings.GuestHost, Tunnels: tunnels, GitHub: github, Checkpoint: checkpoint,
+		TunnelAddress: settings.TunnelAddress, PublicHost: settings.GuestHost, Tunnels: tunnels, GitHub: github, Bitbucket: services.Bitbucket, Checkpoint: checkpoint,
 		EC2Region: ec2Region, EC2Account: ec2Account,
 		GuestUpdates: controllerGuestUpdateLoader(cfg, compatibility.Protocol),
 	}, compatibility, journal, machines, media, time.Now)

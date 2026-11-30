@@ -141,6 +141,20 @@ This lets you validate a policy change before merging it or dispatching GitHub.
 
 ## Run a protected release
 
+### RC7 GitHub and Bitbucket guest
+
+Merge the reviewed Bitbucket integration into protected `main` before tagging `v1.0.0-rc.7`. Fetch `origin/main`, record its full SHA with `git rev-parse refs/remotes/origin/main`, and tag that SHA after Checks succeeds on it. The protected tag selects the source for both the controller and the standard workspace guest. The candidate workflow builds a new Ohio AMI with Packer, copies it to the supported regions, and packages the matching regional starter catalogs.
+
+During the fresh RC7 installation checkout:
+
+1. Compare the candidate manifest's source commit and regional workspace AMI ID with the tagged SHA and the image shown for the installation.
+2. After activation, open **Administration → Infrastructure → Platform**. Verify that **Small**, **Medium** and **Large** each use the official RC7 image and that these are the only seeded profiles.
+3. Use a seeded profile to launch one private GitHub project and one private Bitbucket project with their respective personal connections. Compare the workspace EC2 image IDs with the regional RC7 manifest and exercise a pull and a disposable-branch push for each provider. Record the results with the candidate.
+
+The extra `Bitbucket review` profile and private AMI family belong to the rc6 testing installation. A fresh RC7 deployment seeds its own catalog. For a retained installation, seeding runs only once. After the supported release upgrade, validate the new official image and select it on the existing starter profiles through **Infrastructure → Platform**. Move any active review project to a standard profile with a new revision. Disable the rc6 review profile if a historical project revision still references it. ShiftBox permits deletion only when no revision references the profile.
+
+### Candidate publication
+
 Run Checks on the exact main SHA and check the execution environment's tag
 rule before creating the protected RC tag at that commit. Prepare the authorized
 AMI sharing window in all four regions and verify the public template bucket

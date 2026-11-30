@@ -96,6 +96,15 @@ func TestWorkspaceLaunchAPI(t *testing.T) {
 		VALUES($1,'member',1,'now','owner','now')`, templateID); err != nil {
 		t.Fatal(err)
 	}
+	// A direct Bitbucket launch must stop before admission when the provider is disabled,
+	// even when the actor has an active session and a shared project grant.
+	if _, err := db.Exec(`INSERT INTO template_revisions(template_id,revision,repository_url,devcontainer_path,resource_profile_id,platform_artifact_id,secret_names_json,created_by,created_at)
+		SELECT template_id,3,'https://bitbucket.org/team/repo.git',devcontainer_path,resource_profile_id,platform_artifact_id,secret_names_json,created_by,created_at
+		FROM template_revisions WHERE template_id=$1 AND revision=1`, templateID); err != nil {
+		t.Fatal(err)
+	}
+	bitbucketBody := strings.Replace(body, `"templateRevision":1`, `"templateRevision":3`, 1)
+	check(request(bitbucketBody, "bitbucket-launch-denied", csrf), 503, "git.unavailable")
 	withRetention := strings.TrimSuffix(body, "}") + `,"retentionSeconds":3600}`
 	check(request(withRetention, key, csrf), 409, "workspace.retention_unavailable")
 	selectedBody := strings.Replace(body, `"templateRevision":1`, `"templateRevision":2`, 1)

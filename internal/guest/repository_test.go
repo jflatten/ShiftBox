@@ -2,6 +2,7 @@ package guest
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -28,7 +29,7 @@ func TestGuestPollPreparesRepository(t *testing.T) {
 		workspace: project,
 		repository: &repositoryPreparation{
 			project: project,
-			token:   func(context.Context) (string, error) { return "fixture-owner-token", nil },
+			token:   func(context.Context, string) (string, error) { return "fixture-owner-token", nil },
 			run: func(_ context.Context, dir, _ string, args ...string) ([]byte, error) {
 				gitCalls++
 				switch args[0] {
@@ -79,7 +80,7 @@ func TestGuestPollStopsAtRepositoryFailure(t *testing.T) {
 	runtime := devContainer{
 		repository: &repositoryPreparation{
 			project: filepath.Join(state, "project"),
-			token: func(context.Context) (string, error) {
+			token: func(context.Context, string) (string, error) {
 				return "", errors.New("credential provider printed fixture-secret-value")
 			},
 		},
@@ -103,7 +104,7 @@ func TestGuestGitAccessToken(t *testing.T) {
 	responses <- `{"accessToken":"fixture-owner-token"}`
 	responses <- `{"accessToken":"fixture-owner-token","refreshToken":"fixture-refresh-token"}`
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != path {
+		if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get(GitRepositoryHeader) != "https://bitbucket.org/team/tool.git" {
 			t.Error("unexpected Git access token request")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -112,10 +113,10 @@ func TestGuestGitAccessToken(t *testing.T) {
 	}))
 	defer server.Close()
 	endpoint := server.URL + pollPath
-	if got, err := guestGitAccessToken(t.Context(), server.Client(), endpoint); err != nil || got != "fixture-owner-token" {
+	if got, err := requestGitToken(t.Context(), server.Client(), endpoint, "https://bitbucket.org/team/tool.git"); err != nil || got != "fixture-owner-token" {
 		t.Errorf("guestGitAccessToken(valid response) = (%q, %v), want the current owner token", got, err)
 	}
-	if got, err := guestGitAccessToken(t.Context(), server.Client(), endpoint); err == nil || got != "" {
+	if got, err := requestGitToken(t.Context(), server.Client(), endpoint, "https://bitbucket.org/team/tool.git"); err == nil || got != "" {
 		t.Errorf("guestGitAccessToken(refresh token present) = (%q, %v), want denial with no token", got, err)
 	}
 }
@@ -170,7 +171,7 @@ func TestPrepareRepository(t *testing.T) {
 			var tokenCalls int
 			repo := repositoryPreparation{
 				project: project,
-				token: func(context.Context) (string, error) {
+				token: func(context.Context, string) (string, error) {
 					tokenCalls++
 					return "fixture-access-token", nil
 				},
@@ -212,7 +213,7 @@ func TestPrepareRepositoryRejectsUnknownTree(t *testing.T) {
 	project := filepath.Join(parent, "project")
 	repo := repositoryPreparation{
 		project: project,
-		token:   func(context.Context) (string, error) { return "fixture-secret-value", nil },
+		token:   func(context.Context, string) (string, error) { return "fixture-secret-value", nil },
 		run: func(context.Context, string, string, ...string) ([]byte, error) {
 			return nil, errors.New("git emitted fixture-secret-value")
 		},
@@ -227,11 +228,150 @@ func TestPrepareRepositoryRejectsUnknownTree(t *testing.T) {
 	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
 	}
-	repo.token = func(context.Context) (string, error) {
+	repo.token = func(context.Context, string) (string, error) {
 		t.Fatal("prepare attempted authentication before reconciling the retained tree")
 		return "", nil
 	}
 	if _, err := repo.prepare(t.Context(), input); err == nil {
 		t.Error("prepare(unknown retained tree) = nil, want refusal")
+	}
+}
+
+// TestBitbucketCheckoutIdentity distinguishes same-named repositories on different
+// hosts and requires an owner credential before a new Bitbucket checkout.
+func TestBitbucketCheckoutIdentity(t *testing.T) {
+	const repo = "https://bitbucket.org/example/repo.git"
+	if !SameGitRepository(repo, "https://bitbucket.org/Example/Repo") || SameGitRepository(repo, "https://github.com/example/repo.git") {
+		t.Fatal("SameGitRepository did not bind the Bitbucket repository to its host and owner")
+	}
+	called := false
+	prep := repositoryPreparation{project: filepath.Join(t.TempDir(), "project"), token: func(context.Context, string) (string, error) {
+		called = true
+		return "", ErrGitReconnect
+	}}
+	_, err := prep.prepare(t.Context(), repositorySource{URL: repo, Config: ".devcontainer/devcontainer.json"})
+	if !called || err == nil {
+		t.Errorf("prepare(Bitbucket without owner token) = %v, token called %t, want credential check and failed checkout", err, called)
+	}
+}
+
+// TestBitbucketBootstrapHeader checks the nonpersistent HTTP header Git applies
+// to clone and fetch and ensures the other provider cannot receive that header.
+func TestBitbucketBootstrapHeader(t *testing.T) {
+	const repo = "https://bitbucket.org/team/tool.git"
+	dir := t.TempDir()
+	check := func(repository, wantUser, other string) {
+		t.Helper()
+		args := []string{"config", "--get-urlmatch", "http.extraheader", repository}
+		got, err := runRepositoryGit(t.Context(), dir, repository, "fixture-token", args...)
+		want := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(wantUser+":fixture-token"))
+		if err != nil || strings.TrimSpace(string(got)) != want {
+			t.Errorf("bootstrap header for %s = %q, %v, want %q", repository, got, err, want)
+		}
+		args[len(args)-1] = other
+		got, err = runRepositoryGit(t.Context(), dir, repository, "fixture-token", args...)
+		if err == nil || len(got) != 0 {
+			t.Errorf("bootstrap header for %s when cloning %s = %q, %v, want absent", other, repository, got, err)
+		}
+	}
+	check(repo, "x-token-auth", "https://github.com/team/tool.git")
+	check("https://github.com/team/tool.git", "x-access-token", repo)
+}
+
+// TestBitbucketInstalledGitHelper uses an actual checkout and Git credential
+// lookup to verify IDE and terminal clients inherit the repo path and helper.
+func TestBitbucketInstalledGitHelper(t *testing.T) {
+	const repo = "https://bitbucket.org/team/tool.git"
+	const projectURL = "https://BITBUCKET.org/Team/Tool/"
+	source := t.TempDir()
+	git := func(dir string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		return cmd
+	}
+	if err := git(source, "init", "--bare", "--initial-branch=main").Run(); err != nil {
+		t.Fatal(err)
+	}
+	prep := repositoryPreparation{
+		project: filepath.Join(t.TempDir(), "checkout"),
+		token: func(_ context.Context, expected string) (string, error) {
+			if expected != projectURL {
+				t.Fatalf("bootstrap requested %q, want %q", expected, projectURL)
+			}
+			return "bootstrap-fixture", nil
+		},
+		run: func(_ context.Context, dir, token string, args ...string) ([]byte, error) {
+			switch args[0] {
+			case "clone":
+				if args[len(args)-2] != repo {
+					t.Fatalf("checkout URL = %q, want canonical Bitbucket source %q", args[len(args)-2], repo)
+				}
+				for i, arg := range args {
+					if arg == repo {
+						args[i] = source
+					}
+				}
+			case "reset": // The bare fixture has no commits.
+				return nil, nil
+			case "rev-parse":
+				return []byte(strings.Repeat("1", 40)), nil
+			}
+			return git(dir, args...).Output()
+		},
+	}
+	input := repositorySource{URL: projectURL, Config: "devcontainer.json"}
+	evidence, err := prep.prepare(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := os.ReadFile(filepath.Join(evidence.Path, ".git", "config"))
+	if err != nil || strings.Contains(string(config), "bootstrap-fixture") || strings.Contains(strings.ToLower(string(config)), "extraheader") {
+		t.Fatalf("Bitbucket .git/config: read error %v, expected no stored bootstrap credential", err)
+	}
+
+	bin := t.TempDir()
+	const launcher = `#!/bin/sh
+[ "$*" = 'git credential get' ] || exit 1
+cat > "$GIT_REQUEST"
+if [ -z "$CURRENT_CREDENTIAL" ]; then
+	printf 'quit=true\n\n'
+	exit 4
+fi
+printf 'username=x-token-auth\npassword=%s\n\n' "$CURRENT_CREDENTIAL"
+`
+	if err := os.WriteFile(filepath.Join(bin, "shiftbox"), []byte(launcher), 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := filepath.Join(bin, "request")
+	fill := func(token string) ([]byte, error) {
+		cmd := git(evidence.Path, "credential", "fill")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GIT_TERMINAL_PROMPT=0",
+			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_REQUEST="+request, "CURRENT_CREDENTIAL="+token)
+		cmd.Stdin = strings.NewReader("url=" + repo + "\n\n")
+		return cmd.CombinedOutput()
+	}
+	result, err := fill("helper-fixture")
+	if err != nil || !strings.Contains(string(result), "password=helper-fixture") {
+		t.Fatalf("git credential fill in new checkout = %q, %v, want installed helper to return the current credential", result, err)
+	}
+	edit := filepath.Join(evidence.Path, "unpublished.txt")
+	if err := os.WriteFile(edit, []byte("unpublished"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := fill(""); err == nil || strings.Contains(string(result), "password=") {
+		t.Errorf("git credential fill after disconnect = %q, %v, want failure with no password", result, err)
+	}
+	if replayed, err := prep.prepare(t.Context(), input); err != nil || replayed != evidence {
+		t.Errorf("prepare(existing checkout) = %+v, %v, want original checkout receipt", replayed, err)
+	}
+	if result, err := fill("replacement"); err != nil || !strings.Contains(string(result), "password=replacement") {
+		t.Errorf("git credential fill after reconnect = %q, %v, want replacement credential", result, err)
+	}
+	if got, err := os.ReadFile(edit); err != nil || string(got) != "unpublished" {
+		t.Errorf("unpublished edit after reconnect = %q, %v, want original contents", got, err)
+	}
+	raw, err := os.ReadFile(request)
+	if err != nil || !strings.Contains(string(raw), "path=team/tool.git\n") || !strings.Contains(string(raw), "host=bitbucket.org\n") {
+		t.Errorf("helper request = %q, %v, want repository path and Bitbucket host", raw, err)
 	}
 }

@@ -75,8 +75,8 @@ func loadBuiltImageAuthority(ctx context.Context, tx *sql.Tx, contact guest.Cont
 	if role != "administrator" && (role != "member" || revision.Resource.OwnerID != current.ownerID && !revision.Resource.LaunchGranted) {
 		return builtImageAuthority{}, guest.ErrGuestUnauthorized
 	}
-	configuredRepository, valid := identity.CanonicalGitHubRepository(revision.RepositoryURL)
-	pinnedRepository, pinnedValid := identity.CanonicalGitHubRepository(workspaceRepository)
+	configuredRepository, valid := canonicalProjectRepository(revision.RepositoryURL)
+	pinnedRepository, pinnedValid := canonicalProjectRepository(workspaceRepository)
 	if !valid || !pinnedValid || configuredRepository != pinnedRepository || workspaceConfigPath != revision.DevcontainerPath {
 		return builtImageAuthority{}, guest.ErrGuestUnauthorized
 	}
@@ -86,6 +86,13 @@ func loadBuiltImageAuthority(ctx context.Context, tx *sql.Tx, contact guest.Cont
 		current.kind = "rebuild"
 	}
 	return current, nil
+}
+
+func canonicalProjectRepository(repository string) (string, bool) {
+	if canonical, ok := template.BitbucketRepository(repository); ok {
+		return canonical, true
+	}
+	return identity.CanonicalGitHubRepository(repository)
 }
 
 func validateBuiltImageAuthority(current, expected builtImageAuthority, sourceVersion, expectedSourceVersion int64) error {
@@ -99,8 +106,10 @@ func validateBuiltImageAuthority(current, expected builtImageAuthority, sourceVe
 // admission lock. Revocations commit first and cancel matching operations there.
 func (a builtImageAuthority) registerBuiltImageTransfer(ctx context.Context, registry *proxy.Registry, grantID string, expiry time.Time, authorize func(context.Context) error) (context.Context, func(), error) {
 	transfer, cancel := context.WithDeadline(ctx, expiry)
+	_, bitbucket := template.BitbucketRepository(a.repositoryURL)
 	unregister, err := registry.Register(proxy.Scope{
-		UserID: a.ownerID, WorkspaceID: a.workspaceID, ProjectID: a.projectID, GrantID: grantID,
+		Bitbucket: bitbucket,
+		UserID:    a.ownerID, WorkspaceID: a.workspaceID, ProjectID: a.projectID, GrantID: grantID,
 		BuiltImageGeneration: a.policyGeneration,
 	}, func() error {
 		if err := transfer.Err(); err != nil {
@@ -132,7 +141,15 @@ func fenceBuiltImageRevocation(handler web.AuthorizedHandler, registry *proxy.Re
 		}
 		var userID, projectID string
 		recheckSharing := false
+		var bitbucketOnly bool
 		switch handler.Route.OperationID {
+		case "revokeBitbucketAuthorization":
+			bitbucketOnly = true
+			userID = principal.User.ID
+		case "disableBitbucketSettings", "saveBitbucketSettings":
+			bitbucketOnly = true
+		case "createTemplateRevision":
+			projectID = target.Resource.ID
 		case "revokeGitAuthorization":
 			userID = principal.User.ID
 		case "updateGroup", "deleteGroup":
@@ -147,12 +164,12 @@ func fenceBuiltImageRevocation(handler web.AuthorizedHandler, registry *proxy.Re
 				projectID = target.Resource.ID
 			}
 		}
-		if userID == "" && projectID == "" && !recheckSharing {
+		if userID == "" && projectID == "" && !recheckSharing && !bitbucketOnly {
 			return response, nil
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			err := registry.CloseMatching(func(scope proxy.Scope) bool {
-				return scope.BuiltImageGeneration > 0 &&
+				return scope.BuiltImageGeneration > 0 && (!bitbucketOnly || scope.Bitbucket) && (handler.Route.OperationID != "revokeGitAuthorization" || !scope.Bitbucket) &&
 					(userID == "" || scope.UserID == userID) && (projectID == "" || scope.ProjectID == projectID) &&
 					(!recheckSharing || !hasCurrentProjectAccess(r.Context(), handler.DB, scope.UserID, scope.ProjectID))
 			})

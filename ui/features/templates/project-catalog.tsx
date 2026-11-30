@@ -196,5 +196,5 @@ function actionLabel(project: TemplateRevision) {
 }
 
 function repositoryName(project: TemplateRevision) {
-  return project.repositoryUrl?.replace(/^https:\/\/github\.com\//i, '') || 'Repository unavailable';
+  return project.repositoryUrl?.replace(/^https:\/\/(?:github\.com\/)?/i, '') || 'Repository unavailable';
 }

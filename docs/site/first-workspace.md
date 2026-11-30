@@ -6,12 +6,12 @@ permalink: /first-workspace/
 
 # Launch your first workspace
 
-Each launch gives you a workspace with its own files and editor. If a teammate has shared a project with you, [connect your GitHub account](#connect-your-github-account), then [launch the shared project](#launch-a-workspace).
+Each launch gives you a workspace with its own files and editor. If a teammate has shared a project with you, connect your [GitHub](#connect-your-github-account) or [Bitbucket Cloud](#connect-your-bitbucket-account) account for its repository, then [launch the shared project](#launch-a-workspace).
 
 ## Before you begin
 
 * Sign in at the ShiftBox address your administrator provided (the stack’s **ManagementOrigin**). **Projects** is the home page.
-* For a shared project, you need launch access in ShiftBox and access to its repository on GitHub.
+* For a shared project, you need launch access in ShiftBox and read access to its repository on the source provider.
 * To create a project, you need project creation permission and a repository with a Dev Container configuration compatible with the workspace image (x86-64 for the official release). The configuration usually lives at `.devcontainer/devcontainer.json` and tells ShiftBox which tools to install.
 
 ## Choose a workspace size
@@ -34,12 +34,32 @@ A ShiftBox administrator completes this step once per installation. You need per
 2. Select **Continue to GitHub** and authorize the app with a GitHub account that can access the project's repository.
 3. After the redirect, check that **Personal settings** shows **GitHub is connected**.
 
+## Configure Bitbucket Cloud
+
+After installation activation, a ShiftBox administrator and a Bitbucket workspace administrator can enable the connection. One person can hold both roles. A team can enable Bitbucket independently of GitHub.
+
+1. Open **Administration → Integrations → Bitbucket Cloud** in ShiftBox and copy the **Callback URL**.
+2. In Bitbucket, open **Workspace settings → Apps and features → OAuth clients → Create OAuth client** and name the client. Under **Authorization**, select **Authorization code**, keep **Refresh token** selected, leave **Client credentials** unchecked, and paste the callback URL. Under **Scopes**, grant **Repositories → Write**, then save the client. [Atlassian's OAuth guide](https://support.atlassian.com/bitbucket-cloud/docs/use-oauth-on-bitbucket-cloud/)
+3. Enter Bitbucket’s **Client ID** in ShiftBox’s **Consumer key** field and its **Client secret** in **Consumer secret**. Select **Save Bitbucket connection**, reload Integrations, and check for **Configured**. Each developer can now connect their own account.
+
+To stop credential delivery to every developer, select **Disable Bitbucket** and confirm. To restore access, configure the integration again and ask developers to reconnect. Existing workspace files and unpushed changes remain available.
+
+## Connect your Bitbucket account
+
+1. Open **User menu → Personal settings → Bitbucket**. Review the scope before you connect. Code running in your Bitbucket workspace can use your token to access other repositories your account can read or write.
+2. Select **Connect Bitbucket**, then **Continue to Bitbucket**. Authorize the consumer using your own Bitbucket account. Return to Personal settings and check for **Bitbucket is connected**. Both public and private projects require this step.
+3. Pull from the project or push an allowed branch using the IDE or its terminal. The workspace provides the credential automatically. Bitbucket applies your repository permissions and branch rules. Use Bitbucket for pull requests and Pipelines.
+
+If ShiftBox asks you to reconnect, select **Reconnect Bitbucket** in Personal settings, authorize again, then retry Git in the same checkout. If it cannot read the repository, check the project URL and your Bitbucket access with the repository owner. To stop new credential delivery to your workspaces, select **Disconnect Bitbucket**. A previously copied token may remain usable until Bitbucket expires or revokes it.
+
 ## Create a project
 {: #create-a-project-and-open-the-ide }
 
 If the project already appears in **Projects**, skip to [launching a workspace](#launch-a-workspace).
 
-1. Go to **Projects → New project**. Enter a name and the GitHub **Repository URL**. Use **Repository ref** to choose a specific branch or tag, or leave it blank to use the repository’s default branch. Keep **Dev Container configuration** at `.devcontainer/devcontainer.json` if that is where the file lives, or enter its path from the repository root.
+Bitbucket’s **Clone** dialog can include your username in its HTTPS URL. Remove the username and the following `@` before pasting the URL into ShiftBox. For example, use `https://bitbucket.org/acme/payments.git`. Each developer’s personal Bitbucket connection supplies their Git credentials.
+
+1. Go to **Projects → New project**. Enter a name and the HTTPS **Repository URL** from GitHub or Bitbucket Cloud, such as `https://bitbucket.org/acme/payments.git`. Use **Repository ref** to choose a specific branch or tag, or leave it blank to use the repository’s default branch. Keep **Dev Container configuration** at `.devcontainer/devcontainer.json` if that is where the file lives, or enter its path from the repository root.
 2. Choose a **Resource profile**. For a first project, leave **Network policy ID** and **Secret names** blank. The workspace uses the default shared network. If your administrator supplied a compatible network policy, enter its ID here. If the project references credentials, enter their names separated by commas and store the values in the appropriate scope. [Manage secrets]({{ '/configure/' | relative_url }}#secrets-and-browser-certificates)
 3. Select **Create project**. The project now appears under **Projects**.
 

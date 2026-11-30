@@ -20,6 +20,12 @@ func TestLocalSecretRead(t *testing.T) {
 		switch r.URL.Path {
 		case GitAccessTokenPath:
 			switch r.Header.Get(GitRepositoryHeader) {
+			case "https://bitbucket.org/example/disabled":
+				w.WriteHeader(503)
+				_, _ = w.Write([]byte(`{"code":"git.unavailable"}`))
+			case "https://bitbucket.org/example/retry":
+				w.WriteHeader(502)
+				_, _ = w.Write([]byte(`{"code":"git.validation_unavailable"}`))
 			case "https://github.com/example/project":
 				_, _ = w.Write([]byte(`{"accessToken":"owner-token-fixture"}`))
 			case "https://github.com/example/reconnect":
@@ -64,6 +70,12 @@ func TestLocalSecretRead(t *testing.T) {
 		if token, err := ReadLocalGitToken(ctx, path, "https://github.com/example/"+repo); !errors.Is(err, want) || token != "" {
 			t.Fatalf("local Git credential for %s = %v, want %v and no token", repo, err, want)
 		}
+	}
+	if token, err := ReadLocalGitToken(ctx, path, "https://bitbucket.org/example/disabled"); !errors.Is(err, ErrGitDisabled) || token != "" {
+		t.Errorf("disabled Bitbucket returned %v, want disabled and no token", err)
+	}
+	if token, err := ReadLocalGitToken(ctx, path, "https://bitbucket.org/example/retry"); err == nil || errors.Is(err, ErrGitDisabled) || errors.Is(err, ErrGitReconnect) || token != "" {
+		t.Errorf("Bitbucket outage returned %v, want retryable failure and no token", err)
 	}
 	upstream.Close()
 	value, err = ReadLocalSecret(ctx, path, "TOKEN")

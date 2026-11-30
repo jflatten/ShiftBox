@@ -23,7 +23,7 @@ export default function Account() {
       <Stack gap="lg" maw={960}>
         <Stack gap={4}>
           <Title order={1}>Personal settings</Title>
-          <Text size="sm" c="dimmed">Manage your sign-in, GitHub connection, and personal workspace secrets.</Text>
+          <Text size="sm" c="dimmed">Manage your sign-in, Git connections, and personal workspace secrets.</Text>
         </Stack>
         {session.isPending ? <Text role="status">Checking your session…</Text> : null}
         {session.isError ? <Button variant="default" style={{ alignSelf: 'flex-start' }} onClick={() => void session.refetch()}>Retry</Button> : null}
@@ -64,6 +64,10 @@ export default function Account() {
           {canManageGit ? <Paper withBorder radius="md" p="lg" component="section" aria-label="GitHub connection">
             <GitConnection key={current.user.id} userID={current.user.id} csrfToken={current.csrfToken}
               description="Connect GitHub to let your workspaces access repositories using your GitHub permissions. This connection is separate from your ShiftBox sign-in." />
+          </Paper> : null}
+          {canManageGit ? <Paper withBorder radius="md" p="lg" component="section" id="bitbucket" aria-label="Bitbucket connection">
+            <GitConnection key={current.user.id} userID={current.user.id} csrfToken={current.csrfToken} provider="Bitbucket"
+              description="Code running in a Bitbucket workspace can use your token to read or write other Bitbucket repositories wherever your account has those permissions." />
           </Paper> : null}
           {canManageSecrets ? <Paper withBorder radius="md" p="lg" component="section" aria-label="Personal secrets">
             <Secrets key={current.user.id} scope="user" scopeID={current.user.id} userID={current.user.id} csrfToken={current.csrfToken}

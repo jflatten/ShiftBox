@@ -60,7 +60,7 @@ type githubOriginTreeEntry struct {
 
 // CanonicalGitHubRepository returns a consistent URL for an MVP GitHub source.
 func CanonicalGitHubRepository(repository string) (string, bool) {
-	if len(repository) > 2048 || !template.ValidSource(repository, "devcontainer.json") {
+	if len(repository) > 2048 || !template.ValidGitHubRepository(repository) {
 		return "", false
 	}
 	repo, err := url.Parse(repository)

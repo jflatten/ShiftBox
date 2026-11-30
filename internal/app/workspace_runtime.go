@@ -43,8 +43,8 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 		listeners.ImageCache = state.imageCache
 		listeners.OfferImageCache = state.imageCache.offer
 		listeners.ImageCacheContext = imageCacheContext(state.DB, listeners.Checkpoint)
-		if listeners.GitHub != nil {
-			listeners.BuiltImages = state.BuiltImageHandler(listeners.Tunnels.Registry, listeners.GitHub, enrollment.Authenticate, now)
+		if listeners.GitHub != nil || listeners.Bitbucket != nil {
+			listeners.BuiltImages = state.BuiltImageHandler(listeners.Tunnels.Registry, listeners.GitHub, enrollment.Authenticate, now, listeners.Bitbucket)
 		}
 	}
 	if listeners.EC2Region != "" && listeners.EC2Account != "" {

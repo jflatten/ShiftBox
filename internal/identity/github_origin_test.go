@@ -279,3 +279,16 @@ func originFileReplies(commit string, raw string) []originHTTPReply {
 func originBlobID(raw string) string {
 	return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(raw), raw)))
 }
+
+// TestGitHubRejectsBitbucketSource prevents same-named repositories on the new
+// provider from resolving GitHub origin evidence or owner credentials.
+func TestGitHubRejectsBitbucketSource(t *testing.T) {
+	const source = "https://bitbucket.org/example/private.git"
+	if got, ok := CanonicalGitHubRepository(source); ok || got != "" {
+		t.Errorf("CanonicalGitHubRepository(%q) = (%q,%t), want rejection", source, got, ok)
+	}
+	app := connectedOriginFixture(t)
+	if token, err := app.AccessToken(t.Context(), "owner", source); token != "" || !errors.Is(err, ErrGitHubRepositoryDenied) {
+		t.Errorf("AccessToken(%q) error = %v, want GitHub repository denied and no token", source, err)
+	}
+}

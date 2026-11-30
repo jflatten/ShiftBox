@@ -14,6 +14,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/identity"
 	"github.com/jflatten/ShiftBox/internal/imagecache"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/template"
 	"github.com/jflatten/ShiftBox/internal/web"
 	"github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -33,14 +34,15 @@ type builtImageSource interface {
 }
 
 type builtImageService struct {
-	cache    *imageCacheRuntime
-	source   builtImageSource
-	registry *proxy.Registry
-	now      func() time.Time
-	host     string
-	grantsMu sync.Mutex
-	reads    map[string]*builtImageReadGrant
-	previous map[string]*builtImageRebuildHold
+	cache     *imageCacheRuntime
+	source    builtImageSource
+	bitbucket builtImageSource
+	registry  *proxy.Registry
+	now       func() time.Time
+	host      string
+	grantsMu  sync.Mutex
+	reads     map[string]*builtImageReadGrant
+	previous  map[string]*builtImageRebuildHold
 }
 
 type builtImagePublication struct {
@@ -105,10 +107,23 @@ func newBuiltImageService(cache *imageCacheRuntime, source builtImageSource, reg
 	return service
 }
 
+func (s *builtImageService) projectSource(repository string) builtImageSource {
+	if _, ok := template.BitbucketRepository(repository); ok {
+		return s.bitbucket
+	}
+	return s.source
+}
+
 func (s *builtImageService) lookup(ctx context.Context, contact guest.Contact, operationID string, dispatchVersion int64, configSHA256 string) (string, error) {
 	authority, version, _, err := s.negotiate(ctx, contact, operationID, dispatchVersion, configSHA256, false)
 	if err != nil || authority.kind != "launch" {
 		return "", builtImageDecline(err)
+	}
+	if _, bb := template.BitbucketRepository(authority.repositoryURL); bb {
+		origin, err := s.bitbucket.ReadProjectConfig(ctx, authority.ownerID, authority.repositoryURL, authority.repositoryRef, authority.configPath)
+		if err != nil || origin.ConfigSHA256 != configSHA256 || origin.AuthorizationVersion != version {
+			return "", nil
+		}
 	}
 	cache, storage, unlock, err := s.lockStorage(ctx)
 	if err != nil {
@@ -229,7 +244,7 @@ func (s *builtImageService) begin(ctx context.Context, contact guest.Contact, op
 		if resumeOnly {
 			return guest.ErrGuestUnauthorized
 		}
-		repository, _ := identity.CanonicalGitHubRepository(authority.repositoryURL)
+		repository, _ := canonicalProjectRepository(authority.repositoryURL)
 		_, err = tx.ExecContext(ctx, `INSERT INTO built_image_attempts(id,installation_id,project_id,workspace_id,workspace_generation,
 			operation_id,dispatch_version,target_os,target_arch,repository_url,config_path,config_sha256,policy_generation,
 			source_authorization_version,kind,state,created_at,expires_at,storage_path,storage_generation)
@@ -337,13 +352,26 @@ func (s *builtImageService) releasePrevious(id string) {
 }
 
 func (s *builtImageService) transfer(ctx context.Context, contact guest.Contact, scopeID string) (context.Context, *builtImageTransfer, error) {
+	s.grantsMu.Lock()
+	grant := s.reads[scopeID]
+	s.grantsMu.Unlock()
+	if grant != nil {
+		if grant.ctx.Err() != nil || grant.authority.workspaceID != contact.WorkspaceID || grant.authority.generation != contact.Generation {
+			return nil, nil, guest.ErrGuestUnauthorized
+		}
+		// A Bitbucket repository owner can withdraw read access directly at
+		// Atlassian while a previously issued image pull grant is still live.
+		if _, bb := template.BitbucketRepository(grant.authority.repositoryURL); bb {
+			version, err := s.bitbucket.AuthorizeProjectSource(ctx, grant.authority.ownerID, grant.authority.repositoryURL)
+			if err != nil || version != grant.sourceVersion {
+				return nil, nil, guest.ErrGuestUnauthorized
+			}
+		}
+	}
 	cache, storage, unlock, err := s.lockStorage(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	s.grantsMu.Lock()
-	grant := s.reads[scopeID]
-	s.grantsMu.Unlock()
 	if grant != nil {
 		transfer, info, err := s.readTransfer(ctx, contact, scopeID, grant, cache, storage, unlock)
 		if err != nil {
@@ -440,7 +468,7 @@ func (s *builtImageService) finish(ctx context.Context, contact guest.Contact, i
 		defer lease.Close()
 		// Remote source verification happens outside the write transaction and
 		// outside the runtime storage lock. The staged closure stays pinned.
-		origin, err = s.source.ReadProjectConfig(ctx, authority.ownerID, authority.repositoryURL, authority.repositoryRef, authority.configPath)
+		origin, err = s.projectSource(authority.repositoryURL).ReadProjectConfig(ctx, authority.ownerID, authority.repositoryURL, authority.repositoryRef, authority.configPath)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
@@ -661,7 +689,11 @@ func (s *builtImageService) negotiate(ctx context.Context, contact guest.Contact
 	}); err != nil {
 		return builtImageAuthority{}, 0, false, err
 	}
-	sourceVersion, err := s.source.AuthorizeProjectSource(ctx, authority.ownerID, authority.repositoryURL)
+	source := s.projectSource(authority.repositoryURL)
+	if source == nil {
+		return builtImageAuthority{}, 0, false, guest.ErrGuestUnauthorized
+	}
+	sourceVersion, err := source.AuthorizeProjectSource(ctx, authority.ownerID, authority.repositoryURL)
 	if err != nil || sourceVersion < 1 {
 		return builtImageAuthority{}, 0, false, guest.ErrGuestUnauthorized
 	}
@@ -673,7 +705,7 @@ func (s *builtImageService) recheck(ctx context.Context, tx *sql.Tx, contact gue
 	if err != nil {
 		return err
 	}
-	view, err := s.source.AuthorizationViewInTx(ctx, tx, current.ownerID)
+	view, err := s.projectSource(current.repositoryURL).AuthorizationViewInTx(ctx, tx, current.ownerID)
 	if err != nil {
 		return err
 	}
@@ -708,7 +740,11 @@ func (s *builtImageService) attemptAuthority(ctx context.Context, contact guest.
 		if !attempt.matches(auth) {
 			return guest.ErrGuestUnauthorized
 		}
-		view, err := s.source.AuthorizationViewInTx(ctx, tx, auth.ownerID)
+		source := s.projectSource(auth.repositoryURL)
+		if source == nil {
+			return guest.ErrGuestUnauthorized
+		}
+		view, err := source.AuthorizationViewInTx(ctx, tx, auth.ownerID)
 		if err != nil {
 			return err
 		}
@@ -737,7 +773,7 @@ func readBuiltImageAttempt(ctx context.Context, tx *sql.Tx, id string) (builtIma
 }
 
 func (a builtImageAttempt) matches(auth builtImageAuthority) bool {
-	repo, ok := identity.CanonicalGitHubRepository(auth.repositoryURL)
+	repo, ok := canonicalProjectRepository(auth.repositoryURL)
 	return ok && a.installation == auth.installationID && a.project == auth.projectID && a.workspace == auth.workspaceID &&
 		a.workspaceGeneration == auth.generation && a.operation == auth.operationID && a.dispatch == auth.dispatchVersion &&
 		a.os == auth.targetOS && a.arch == auth.targetArch && a.repository == repo && a.path == auth.configPath &&
@@ -771,7 +807,7 @@ func (s builtImageSlot) matches(authority builtImageAuthority, config string, st
 }
 
 func (s builtImageSlot) inScope(authority builtImageAuthority, storage builtImageStorage) bool {
-	repo, ok := identity.CanonicalGitHubRepository(authority.repositoryURL)
+	repo, ok := canonicalProjectRepository(authority.repositoryURL)
 	return ok && s.repository == repo && s.path == authority.configPath &&
 		s.scope.Generation == authority.policyGeneration && s.storage == storage
 }

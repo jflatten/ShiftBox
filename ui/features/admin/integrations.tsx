@@ -5,6 +5,7 @@ import { ShiftBoxShell } from '../../components/app-shell';
 import { useInfrastructure } from '../../lib/use-infrastructure';
 import { useSession } from '../../lib/use-session';
 import { SignInChoices } from '../session/sign-in';
+import { BitbucketSettings } from './bitbucket-settings';
 import { GitHubAppSettings } from './github-app';
 
 export function AdministrationIntegrations() {
@@ -22,6 +23,9 @@ export function AdministrationIntegrations() {
     {allowed ? <Stack gap="lg">
       <Paper component="section" aria-labelledby="github-app-settings-heading" withBorder radius="md" p="lg">
         <GitHubAppSettings key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} />
+      </Paper>
+      <Paper component="section" aria-labelledby="bitbucket-settings-heading" withBorder radius="md" p="lg">
+        <BitbucketSettings key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} />
       </Paper>
     </Stack> : null}
   </ShiftBoxShell>;

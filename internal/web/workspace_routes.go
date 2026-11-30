@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jflatten/ShiftBox/internal/auth"
+	"github.com/jflatten/ShiftBox/internal/identity"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/provider"
 	"github.com/jflatten/ShiftBox/internal/template"
@@ -20,6 +21,10 @@ import (
 
 // WorkspaceLaunchPolicy holds current controller-side admission settings.
 type WorkspaceLaunchPolicy struct {
+	Bitbucket interface {
+		AuthorizeProjectSource(context.Context, string, string) (int64, error)
+		AuthorizationViewInTx(context.Context, *sql.Tx, string) (identity.GitHubAuthorizationView, error)
+	}
 	Capabilities     provider.Capabilities
 	Protocols        []string
 	RetentionMaximum *int64
@@ -37,6 +42,7 @@ type workspaceLaunchRequest struct {
 	TemplateRevision int64   `json:"templateRevision"`
 	Name             *string `json:"name"`
 	RetentionSeconds *int64  `json:"retentionSeconds"`
+	bitbucketVersion int64
 	key              string
 	revision         template.LaunchRevision
 }
@@ -44,7 +50,8 @@ type workspaceLaunchRequest struct {
 // WorkspaceLaunchHandler admits a new workspace through the management
 // router. Only database work runs inside the authority transaction.
 func WorkspaceLaunchHandler(db *sql.DB, origin string, now func() time.Time, journal *operation.Journal, policy WorkspaceLaunchPolicy) AuthorizedHandler {
-	return AuthorizedHandler{
+	var handler AuthorizedHandler
+	handler = AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
 		Route:   ManagementRoute{Method: http.MethodPost, Path: "/workspaces", OperationID: "launchWorkspace", Action: "workspace.launch"},
 		Resolve: resolveWorkspaceLaunch,
@@ -53,6 +60,30 @@ func WorkspaceLaunchHandler(db *sql.DB, origin string, now func() time.Time, jou
 				return nil, errors.New("workspace launch is incompletely wired")
 			}
 			op, err := applyWorkspaceLaunch(ctx, tx, journal, actor.User.ID, *target.launch, policy, now())
+			if errors.Is(err, errCheckBitbucketRead) {
+				// Provider I/O and token rotation need the first transaction to finish.
+				// Read the current session, project grants and token version again before admission.
+				input := *target.launch
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					version, err := policy.Bitbucket.AuthorizeProjectSource(r.Context(), actor.User.ID, input.revision.RepositoryURL)
+					if err != nil || version < 1 {
+						if err == nil {
+							err = identity.ErrBitbucketReconnect
+						}
+						WriteProblem(w, RequestID(r.Context()), BitbucketProblem(err))
+						return
+					}
+					input.bitbucketVersion = version
+					checked := handler
+					checked.Resolve = func(ctx context.Context, tx *sql.Tx, _ *http.Request, current auth.Principal) (AuthorizationTarget, error) {
+						if current.User.ID != actor.User.ID {
+							return AuthorizationTarget{}, Problem{Status: 403, Code: "auth.forbidden", Title: "This action is not permitted"}
+						}
+						return resolveLaunchRevision(ctx, tx, input, current)
+					}
+					checked.ServeHTTP(w, r)
+				}), nil
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -63,7 +94,10 @@ func WorkspaceLaunchHandler(db *sql.DB, origin string, now func() time.Time, jou
 			}), nil
 		},
 	}
+	return handler
 }
+
+var errCheckBitbucketRead = errors.New("Bitbucket project requires an owner read check")
 
 func resolveWorkspaceLaunch(ctx context.Context, tx *sql.Tx, r *http.Request, actor auth.Principal) (AuthorizationTarget, error) {
 	var input workspaceLaunchRequest
@@ -85,6 +119,11 @@ func resolveWorkspaceLaunch(ctx context.Context, tx *sql.Tx, r *http.Request, ac
 		return AuthorizationTarget{}, err
 	}
 	input.key = key
+	return resolveLaunchRevision(ctx, tx, input, actor)
+}
+
+func resolveLaunchRevision(ctx context.Context, tx *sql.Tx, input workspaceLaunchRequest, actor auth.Principal) (AuthorizationTarget, error) {
+	var err error
 	input.revision, err = template.ResolveLaunchRevision(ctx, tx, input.TemplateID, input.TemplateRevision, actor.User.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The same denial also applies when the caller lacks a launch grant.
@@ -112,6 +151,21 @@ func applyWorkspaceLaunch(ctx context.Context, tx *sql.Tx, journal *operation.Jo
 	}
 	if op, found, err := workspace.FindLaunch(ctx, tx, journal, intent); found || err != nil {
 		return op, launchAdmissionProblem(err)
+	}
+	if _, bb := template.BitbucketRepository(revision.RepositoryURL); bb {
+		if policy.Bitbucket == nil {
+			return operation.Operation{}, BitbucketProblem(identity.ErrBitbucketDisabled)
+		}
+		if input.bitbucketVersion == 0 {
+			return operation.Operation{}, errCheckBitbucketRead
+		}
+		view, err := policy.Bitbucket.AuthorizationViewInTx(ctx, tx, actor)
+		if err != nil {
+			return operation.Operation{}, BitbucketProblem(err)
+		}
+		if view.State != "connected" || view.Version != input.bitbucketVersion {
+			return operation.Operation{}, BitbucketProblem(identity.ErrBitbucketReconnect)
+		}
 	}
 	if input.RetentionSeconds != nil && (policy.RetentionMaximum == nil || *input.RetentionSeconds > *policy.RetentionMaximum ||
 		workspace.RetentionDeadline(now, input.RetentionSeconds) == nil) {

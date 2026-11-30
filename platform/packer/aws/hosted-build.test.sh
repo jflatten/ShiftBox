@@ -73,10 +73,21 @@ test "$5" = "$FIXTURE_DIR/manifest.json"
 printf '{"sanitized":true}\n'
 AMI
 chmod 700 "$fixture/platform/packer/aws/build-image.sh" "$fixture/platform/release/amis.sh"
+git -C "$fixture" init -q
+git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgsign=false \
+    commit --allow-empty -qm fixture
+sha=$(git -C "$fixture" rev-parse HEAD)
 hosted_build() {
-    bash "$fixture/platform/packer/aws/hosted-build.sh" v1.0.0-rc.1 0123456789abcdef0123456789abcdef01234567 \
+    bash "$fixture/platform/packer/aws/hosted-build.sh" v1.0.0-rc.1 "${1:-$sha}" \
         111122223333 "$RUNNER_TEMP/handoff.json"
 }
+
+# A stale checkout must fail before Packer can create an image for a different RC commit.
+if hosted_build 0123456789abcdef0123456789abcdef01234567 >"$fixture/error" 2>&1; then
+    echo 'Hosted build accepted a checkout different from the approved commit.' >&2
+    exit 1
+fi
+test ! -e "$fixture/packer-called"
 
 # Invalid network identity, CIDRs, deadlines, and key pins fail before creating a build.
 for edit in '.account="000000000000"' '.deadline="2020-01-01T00:00:00Z"' \
@@ -124,10 +135,6 @@ rm "$fixture/packer-called"
 if hosted_build >"$fixture/error" 2>&1; then exit 1; fi
 grep -Fq 'the release cannot consume a rehearsal attempt' "$fixture/error"
 test ! -e "$fixture/packer-called"
-git -C "$fixture" init -q
-git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgsign=false \
-    commit --allow-empty -qm fixture
-sha=$(git -C "$fixture" rev-parse HEAD)
 bash "$fixture/platform/packer/aws/hosted-build.sh" v1.0.0-rc.1 "$sha" 111122223333 \
     "$RUNNER_TEMP/rehearsal.json" --rehearsal
 jq -e '. == {result:"private-rehearsal-built",count:1}' "$RUNNER_TEMP/rehearsal.json" >/dev/null

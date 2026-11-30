@@ -24,7 +24,7 @@ import (
 // cancels active reads and writes and denies new admissions before purge runs.
 func TestBuiltImagePolicyFencesCurrentTransfers(t *testing.T) {
 	ctx := t.Context()
-	db := seedBuiltImageAuthority(t)
+	db := seedBuiltImageAuthority(t, builtAuthorityRepository)
 	cache := openBuiltPolicyRuntime(t, db, t.TempDir())
 	t.Cleanup(func() { _ = cache.Close() })
 	if got := cache.builtImageAvailability(); got != "available" {
@@ -118,7 +118,7 @@ func TestBuiltImagePolicyFencesCurrentTransfers(t *testing.T) {
 // a temporarily unverified retired root pending, then retries after re-enable.
 func TestBuiltImagePurgeResumesAcrossRestart(t *testing.T) {
 	ctx := t.Context()
-	db := seedBuiltImageAuthority(t)
+	db := seedBuiltImageAuthority(t, builtAuthorityRepository)
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -290,7 +290,7 @@ func TestBuiltImagePurgeResumesAcrossRestart(t *testing.T) {
 // current published scope when reclaiming expired staging after a restart.
 func TestBuiltImagePurgeReapsExpiredStaging(t *testing.T) {
 	ctx := t.Context()
-	db := seedBuiltImageAuthority(t)
+	db := seedBuiltImageAuthority(t, builtAuthorityRepository)
 	base := t.TempDir()
 	cache := openBuiltPolicyRuntime(t, db, base)
 	t.Cleanup(func() { _ = cache.Close() })

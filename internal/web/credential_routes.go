@@ -39,7 +39,7 @@ func GuestGitTokenHandler(
 			return
 		}
 		if authenticate == nil || resolve == nil || now == nil {
-			WriteProblem(w, requestID, Problem{Status: 503, Code: "git.unavailable", Title: "GitHub authorization is unavailable"})
+			WriteProblem(w, requestID, Problem{Status: 503, Code: "git.unavailable", Title: "Git authorization is unavailable"})
 			return
 		}
 		ctx := r.Context()
@@ -75,7 +75,7 @@ func GuestGitTokenHandler(
 			return
 		}
 		if err != nil || !guest.ValidGitAccessToken(token) {
-			WriteProblem(w, requestID, errors.New("could not deliver the GitHub credential"))
+			WriteProblem(w, requestID, errors.New("could not deliver the Git credential"))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

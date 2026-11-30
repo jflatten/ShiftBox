@@ -218,3 +218,22 @@ test('creates an AWS project without selecting or submitting an AMI', async () =
   expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ resourceProfileId: 'aws-profile' });
   expect(JSON.parse(String(request?.[1]?.body))).not.toHaveProperty('platformArtifactId');
 });
+
+// Launching a Bitbucket project checks the owner's Bitbucket grant even if GitHub is disconnected.
+test('checks only Bitbucket authorization for a Bitbucket project', async () => {
+  const fetch = jest.fn(async (input: RequestInfo | URL) => {
+    if (input === '/api/v1/session') return json({ ...session, permissions: ['git.manage'] });
+    if (input === '/api/v1/templates') return json({ items: [{ ...project, repositoryUrl: 'https://bitbucket.org/acme/payments.git' }], nextCursor: null });
+    if (input === '/api/v1/git/bitbucket/authorization') return json({ state: 'revoked' });
+    throw new Error('Unexpected request');
+  });
+  globalThis.fetch = fetch;
+  const user = userEvent.setup();
+  render(<Providers><Templates /></Providers>);
+  await user.click(await screen.findByRole('button', { name: 'Launch workspace for Example project' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Review launch' }));
+  await user.type(dialog.getByRole('textbox', { name: 'Workspace name' }), 'Payments');
+  expect(await dialog.findByRole('link', { name: 'Connect Bitbucket' })).toHaveAttribute('href', '/account/#bitbucket');
+  expect(dialog.getByRole('button', { name: 'Launch workspace' })).toBeDisabled();
+  expect(fetch.mock.calls.some(([path]) => path === '/api/v1/git/authorization')).toBe(false);
+});

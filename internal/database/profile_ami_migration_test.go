@@ -94,6 +94,23 @@ func testProfileAMIMigration(t *testing.T, profile string) {
 	if err := Migrate(t.Context(), db, profile); err != nil {
 		t.Fatal(err)
 	}
+	// The same populated upgrade crosses the Bitbucket source migration.
+	// Both the current-revision foreign key and immutability must survive.
+	var oldSource string
+	if err := db.QueryRow("SELECT r.repository_url FROM project_templates t JOIN template_revisions r ON r.template_id=t.id AND r.revision=t.current_revision WHERE t.id='t1'").Scan(&oldSource); err != nil || oldSource != "https://github.com/example/repo" {
+		t.Fatalf("existing revision after upgrade = %q, %v, want original GitHub source", oldSource, err)
+	}
+	if _, err := db.Exec("UPDATE template_revisions SET repository_url='https://bitbucket.org/example/repo' WHERE template_id='t1'"); err == nil {
+		t.Fatal("updating a historical revision succeeded, want immutable revision")
+	}
+	const insertRevision = `INSERT INTO template_revisions(template_id,revision,repository_url,devcontainer_path,resource_profile_id,platform_artifact_id,secret_names_json,created_by,created_at)
+		SELECT template_id,2,$1,devcontainer_path,resource_profile_id,platform_artifact_id,secret_names_json,created_by,created_at FROM template_revisions WHERE template_id='t1' AND revision=1`
+	if _, err := db.Exec(insertRevision, "https://bitbucket.org.example/repo"); err == nil {
+		t.Fatal("accepted unsupported repository host")
+	}
+	if _, err := db.Exec(insertRevision, "https://bitbucket.org/example/repo"); err != nil {
+		t.Fatalf("inserting Bitbucket revision after upgrade: %v", err)
+	}
 	for _, item := range []struct{ id, want string }{{"one", "a"}, {"ambiguous", ""}, {"utm", ""}, {"unused", ""}} {
 		var got string
 		if err := db.QueryRow(`SELECT COALESCE(platform_artifact_id,'') FROM resource_profiles WHERE id=$1`, item.id).Scan(&got); err != nil {

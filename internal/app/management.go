@@ -18,9 +18,10 @@ import (
 
 // ManagementServices groups the handlers built from one active installation.
 type ManagementServices struct {
-	Session        *web.SessionHandler
-	Handlers       map[string]web.AuthorizedHandler
-	GitHubCallback http.Handler
+	Session      *web.SessionHandler
+	Handlers     map[string]web.AuthorizedHandler
+	GitCallbacks http.Handler
+	Bitbucket    *identity.Bitbucket
 }
 
 // NewManagementServices binds workspace, template, operation, capacity, and Git
@@ -37,6 +38,8 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 		launchPolicy.RetentionMaximum = state.retentionMaximum
 	}
 	origin := settings.ManagementOrigin
+	bitbucket := identity.NewBitbucket(db, state.cipher, state.Installation.InstallationID, origin, now)
+	launchPolicy.Bitbucket = bitbucket
 	hosts, err := config.NewServiceHosts(origin, settings.IDEHostPattern, settings.PreviewHostPattern)
 	if err != nil {
 		return ManagementServices{}, err
@@ -47,6 +50,7 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	grantTemplate, revokeTemplate := web.TemplateGrantHandlers(db, origin, now)
 	readSharing, updateSharing := web.TemplateSharingHandlers(db, origin, now)
 	updateSharing = fenceBuiltImageRevocation(updateSharing, registry)
+	reviseTemplate = fenceBuiltImageRevocation(reviseTemplate, registry)
 	revokeTemplate = fenceBuiltImageRevocation(revokeTemplate, registry)
 	updateTemplate := fenceBuiltImageRevocation(web.TemplateUpdateHandler(db, origin, now), registry)
 	budget, resourceProfile := web.CapacityHandlers(db, origin, now, uuid.NewString, launchPolicy)
@@ -65,6 +69,13 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	updateBuiltImagePolicy := web.BuiltImagePolicyHandler(db, origin, now, applyBuiltImagePolicy, builtImageAvailability)
 	getSessionTimeout, updateSessionTimeout := web.SessionTimeoutHandlers(db, origin, now)
 	handlers := web.GitAuthorizationHandlers(db, origin, now, github)
+	for id, handler := range web.BitbucketHandlers(db, origin, now, bitbucket) {
+		switch id {
+		case "revokeBitbucketAuthorization", "saveBitbucketSettings", "disableBitbucketSettings":
+			handler = fenceBuiltImageRevocation(handler, registry)
+		}
+		handlers[id] = handler
+	}
 	for id, handler := range state.githubAppHandlers(now) {
 		handlers[id] = handler
 	}
@@ -111,9 +122,12 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	} {
 		handlers[handler.Route.OperationID] = handler
 	}
+	callbacks := http.NewServeMux()
+	callbacks.Handle("/api/v1/git/authorization/callback", web.GitAuthorizationCallback(origin, github))
+	callbacks.Handle("/api/v1/git/bitbucket/authorization/callback", web.BitbucketCallback(origin, bitbucket))
 	return ManagementServices{
 		Session: web.NewSessionHandler(db, origin, registry, now), Handlers: handlers,
-		GitHubCallback: web.GitAuthorizationCallback(origin, github),
+		GitCallbacks: callbacks, Bitbucket: bitbucket,
 	}, nil
 }
 
