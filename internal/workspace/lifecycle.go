@@ -16,6 +16,8 @@ var (
 	ErrPowerConflict = errors.New("workspace power intent conflict")
 	// ErrVersionMismatch indicates a stale workspace precondition.
 	ErrVersionMismatch = errors.New("workspace version mismatch")
+	// ErrManualStop requires an explicit start after a user stops a workspace.
+	ErrManualStop = errors.New("workspace was manually stopped")
 	// ErrOperationInProgress indicates that the workspace has unsettled work.
 	ErrOperationInProgress = errors.New("workspace operation in progress")
 )
@@ -24,6 +26,8 @@ var (
 type PowerIntent struct {
 	WorkspaceID, ActorID, RequestKey, Action string
 	Version                                  int64
+	// AutomaticStart is set only for a connection that can wake an idle workspace.
+	AutomaticStart bool
 }
 
 // SSHStart identifies a start that may be joined or admitted for a retained
@@ -33,6 +37,7 @@ type SSHStart struct {
 	TerminalStatus string
 	Version        int64
 	CanStart       bool
+	ManualStop     bool
 }
 
 const activePowerWork = `EXISTS (
@@ -65,7 +70,7 @@ func InterruptibleDeployment(ctx context.Context, tx *sql.Tx, id string) (string
 // reads a bound wait's terminal status in the same snapshot as joinability.
 func ReadSSHStart(ctx context.Context, tx *sql.Tx, id string, generation int64, waitingStartID string, now time.Time) (SSHStart, error) {
 	var start SSHStart
-	err := tx.QueryRowContext(ctx, `SELECT w.version,
+	err := tx.QueryRowContext(ctx, `SELECT w.version,(w.automatic_start_blocked=1 AND w.desired_state='stopped'),
 		(w.provider_instance_id IS NOT NULL AND w.desired_state='stopped' AND w.observed_state='stopped' AND NOT (`+activePowerWork+`)),
 		COALESCE((SELECT o.id FROM operations o WHERE o.workspace_id=w.id AND o.generation=w.generation
 			AND o.type='start' AND o.originating_action='workspace.start' AND o.status IN ('pending','running','waiting')
@@ -79,7 +84,7 @@ func ReadSSHStart(ctx context.Context, tx *sql.Tx, id string, generation int64, 
 		WHERE w.id=$1 AND w.generation=$3 AND i.state='active' AND owner.membership_state='active'
 			AND w.deletion_commit_at IS NULL AND (w.provider_instance_id IS NOT NULL OR $4<>'')`,
 		id, now.UTC().Format(maintenanceTime), generation, waitingStartID).
-		Scan(&start.Version, &start.CanStart, &start.OperationID, &start.TerminalStatus)
+		Scan(&start.Version, &start.ManualStop, &start.CanStart, &start.OperationID, &start.TerminalStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SSHStart{}, nil
 	}
@@ -147,9 +152,13 @@ func AdmitPower(ctx context.Context, tx *sql.Tx, journal *operation.Journal, int
 
 	var generation, version int64
 	var current, observed, instance string
-	if err := tx.QueryRowContext(ctx, `SELECT generation,version,desired_state,observed_state,COALESCE(provider_instance_id,'')
-		FROM workspaces WHERE id=$1`, intent.WorkspaceID).Scan(&generation, &version, &current, &observed, &instance); err != nil {
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT generation,version,desired_state,observed_state,COALESCE(provider_instance_id,''),automatic_start_blocked
+		FROM workspaces WHERE id=$1`, intent.WorkspaceID).Scan(&generation, &version, &current, &observed, &instance, &blocked); err != nil {
 		return operation.Operation{}, err
+	}
+	if intent.Action == "start" && intent.AutomaticStart && blocked {
+		return operation.Operation{}, ErrManualStop
 	}
 	if version != intent.Version {
 		return operation.Operation{}, ErrVersionMismatch
@@ -204,9 +213,11 @@ func AdmitPower(ctx context.Context, tx *sql.Tx, journal *operation.Journal, int
 		}
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE workspaces SET desired_state=$2,updated_at=$3,version=version+1,
-		last_activity_at=CASE WHEN $5 THEN $3 ELSE last_activity_at END,
+		last_activity_at=CASE WHEN $5='start' THEN $3 ELSE last_activity_at END,
+		automatic_start_blocked=CASE WHEN $5='stop' THEN 1 WHEN $5='start' THEN 0 ELSE automatic_start_blocked END,
+		last_manual_stop_version=CASE WHEN $5='stop' THEN version+1 ELSE last_manual_stop_version END,
 		deletion_commit_at=CASE WHEN $2='deleted' THEN $3 ELSE deletion_commit_at END
-		WHERE id=$1 AND version=$4`, intent.WorkspaceID, desired, now.UTC().Format(time.RFC3339Nano), version, intent.Action == "start")
+		WHERE id=$1 AND version=$4`, intent.WorkspaceID, desired, now.UTC().Format(time.RFC3339Nano), version, intent.Action)
 	if err := capacityWrite(result, err); err != nil {
 		if errors.Is(err, ErrCapacityConflict) {
 			return operation.Operation{}, ErrVersionMismatch

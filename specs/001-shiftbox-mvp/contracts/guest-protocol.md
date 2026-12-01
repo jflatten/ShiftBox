@@ -73,6 +73,14 @@ PID reuse, or the foreground command is cancelled. Local heartbeats arrive every
 connections and background CPU activity do not renew inactivity; legacy
 `activity` payloads remain accepted for compatibility but are ignored.
 
+`claudeActivityAt` is an optional UTC timestamp of observed Claude task activity.
+A guest sends it only after the authenticated controller advertises
+`ShiftBox-Claude-Activity: 1` for its current generation. An old controller
+rejecting the field receives a retry with the base poll. The controller uses the
+certificate's workspace and generation. The original timestamp advances the
+clock once if eligible and at most 90 seconds old. Future observations are ignored.
+Turning off Claude launches leaves accounting active for work already running.
+
 `sshActivityAt` is optional and is sent only after an SSH-enabled poll
 advertises `Shiftbox-SSH-Activity: 1`. The guest retains the timestamp of its
 most recent accepted SSH command or client data delivered to a session,

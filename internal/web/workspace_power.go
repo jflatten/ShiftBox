@@ -47,7 +47,8 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 				return nil, err
 			}
 			var input struct {
-				ConfirmDataLoss bool `json:"confirmDataLoss"`
+				ConfirmDataLoss bool            `json:"confirmDataLoss"`
+				Service         json.RawMessage `json:"service"`
 			}
 			if r.ContentLength != 0 {
 				if err := DecodeJSON(nil, r, &input, 4096); err != nil {
@@ -55,6 +56,21 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 				}
 			}
 			action := r.PathValue("action")
+			if input.Service != nil {
+				var service string
+				if action != "start" || json.Unmarshal(input.Service, &service) != nil || (service != "ssh" && service != workspace.ProbeCodeServer) {
+					return nil, Problem{Status: 400, Code: "request.invalid_body", Title: "Select a supported service for a workspace start"}
+				}
+				// Power authority alone lets an administrator start a VM. A
+				// service click also requires current access to that workspace.
+				entry, err := workspaceSSHAuthority(ctx, tx, auth.NewStore(nil), actor, target.Resource.ID, now(), true, "")
+				if err != nil {
+					return nil, err
+				}
+				if !auth.Authorize(actor, entry.Action, entry.Resource, entry.Grants, now()).Allowed {
+					return nil, Problem{Status: 403, Code: "workspace.service_denied", Title: "Workspace service access is unavailable or not permitted"}
+				}
+			}
 			if action == "delete" && !input.ConfirmDataLoss {
 				return nil, Problem{Status: 400, Code: "workspace.confirm_data_loss", Title: "Confirm permanent deletion of the workspace and retained files"}
 			}
@@ -83,6 +99,8 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 
 func powerAdmissionProblem(err error) error {
 	switch {
+	case errors.Is(err, workspace.ErrManualStop):
+		return Problem{Status: 409, Code: "workspace.manually_stopped", Title: "Workspace was manually stopped. Open Workspaces in ShiftBox and select Start or a service to reconnect."}
 	case errors.Is(err, workspace.ErrPowerConflict):
 		return Problem{Status: 409, Code: "workspace.action_conflict", Title: "This request identifier is already in use"}
 	case errors.Is(err, workspace.ErrVersionMismatch):

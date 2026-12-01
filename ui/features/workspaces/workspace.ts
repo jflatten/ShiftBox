@@ -52,6 +52,13 @@ export interface Workspace {
   resources: { cpuCount: number; memoryMiB: number; diskMiB: number };
 }
 
+export function servicesTransitioning(row: Workspace) {
+  if (row.lifecycle.mode === 'failed' || row.observedState === 'deleted') return false;
+  if (['starting', 'stopping', 'provisioning', 'deleting'].includes(row.observedState)) return true;
+  if (row.currentOperationId && row.desiredState !== row.observedState) return true;
+  return row.lifecycle.mode === 'transitioning' || row.lifecycle.mode === 'timed_out';
+}
+
 export function workspaceState(value: string) {
   return value === 'vm-running' ? 'VM-running' : value.charAt(0).toUpperCase() + value.slice(1);
 }

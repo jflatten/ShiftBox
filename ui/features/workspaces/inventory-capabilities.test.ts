@@ -43,7 +43,7 @@ test('filters enabled menu commands and reuses detail reads across inventory pol
 // A configured SSH alias is local to the signed-in account. VS Code filtering
 // needs no helper lookup, and offline or malformed aliases cannot match SSH.
 test('reads live services on demand and preserves server order for filters', async () => {
-  const rows = [row('zeta', { services: ['code-server'] }), row('test'), row('alpha', { services: ['code-server'] }), row('off', { observedState: 'stopped' })];
+  const rows = [row('zeta', { services: ['code-server', 'ssh'] }), row('test', { services: ['ssh'] }), row('alpha', { services: ['code-server', 'ssh'] }), row('off', { observedState: 'stopped' })];
   globalThis.fetch = jest.fn(async input => {
     const url = new URL(String(input));
     expect(url.hostname).toBe('127.0.0.1');
@@ -56,6 +56,27 @@ test('reads live services on demand and preserves server order for filters', asy
   expect((await applyInventoryCapabilities(rows, options({ service: 'none' }))).map(item => item.id)).toEqual(['off']);
   expect((await applyInventoryCapabilities(rows, options({ sort: 'services' }))).map(item => item.id)).toEqual(['off', 'alpha', 'zeta', 'test']);
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+// Claude-enabled stopped rows remain discoverable through the service filter without probing or starting the guest.
+test('filters and sorts the Claude Code service on stopped workspaces', async () => {
+  const rows = [row('alpha', { desiredState: 'stopped', observedState: 'stopped', services: ['claude-code'] }), row('bravo', { observedState: 'stopped' })];
+  globalThis.fetch = jest.fn();
+  expect((await applyInventoryCapabilities(rows, options({ service: 'claude-code' }))).map(item => item.id)).toEqual(['alpha']);
+  expect((await applyInventoryCapabilities(rows, options({ service: 'none' }))).map(item => item.id)).toEqual(['bravo']);
+  expect((await applyInventoryCapabilities(rows, options({ sort: 'services' }))).map(item => item.id)).toEqual(['bravo', 'alpha']);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+// Filtering a stopped workspace uses the authorized service projection before its helper can report readiness.
+test('filters stopped SSH and VS Code without probing or waking the workspace', async () => {
+  const rows = [row('sleeping', { desiredState: 'stopped', observedState: 'stopped', services: ['ssh', 'code-server'] })];
+  globalThis.fetch = jest.fn();
+  for (const service of ['ssh', 'ide']) {
+    expect(await applyInventoryCapabilities(rows, options({ service }))).toEqual(rows);
+  }
+  expect(await applyInventoryCapabilities(rows, options({ service: 'none' }))).toEqual([]);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 // Canceling a superseded action filter releases its read requests and prevents

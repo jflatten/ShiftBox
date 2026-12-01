@@ -55,6 +55,7 @@ type guestPollRequest struct {
 	Report               *OperationReport           `json:"operationReport,omitempty"`
 	WatchedProcesses     *workspace.ProcessActivity `json:"watchedProcesses,omitempty"`
 	SSHActivityAt        *time.Time                 `json:"sshActivityAt,omitempty"`
+	ClaudeActivityAt     *time.Time                 `json:"claudeActivityAt,omitempty"`
 	Probes               []workspace.ProbeResult    `json:"probes,omitempty"`
 }
 
@@ -88,21 +89,23 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 			input.SSHActivityAt = &observed
 		}
 	}
-	body, err := json.Marshal(input)
+	if tunnel != nil && tunnel.claude != nil && journal != nil {
+		input.ClaudeActivityAt = tunnel.claude.activityAt(endpoint, journal.state.Generation, time.Now())
+	}
+	response, err := sendGuestPoll(ctx, client, endpoint, input)
 	if err != nil {
 		return 0, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return 0, errors.New("invalid guest poll request")
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
+	if input.ClaudeActivityAt != nil && response.StatusCode == http.StatusBadRequest {
+		// An older controller may replace one that advertised the extension.
+		// Its strict decoder rejected this body before processing the operation.
+		response.Body.Close()
+		tunnel.claude.configure("", 0)
+		input.ClaudeActivityAt = nil
+		response, err = sendGuestPoll(ctx, client, endpoint, input)
+		if err != nil {
+			return 0, err
 		}
-		return 0, errors.New("guest poll HTTPS exchange failed")
 	}
 	defer response.Body.Close()
 	switch response.StatusCode {
@@ -136,6 +139,14 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 			return 0, errGuestDispatchConflict
 		}
 		tunnel.update(ctx, offer)
+		if tunnel.claude != nil {
+			generation := int64(0)
+			header := response.Header.Values(ClaudeActivityHeader)
+			if result.DesiredState == "running" && len(header) == 1 && header[0] == "1" {
+				generation = result.Generation
+			}
+			tunnel.claude.configure(endpoint, generation)
+		}
 	}
 	if probes != nil {
 		probes.enabled = result.DesiredState == "running" && response.Header.Get(ProbeReportsHeader) == "1"
@@ -172,6 +183,26 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 		return time.Second + rand.N(250*time.Millisecond), nil
 	}
 	return 27*time.Second + rand.N(6*time.Second), nil
+}
+
+func sendGuestPoll(ctx context.Context, client *http.Client, endpoint string, input guestPollRequest) (*http.Response, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("invalid guest poll request")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("guest poll HTTPS exchange failed")
+	}
+	return response, nil
 }
 
 func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devContainer, generation int64, desiredState string, raw json.RawMessage) error {
@@ -404,6 +435,21 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 			runWorkspaceLogUploads(uploadCtx, client, endpoint, queue)
 		}()
 	}
+	observer := newClaudePollObserver()
+	var claudeWake <-chan struct{}
+	if runtime.credentials {
+		tunnel.claude = observer
+		claudeWake = observer.wake
+		observerCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			observer.run(observerCtx, func(ctx context.Context) (claudeActivitySample, error) {
+				return sampleClaudeActivity(ctx, runtime)
+			})
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	probes := &probeReporter{socket: proxy.IDESocket}
 	firstPoll := true
 	renewAfter := guestRenewAfter(identity.Certificate.Leaf)
@@ -445,6 +491,8 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-claudeWake:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}

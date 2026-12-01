@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jflatten/ShiftBox/internal/workspacessh"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -101,6 +102,12 @@ func serveWorkspaceSSHForward(ctx context.Context, target workspaceSSHTarget, in
 // stdio. The guest starts it through Dev Container CLI in the developer context.
 func RunWorkspaceSSHCommand(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	switch {
+	case len(args) == 1 && args[0] == "ssh-claude-target":
+		dir, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return workspacessh.WriteClaudeTarget(stdout, dir)
 	case len(args) == 1 && args[0] == "ssh-sftp":
 		path, err := os.Getwd()
 		if err != nil {

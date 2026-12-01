@@ -31,6 +31,15 @@ func TestWorkspaceSSHInternalCommand(t *testing.T) {
 	}
 }
 
+// TestClaudeTargetInternalCommand confirms SSH runs the internal helper without CLI help on stdout.
+func TestClaudeTargetInternalCommand(t *testing.T) {
+	var out, stderr bytes.Buffer
+	code := workspaceCommand(t.Context(), []string{"ssh-claude-target"}, nil, &out, &stderr, workspaceCommands{ssh: guest.RunWorkspaceSSHCommand})
+	if code != 0 || !strings.Contains(out.String(), `"projectFolder":`) || stderr.Len() != 0 {
+		t.Fatalf("target command returned %d with stdout %q, stderr %q", code, out.String(), stderr.String())
+	}
+}
+
 // TestWorkspaceHelpTriggers verifies that discovery never contacts a guest
 // service and that unknown commands still list every supported command.
 func TestWorkspaceHelpTriggers(t *testing.T) {

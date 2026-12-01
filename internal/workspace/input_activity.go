@@ -24,32 +24,42 @@ type activityDatabase interface {
 // RecordHumanActivity advances the controller clock after authenticated input
 // or an explicit guest watch, within the current workspace generation.
 func RecordHumanActivity(ctx context.Context, db activityDatabase, id string, generation int64, received time.Time) error {
-	var prior sql.NullString
-	var retention sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT last_activity_at,retention_seconds FROM workspaces
+	for {
+		var prior sql.NullString
+		var retention sql.NullInt64
+		err := db.QueryRowContext(ctx, `SELECT last_activity_at,retention_seconds FROM workspaces
 		WHERE id=$1 AND generation=$2 AND desired_state='running' AND observed_state IN ('starting','running')
 		AND deletion_commit_at IS NULL`, id, generation).Scan(&prior, &retention)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if prior.Valid {
-		last, err := time.Parse(time.RFC3339Nano, prior.String)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if !received.After(last) {
-			return nil
+		if prior.Valid {
+			last, err := time.Parse(time.RFC3339Nano, prior.String)
+			if err != nil {
+				return err
+			}
+			if !received.After(last) {
+				return nil
+			}
 		}
-	}
-	_, err = db.ExecContext(ctx, `UPDATE workspaces SET last_activity_at=$1,retention_deadline=$2
+		result, err := db.ExecContext(ctx, `UPDATE workspaces SET last_activity_at=$1,retention_deadline=$2
 		WHERE id=$3 AND generation=$4 AND desired_state='running' AND observed_state IN ('starting','running')
 		AND deletion_commit_at IS NULL AND COALESCE(last_activity_at,'')=$5
 		AND COALESCE(retention_seconds,0)=$6`,
-		received.UTC().Format(time.RFC3339Nano), RetentionDeadline(received, &retention.Int64), id, generation, prior.String, retention.Int64)
-	return err
+			received.UTC().Format(time.RFC3339Nano), RetentionDeadline(received, &retention.Int64), id, generation, prior.String, retention.Int64)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil || count > 0 {
+			return err
+		}
+		// Another input or policy update won. Read the new state before
+		// deciding whether this event is still eligible and newer.
+	}
 }
 
 // RecordProcessActivity renews the clock only while a fresh explicit watch is
@@ -64,6 +74,11 @@ func RecordProcessActivity(ctx context.Context, db activityDatabase, id string, 
 // RecordSSHActivity renews the clock at the validated event time. Repeating the
 // same observation after a poll retry does not extend the deadline.
 func RecordSSHActivity(ctx context.Context, db activityDatabase, id string, generation int64, received time.Time, observed *time.Time) error {
+	return RecordGuestActivity(ctx, db, id, generation, received, observed)
+}
+
+// RecordGuestActivity applies the original guest event time to its authenticated workspace.
+func RecordGuestActivity(ctx context.Context, db activityDatabase, id string, generation int64, received time.Time, observed *time.Time) error {
 	if observed == nil || observed.IsZero() || observed.After(received) || received.Sub(*observed) > SSHActivityFreshness {
 		return nil
 	}

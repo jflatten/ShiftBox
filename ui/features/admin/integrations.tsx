@@ -6,6 +6,7 @@ import { useInfrastructure } from '../../lib/use-infrastructure';
 import { useSession } from '../../lib/use-session';
 import { SignInChoices } from '../session/sign-in';
 import { BitbucketSettings } from './bitbucket-settings';
+import { ClaudeCodeSettings } from './claude-code-settings';
 import { GitHubAppSettings } from './github-app';
 
 export function AdministrationIntegrations() {
@@ -26,6 +27,9 @@ export function AdministrationIntegrations() {
       </Paper>
       <Paper component="section" aria-labelledby="bitbucket-settings-heading" withBorder radius="md" p="lg">
         <BitbucketSettings key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} />
+      </Paper>
+      <Paper component="section" aria-labelledby="claude-code-settings-heading" withBorder radius="md" p="lg">
+        <ClaudeCodeSettings key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} />
       </Paper>
     </Stack> : null}
   </ShiftBoxShell>;

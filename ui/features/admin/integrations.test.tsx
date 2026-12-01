@@ -108,7 +108,68 @@ test.each([
   expect(await screen.findByText('Administrator access required.')).toBeVisible();
   expect(screen.queryByRole('link', { name: 'Integrations' })).not.toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'GitHub Integration' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Claude Code' })).not.toBeInTheDocument();
   expect(fetch.mock.calls).toEqual([['/api/v1/session', expect.any(Object)]]);
+});
+
+const claudeEndpoint = '/api/v1/admin/settings/claude-code';
+
+function mockClaudeSettings(save: (request: RequestInit) => Response) {
+  let setting = { enabled: false, version: 1 };
+  globalThis.fetch = jest.fn(async (input, init) => {
+    if (input === '/api/v1/session') return json(session);
+    if (input === claudeEndpoint && init?.method === 'PUT') {
+      const response = save(init);
+      if (response.status === 204) setting = { enabled: JSON.parse(String(init.body)).enabled, version: setting.version + 1 };
+      return response;
+    }
+    if (input === claudeEndpoint) return json(setting);
+    return json({ conditions: [], state: 'not_configured' });
+  });
+  return () => { setting = { enabled: true, version: 2 }; };
+}
+
+// Keyboard edits only change the saved chip after a successful revision-checked write and read.
+test('saves and refetches the Claude Code switch in both directions with the keyboard', async () => {
+  const save = jest.fn(() => ({ ok: true, status: 204 }) as Response);
+  mockClaudeSettings(save);
+  const user = userEvent.setup();
+  render(<Providers><AdministrationIntegrations /></Providers>);
+  const card = within(await screen.findByRole('region', { name: 'Claude Code' }));
+  const toggle = await card.findByRole('switch');
+  for (const [version, label, enabled] of [[1, 'Off', true], [2, 'On', false]] as const) {
+    toggle.focus();
+    await user.keyboard(' ');
+    expect(card.getByText(label, { exact: true })).toBeVisible();
+    await user.tab();
+    expect(card.getByRole('button', { name: 'Save' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(await card.findByText(enabled ? 'On' : 'Off', { exact: true })).toBeVisible();
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ body: JSON.stringify({ enabled }),
+      headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture', 'If-Match': '"' + version + '"' }) }));
+  }
+});
+
+// A failed save preserves the confirmed flag; reloading a conflict picks up the other administrator's edit.
+test.each([412, 500])('preserves the Claude Code chip after a rejected save (%i)', async status => {
+  const refresh = mockClaudeSettings(() => ({ ok: false, status,
+    headers: new Headers({ 'Content-Type': 'application/problem+json' }),
+    json: async () => ({ type: 'about:blank', status, title: 'Change rejected', code: 'setting.rejected', requestId: '' }),
+  }) as Response);
+  const user = userEvent.setup();
+  render(<Providers><AdministrationIntegrations /></Providers>);
+  const card = within(await screen.findByRole('region', { name: 'Claude Code' }));
+  await user.click(await card.findByRole('switch'));
+  await user.click(card.getByRole('button', { name: 'Save' }));
+  expect(await card.findByText('Change rejected')).toBeVisible();
+  expect(card.getByText('Off', { exact: true })).toBeVisible();
+  if (status === 412) {
+    expect(card.getByRole('button', { name: 'Save' })).toBeDisabled();
+    refresh();
+    await user.click(card.getByRole('button', { name: 'Reload' }));
+    expect(await card.findByText('On', { exact: true })).toBeVisible();
+    expect(card.getByRole('switch')).toBeChecked();
+  }
 });
 
 // Cancel keeps repository access intact. Confirm targets the displayed installation

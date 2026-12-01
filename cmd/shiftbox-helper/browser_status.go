@@ -17,11 +17,14 @@ const helperBrowserAddress = "127.0.0.1:48652"
 // helperBrowserStatus bridges the authorized helper and its management origin.
 // Only the locally managed alias is shared with the browser.
 type helperBrowserStatus struct {
-	origin string
-	paths  sshConfigPaths
-	store  helperCredentialStore
-	client *http.Client
-	now    func() time.Time
+	origin      string
+	paths       sshConfigPaths
+	store       helperCredentialStore
+	client      *http.Client
+	now         func() time.Time
+	launches    *claudeLaunches
+	desktop     func() (string, string, error)
+	openDesktop func(context.Context, string, string) error
 }
 
 func (s helperBrowserStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +32,11 @@ func (s helperBrowserStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Vary", "Origin")
 	if r.Host != helperBrowserAddress || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != s.origin {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/v1/claude-launch" {
+		w.Header().Set("Access-Control-Allow-Origin", s.origin)
+		s.serveClaudeLaunch(w, r)
 		return
 	}
 	if r.URL.Path != "/v1/ssh-alias" {

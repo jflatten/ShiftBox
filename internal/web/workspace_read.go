@@ -377,46 +377,43 @@ func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *aut
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
+	enabled, err := claudeCodeEnabled(ctx, tx, principal.InstallationID)
+	if err != nil {
+		return nil, err
+	}
 	for i := range result.Items {
 		item := &result.Items[i]
-		available, err := codeServerAvailable(ctx, tx, store, principal, item.workspaceView, now)
+		// IDE, SSH and Claude share the primary container's entry authority. A
+		// stopped VM can advertise deliberate starts without a current guest probe.
+		target, err := workspaceSSHAuthority(ctx, tx, store, principal, item.ID, now, true, "")
 		if err != nil {
 			return nil, err
 		}
-		if available {
+		if !auth.Authorize(principal, target.Action, target.Resource, target.Grants, now).Allowed {
+			continue
+		}
+		ide := target.start.CanStart
+		if target.ready {
+			probes, err := workspace.ReadProbeResults(ctx, tx, item.ID, item.Generation, now)
+			if err != nil {
+				return nil, err
+			}
+			ide = slices.Contains(probes, workspace.ProbeResult{ID: workspace.ProbeCodeServer, Status: workspace.ProbeHealthy})
+		}
+		if ide {
 			item.Services = append(item.Services, workspace.ProbeCodeServer)
+		}
+		if target.ready || target.start.CanStart {
+			item.Services = append(item.Services, "ssh")
+		}
+		if enabled {
+			item.Services = append(item.Services, "claude-code")
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	}), nil
-}
-
-// codeServerAvailable applies the existing IDE entry rules to a fresh healthy probe.
-func codeServerAvailable(ctx context.Context, tx *sql.Tx, store *auth.Store, principal auth.Principal, view workspaceView, now time.Time) (bool, error) {
-	if view.DesiredState != "running" || view.ObservedState != "running" {
-		return false, nil
-	}
-	probes, err := workspace.ReadProbeResults(ctx, tx, view.ID, view.Generation, now)
-	if err != nil {
-		return false, err
-	}
-	if !slices.Contains(probes, workspace.ProbeResult{ID: workspace.ProbeCodeServer, Status: workspace.ProbeHealthy}) {
-		return false, nil
-	}
-	resource, generation, err := serviceWorkspace(ctx, tx, view.ID, "ide")
-	if err != nil {
-		return false, err
-	}
-	if !resource.Eligible || generation != view.Generation {
-		return false, nil
-	}
-	entry, err := serviceEntryTarget(ctx, tx, store, principal, resource)
-	if err != nil {
-		return false, err
-	}
-	return auth.Authorize(principal, entry.Action, entry.Resource, entry.Grants, now).Allowed, nil
 }
 
 func scanWorkspace(row interface{ Scan(...any) error }, extra ...any) (workspaceView, error) {

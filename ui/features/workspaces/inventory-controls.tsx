@@ -80,7 +80,7 @@ const selectOptions = {
     { value: 'timed_out', label: 'Timed out' }, { value: 'failed', label: 'Failed' },
   ],
   nextState: [...workspaceMilestones, 'deleted', 'failed'].map(value => ({ value, label: workspaceState(value) })),
-  service: [{ value: 'ide', label: 'VS Code' }, { value: 'ssh', label: 'SSH' }, { value: 'none', label: 'No available services' }],
+  service: [{ value: 'claude-code', label: 'Claude Code' }, { value: 'ide', label: 'VS Code' }, { value: 'ssh', label: 'SSH' }, { value: 'none', label: 'No available services' }],
   action: inventoryActionOptions,
 };
 
