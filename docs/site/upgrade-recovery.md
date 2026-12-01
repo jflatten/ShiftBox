@@ -23,6 +23,8 @@ Plan a maintenance window and keep the existing CloudFormation stack, Availabili
 
 If you are upgrading an installation to its first build with user groups, check whether the database has applied migration `00044_user_groups`. This migration adds groups and group launch grants and retains existing individual grants. If it is pending, include the schema migration step below before starting the new controller.
 
+When upgrading from rc6 to a build with both local MFA and Bitbucket Cloud, the application schema advances from 44 through `00045_local_mfa` and `00046_bitbucket`. Apply pending migrations in order. Local MFA starts **Off** and Bitbucket requires explicit configuration after activation.
+
 1. Review the changes between the installed revision and the version you plan to install. Verify the checksum of the release’s `shiftbox-aws-cloudformation.yaml` and use the **Release inputs** for the same version and Region. Check the exact regional AMI, controller image digest and guest compatibility. Check PostgreSQL ownership and TLS, compatible backup/restore tools, writable retained storage, encryption key availability, and expiry of the browser certificate and guest CA. Before irreversible schema changes, satisfy the all-retained-workspaces-current gate. Resolve any stopped, unreachable or unverified workspace reported by that gate.
 2. Use the same stack and the verified target template to create an update change set. Keep termination protection and the stack policy. Confirm that the retained EBS volume, its Availability Zone, account, installation identity and PostgreSQL secret references stay correct. Stop for replacement of the volume, secret or host, unexpected networking/IAM changes or a stale change set. Review those changes separately before attempting them.
 3. Read the changes and validation findings before executing the reviewed change set. Compare with the live stack and create a fresh change set if inputs or stack state changed.
@@ -34,6 +36,8 @@ If you are upgrading an installation to its first build with user groups, check 
 
 4. If the upgrade includes a schema migration, stop the normal controller through a reviewed change set before migration. Keep the database and retained volume in place. Use the migration procedure for the target revision after verifying the backup and satisfying the retained-workspace gate. Confirm that the procedure covers your starting schema before stopping the installed controller.
 5. After migration or a reviewed controller-only replacement, check that CloudFormation and both ECS services stabilize. Sign in again at **ManagementOrigin** from an allowed network, verify the installation identity and retained workspace inventory, and open an authorized workspace IDE. Check the running controller digest and volume identity against your record.
+
+**Check workspace images after upgrade.** A fresh installation seeds Small, Medium and Large from the regional release AMI. An existing installation retains its saved profiles. Under **Administration → Infrastructure → Platform**, verify the official image for the new release and edit the profiles intended for Bitbucket to use it. Projects using a private review profile can switch to a standard size through **Projects → Actions → New revision**. Launch a new workspace from that revision to use the new AMI. A restart or container rebuild keeps the existing VM. Disable an obsolete profile if historical project revisions still reference it. [Manage resource profiles]({{ '/configure/' | relative_url }}#workspace-sizes-and-capacity)
 
 ## Recover from a failed migration
 
@@ -56,9 +60,22 @@ If you are upgrading an installation to its first build with user groups, check 
    shiftbox serve --config "$replacement_dir/configuration.json"
    ```
 
-4. Sign in as the administrator on the restricted listener. Review identities, reconcile provider inventory against retained EC2 instances and disks, then review authorization and retention. Old sessions and access or enrollment grants stay invalid. Activate explicitly after review. Use a fresh sign-in and verify normal management and authorized IDE access before completing the stack and database cutover. Keep the former runtime fenced.
+4. Sign in as the administrator on the restricted listener. Review identities, reconcile provider inventory against retained EC2 instances and disks, then review authorization and retention. Old sessions and access or enrollment grants stay invalid. Activate explicitly after review. Use a fresh sign-in and verify normal management and authorized IDE access before completing the stack and database cutover. Keep the former runtime fenced. After activation, workspace owners must reconnect previously connected GitHub or Bitbucket accounts in **Personal settings** before using those credentials again.
 
 If you need to diagnose a blocked rollout, collect redacted CloudFormation operation and ECS status details with the approved AWS identity. Keep private endpoints, account and workspace identifiers, archives, connection strings and keys in your operator evidence store. [Troubleshoot an AWS installation]({{ '/troubleshooting/' | relative_url }})
+
+## Recover a local administrator
+
+If the last local administrator loses their authenticator, an operator with access to the protected installation can recover the existing active local administrator account.
+
+1. Schedule an outage and stop the normal controller through a reviewed change set. Keep PostgreSQL available. The recovery command requires exclusive access to the installation directory, the installation key and the active database.
+2. From a private operator terminal in the controller environment, run the matching installed binary. Set `active_config` to the active configuration path and `admin_email` to the existing local administrator’s email. The command clears that account’s authenticator and prints a one-time temporary password to standard output. Keep the terminal output private.
+
+   ```sh
+   shiftbox recover-admin --config "$active_config" --email "$admin_email"
+   ```
+
+3. Restore the normal controller through a reviewed change set. Give the temporary password privately to the administrator. They must change it and, if MFA is required, enroll a replacement authenticator before resuming normal access.
 
 ## Rehearse the recovery path
 
