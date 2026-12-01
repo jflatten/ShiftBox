@@ -535,6 +535,17 @@ Resources:
           Condition:
             StringEquals:
               ec2:Owner: {'Fn::GetAtt': [LaunchDiscovery, PublisherAccount]}
+        - Sid: LaunchPrivateWorkspaceImage
+          Effect: Allow
+          Action: ec2:RunInstances
+          Resource:
+            Fn::Sub: arn:${AWS::Partition}:ec2:${AWS::Region}::image/ami-*
+          Condition:
+            StringEquals:
+              ec2:Owner: {Ref: 'AWS::AccountId'}
+              aws:ResourceTag/ShiftBoxArtifact: workspace-ami
+            Bool:
+              ec2:Public: 'false'
         - Sid: LaunchInWorkspaceNetwork
           Effect: Allow
           Action: ec2:RunInstances
@@ -1598,6 +1609,17 @@ Resources:
             Condition:
               StringEquals:
                 ec2:Owner: {'Fn::GetAtt': [LaunchDiscovery, PublisherAccount]}
+          - Sid: LaunchPrivateWorkspaceImage
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:ec2:${AWS::Region}::image/ami-*
+            Condition:
+              StringEquals:
+                ec2:Owner: {Ref: 'AWS::AccountId'}
+                aws:ResourceTag/ShiftBoxArtifact: workspace-ami
+              Bool:
+                ec2:Public: 'false'
           - Sid: LaunchInWorkspaceNetwork
             Effect: Allow
             Action: ec2:RunInstances

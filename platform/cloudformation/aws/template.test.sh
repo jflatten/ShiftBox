@@ -264,6 +264,20 @@ assert image["Action"] == "ec2:RunInstances"
 assert image["Resource"]["Fn::Sub"][0].endswith("::image/${ImageId}")
 assert image["Resource"]["Fn::Sub"][1]["ImageId"] == get_discovery("WorkspaceAmi")
 assert image["Condition"]["StringEquals"]["ec2:Owner"] == get_discovery("PublisherAccount")
+
+# A new recipe-built AMI can boot for validation and workspace use. An untagged,
+# public, or cross-account AMI must not qualify for the private-image grant.
+private_image = by_sid["LaunchPrivateWorkspaceImage"]
+assert private_image["Effect"] == "Allow" and private_image["Action"] == "ec2:RunInstances"
+assert private_image["Resource"] == {"Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/ami-*"}
+assert private_image["Condition"] == {
+    "StringEquals": {
+        "ec2:Owner": {"Ref": "AWS::AccountId"},
+        "aws:ResourceTag/ShiftBoxArtifact": "workspace-ami",
+    },
+    "Bool": {"ec2:Public": "false"},
+}
+
 assert by_sid["LaunchOwnedEncryptedVolumes"]["Condition"]["Bool"]["ec2:Encrypted"] == "true"
 assert by_sid["LaunchOwnedPrivateInterfaces"]["Condition"]["BoolIfExists"]["ec2:AssociatePublicIpAddress"] == "false"
 challenge = next(statement for statement in statements if statement["Action"] == "route53:ChangeResourceRecordSets")
