@@ -25,18 +25,44 @@ Select a column heading once for ascending order, again for descending order, an
 
 ## Opening services and checking progress
 
-* Select the VS Code icon under **Services** to open the editor in a new tab. On a stopped workspace, selecting a service starts the workspace if you have permission to start it and open that service. A spinner appears while a power transition makes services unavailable.
-* If your installation provides the macOS Local Helper, open your user menu and select **Install Local Helper** for pairing instructions. Select **Connect with SSH** to start a stopped workspace and obtain the command to copy into your terminal. The command uses the alias from your paired helper.
-* Open **Actions → View progress** to follow a current operation. Select the workspace name for details. The **Performance** tab shows launch or start timings, and the workspace owner can open **Logs** to investigate a failed step. [Read the launch timings]({{ '/first-workspace/' | relative_url }}#check-a-launch-or-start)
+Find the workspace by **name**, especially if you have several workspaces for the same repository. Under **Services**, select the icon for the tool you want. On a stopped workspace, the available icons stay visible if you have permission to start it and use the service. Selecting an icon starts that workspace and continues opening the tool.
+
+| Service | What opens |
+| --- | --- |
+| VS Code | The workspace editor opens in a new browser tab. |
+| SSH | **Connect with SSH** shows a command to copy into your terminal. It uses the workspace alias from your paired Mac helper. |
+| Claude Code | **Open in Claude Code** opens the workspace in Claude Desktop on your paired Mac. |
+
+A spinner replaces the service icons while the workspace starts or stops. Open **Actions → View progress** to follow the operation. Select the workspace name for details. The **Performance** tab shows launch or start timings, and the workspace owner can open **Logs** to investigate a failed step. [Read the launch timings]({{ '/first-workspace/' | relative_url }}#check-a-launch-or-start)
 
 ### Claude Code on a paired Mac
 
-When an administrator enables **Claude Code** under **Administration → Integrations**, select **Open in Claude Code** in workspace Services and confirm the SSH target in Claude Desktop. A stopped workspace starts automatically if you have access. Desktop uses your Claude Team or Enterprise sign-in and opens the project folder in the primary devcontainer.
+Your administrator must enable Claude Code and provide a compatible workspace guest. On your Mac, install Claude Desktop **2.31226.0 or later** and sign in with a Claude Team or Enterprise seat that includes Claude Code. Usage is billed through that seat. ShiftBox does not ask for an Anthropic API key. [Enable Claude Code for your organization]({{ '/configure/' | relative_url }}#enabling-claude-code-for-your-organization)
+
+If you already use the current ShiftBox Local Helper for SSH on this installation, skip to step 4.
+
+1. From your ShiftBox user menu, select **Install Local Helper**, then **Download for macOS**.
+2. Open the disk image, drag **ShiftBox Local Helper** to Applications, and open it from there.
+3. In the pairing page, check the **Installation** and **Account**, then select **Approve pairing**.
+4. In **Workspaces**, select **Open in Claude Code** in the row for the workspace you want. The Claude icon becomes a spinner while ShiftBox prepares the connection.
+5. Confirm the SSH target in Claude Desktop. Claude opens the project folder in the workspace’s primary devcontainer. An uncommitted edit you make in VS Code is visible to Claude in that same checkout.
+
+To cancel before Desktop opens, select **Actions → Cancel Claude launch**. If ShiftBox has already accepted a workspace start, the start continues.
+
+Claude runs shell commands, reads and writes files, and runs workspace-configured Model Context Protocol (MCP) servers as the devcontainer’s developer. Those tools see the workspace filesystem and use its network access rules. You keep control of the devcontainer and its dependencies. Claude Desktop displays results and approval prompts on your Mac. Desktop-configured tools and account connectors follow Anthropic’s own connection and approval rules.
+
+### Running a Claude task while your Mac is offline
+
+An active task can continue while your Mac is offline if the workspace stays running and connected. A task that needs approval, a Desktop tool or renewed Claude sign-in may wait for you to reconnect.
 
 ShiftBox checks Claude task status every 30 seconds while the workspace is running. Observed work renews the timer even if your Mac disconnects. When a check sees that all previously working tasks have finished or are waiting for you, the full idle interval begins. **A short turn can start and finish between checks and leave the timer unchanged.** A task starting close to the deadline may also reach its first check too late. The observer requires no Claude hooks or project configuration changes.
 
 ## Keeping files between sessions
 
-Use **Actions → Stop** to keep a workspace stopped, even with Claude Desktop open or an SSH client retrying. To resume, select **Start** in ShiftBox or select an available SSH, VS Code, or Claude service icon. A workspace stopped by the inactivity timer can still wake on an authorized SSH connection, including one from Claude Desktop. Stopping and starting preserves project files, your home directory and named application volumes. **Rebuild** also preserves those locations and replaces the container’s writable layer.
+**To keep a workspace stopped**, select **Actions → Stop**. As soon as ShiftBox accepts the stop, it blocks automatic starts, including connection retries already in progress. You can leave Claude Desktop or your SSH client open. The block survives a controller restart. To resume, select **Start** in ShiftBox or select an available SSH, VS Code or Claude Code icon in that workspace’s row.
+
+**After an inactivity shutdown**, an authorized saved SSH connection can still wake the workspace, including a connection from Claude Desktop. An idle Desktop window alone does not extend the workspace timer.
+
+Stopping and starting preserves project files, your home directory and named application volumes. **Rebuild** also preserves those locations and replaces the container’s writable layer.
 
 **Delete workspace** removes the VM and its disk. Push changes you want to keep and copy any other needed files elsewhere before confirming deletion. Management backups cover controller and identity data. [Back up and recover ShiftBox]({{ '/upgrade-recovery/' | relative_url }})

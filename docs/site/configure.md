@@ -46,6 +46,16 @@ Open **Administration → Infrastructure → Cache**. Caching helps when people 
 
 Select **Save cache settings** for the public cache controls or **Save built image settings** for finished images. Check the effective budget and status, then refresh. Under **Cached images**, **Public registry** identifies downloaded layers and **Devcontainer build** identifies a completed project image. A successful workspace can become ready before its image upload finishes. [Troubleshoot a missing built image]({{ '/troubleshooting/' | relative_url }}#browser-and-workspace-problems)
 
+## Enabling Claude Code for your organization
+
+Claude Code starts **Off**. Enable it to let developers open eligible ShiftBox workspaces in Claude Desktop on a paired Mac. Developers use their own Claude Team or Enterprise seats and their existing ShiftBox permissions.
+
+1. Open **Administration → Integrations** and find **Claude Code**.
+2. Turn on **Let developers open workspaces in Claude Desktop** and select **Save**.
+3. Reload **Integrations** and check that **Claude Code** shows **On**. Developers with access can now find **Open in Claude Code** under **Workspaces → Services**, including for existing workspaces. A stopped workspace also requires permission to start it. [Open Claude Code on a paired Mac]({{ '/workspaces/' | relative_url }}#claude-code-on-a-paired-mac)
+
+To withdraw the launch option, turn the switch off and select **Save**. Running tasks continue under the workspace’s inactivity policy. Existing SSH permissions and saved connections still apply. To keep an individual workspace offline, stop it in ShiftBox. [Stop or resume a workspace]({{ '/workspaces/' | relative_url }}#keeping-files-between-sessions)
+
 ## Sign-in and user access
 
 - **Regular sessions.** In **Administration → Settings → Sessions**, set **Session timeout** in whole minutes, hours or days, up to 400 days, then select **Save session timeout**. A fresh installation defaults to eight hours for normal sign-ins. First-login setup uses 30 minutes. Changes apply at the next sign-in. This controls how long the browser session lasts. **Inactivity shutdown** controls the running machine.
