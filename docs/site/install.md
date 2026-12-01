@@ -24,7 +24,7 @@ Prepare the network, choose the stack settings, then finish first login. [Networ
 ## Prepare your VPC and subnets
 
 - **AWS account and Region.** Use a Region covered by the release catalog (`us-east-1`, `us-east-2`, `us-west-1` or `us-west-2`). Your AWS identity needs permission to deploy the stack and its named IAM roles, upload the template and read the setup secret in Secrets Manager.
-- **Service and workspace networks.** Identify the existing VPC and private subnets for the controller and workspaces. Enable VPC DNS resolution and DNS hostnames. Both subnets need an outbound path to AWS services and container registries. Workspaces also need to reach GitHub and any package sources the project uses. [AWS VPC DNS settings](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-dns-updating.html)
+- **Service and workspace networks.** Identify the existing VPC and private subnets for the controller and workspaces. Enable VPC DNS resolution and DNS hostnames. Both subnets need an outbound path to AWS services and container registries. Allow workspace HTTPS access to the project’s Git host and package sources. The controller also needs outbound HTTPS to the configured provider’s OAuth and repository API endpoints. For Bitbucket Cloud these are on `bitbucket.org` and `api.bitbucket.org`. [AWS VPC DNS settings](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-dns-updating.html)
 - **Browser connection.** For private access, arrange a route, DNS forwarding and the source IPv4 range your browser will use. For public access, identify the public IPv4 range your team connects from. The form discovers the load balancer subnet in the service subnet’s Availability Zone. Use a service subnet whose zone has exactly one eligible internet-routed subnet with at least eight free IPv4 addresses. [Private routing and DNS]({{ '/private-access/' | relative_url }})
 - **Domain for Let’s Encrypt.** Create or select a public Route 53 hosted zone in the deployment account. A hosted zone holds the DNS records for a domain. Your registrar (or the parent DNS zone for a subdomain) must delegate to its assigned name servers. For an existing domain in use, preserve its other DNS records when moving DNS service. [Set up Route 53 for an existing domain](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/MigratingDNS.html)
 - **Costs.** Budget for the always-on service host, disks, DNS, secrets and network traffic, plus compute and storage for each workspace. Public access adds the load balancer and its Elastic IP. Stopping a workspace releases its compute while its disk continues to incur charges. [Load balancer pricing](https://aws.amazon.com/elasticloadbalancing/pricing/) · [Public IPv4 pricing](https://aws.amazon.com/vpc/pricing/)
@@ -93,7 +93,7 @@ If you prefer a terminal, use an authenticated AWS CLI v2 with CloudFormation ev
 
    ![Activation screen with the sign-in confirmation checkbox and Activate installation button.]({{ '/assets/setup-activate.png' | relative_url }})
 
-6. Wait for **ShiftBox is online** and sign in again at the same address. You are ready to connect GitHub and launch a project. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
+6. Wait for **ShiftBox is online** and sign in again at the same address. You are ready to configure GitHub or Bitbucket Cloud and launch a project. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
 
 ## Clean up a trial installation
 

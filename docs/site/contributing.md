@@ -25,4 +25,6 @@ For maintainers with access to the repository’s **aws-testing** environment, t
 
 To test a published release, use its regional CloudFormation link. The same template supports private and public HTTPS. [Install a published ShiftBox release]({{ '/install/' | relative_url }})
 
+For a public release candidate, the protected tag identifies a reviewed commit on `main`. Packer verifies that exact checkout before building the standard workspace guest. Qualify both Git providers using the published candidate image and its seeded profiles. [Public AWS release procedure](https://github.com/jflatten/ShiftBox/blob/main/platform/release/README.md#run-a-protected-release)
+
 Branches and pull requests use normal CI. [ShiftBox architecture on main](https://github.com/jflatten/ShiftBox/blob/main/documentation/architecture/design-readback.md)

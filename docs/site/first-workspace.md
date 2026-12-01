@@ -10,7 +10,7 @@ Each launch gives you a workspace with its own files and editor. If a teammate h
 
 ## Before you begin
 
-* Sign in at the ShiftBox address your administrator provided (the stack’s **ManagementOrigin**). **Projects** is the home page.
+* Sign in at the ShiftBox address your administrator provided (the stack’s **ManagementOrigin**). If local MFA is required, enter your password and follow the authenticator prompt. Scan the QR code on first enrollment and use the same app for subsequent six-digit codes. **Projects** is the home page.
 * For a shared project, you need launch access in ShiftBox and read access to its repository on the source provider.
 * To create a project, you need project creation permission and a repository with a Dev Container configuration compatible with the workspace image (x86-64 for the official release). The configuration usually lives at `.devcontainer/devcontainer.json` and tells ShiftBox which tools to install.
 
@@ -39,7 +39,7 @@ A ShiftBox administrator completes this step once per installation. You need per
 After installation activation, a ShiftBox administrator and a Bitbucket workspace administrator can enable the connection. One person can hold both roles. A team can enable Bitbucket independently of GitHub.
 
 1. Open **Administration → Integrations → Bitbucket Cloud** in ShiftBox and copy the **Callback URL**.
-2. In Bitbucket, open **Workspace settings → Apps and features → OAuth clients → Create OAuth client** and name the client. Under **Authorization**, select **Authorization code**, keep **Refresh token** selected, leave **Client credentials** unchecked, and paste the callback URL. Under **Scopes**, grant **Repositories → Write**, then save the client. [Atlassian's OAuth guide](https://support.atlassian.com/bitbucket-cloud/docs/use-oauth-on-bitbucket-cloud/)
+2. In Bitbucket, open **Workspace settings → Apps and features → OAuth clients → Create OAuth client** and name the client. Under **Authorization**, select **Authorization code**, keep **Refresh token** selected, leave **Client credentials** unchecked, and paste the callback URL. Under **Scopes**, select only **Repositories → Write**, then save the client. [Atlassian's OAuth guide](https://support.atlassian.com/bitbucket-cloud/docs/use-oauth-on-bitbucket-cloud/)
 3. Enter Bitbucket’s **Client ID** in ShiftBox’s **Consumer key** field and its **Client secret** in **Consumer secret**. Select **Save Bitbucket connection**, reload Integrations, and check for **Configured**. Each developer can now connect their own account.
 
 To stop credential delivery to every developer, select **Disable Bitbucket** and confirm. To restore access, configure the integration again and ask developers to reconnect. Existing workspace files and unpushed changes remain available.
@@ -69,6 +69,17 @@ Bitbucket’s **Clone** dialog can include your username in its HTTPS URL. Remov
 2. Select the project card, or select **Launch workspace** in the table. In **Review launch**, check the revision, repository and resource profile.
 3. Enter a **Workspace name** and select **Launch workspace**. ShiftBox opens the workspace and displays its progress.
 4. Select **Open IDE** when it becomes available. VS Code opens with your repository files and a terminal in the project’s devcontainer.
+
+## Make your first Git commit
+
+ShiftBox supplies the Git credential for the project’s provider. Git also needs the author name and email you want recorded in commits. If Git asks who you are, run these commands in the IDE terminal inside the project checkout, replacing both values with your own:
+
+```sh
+git config --local user.name "YOUR NAME"
+git config --local user.email "YOUR_COMMIT_EMAIL"
+```
+
+Retry the commit and push to a branch you can write to. The settings apply to this checkout and persist when you stop and start the workspace.
 
 ## Check a launch or start
 

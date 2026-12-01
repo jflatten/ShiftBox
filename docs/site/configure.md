@@ -6,7 +6,7 @@ permalink: /configure/
 
 # Configure ShiftBox for your team
 
-Sign in as a ShiftBox administrator after activation. To try one repository first, connect GitHub and launch a workspace. The settings below help you decide what to change before inviting the rest of your team. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
+Sign in as a ShiftBox administrator after activation. To try one repository first, configure the Git provider that hosts it and launch a workspace. The settings below help you decide what to change before inviting the rest of your team. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
 
 ## Workspace sizes and capacity
 
@@ -21,6 +21,8 @@ Open **Administration → Infrastructure → Platform**. The **Provider** sectio
 | **Launch log retention** | Keep completed launch diagnostics for 1–3,650 days. The default is 30 days. Choose longer if you need to investigate older launches. ShiftBox checks for expired diagnostics every four hours. |
 
 On a fresh AWS installation with a starter catalog, ShiftBox checks the regional AMI and creates **Small**, **Medium** and **Large** profiles. Their starting disk sizes are 32, 64 and 96 GiB respectively, or the AMI’s minimum if larger. ShiftBox chooses an available EC2 type for each size and preserves later profile edits across restarts.
+
+The standard guest built for RC7 supports both GitHub and Bitbucket Cloud on all three sizes. Choose a profile for the resources your project needs. On an upgraded installation, check the profile’s **AMI image** before launching a Bitbucket project. [Update existing profiles]({{ '/upgrade-recovery/' | relative_url }}#review-the-upgrade-change-set)
 
 ### When the resource profile list is empty
 
@@ -37,7 +39,7 @@ Open **Administration → Infrastructure → Cache**. Caching helps when people 
 | Setting | What happens when you use it |
 | --- | --- |
 | **Retain cached image content** | Saves image layers fetched through the controller from public registries. Later requests for those layers can use the saved copy. |
-| **Built devcontainer images** | Saves a finished image for eligible future launches of the same project. The new workspace still checks out its own files and runs its setup. Turning this off stops reuse and removes stored built images in the background. |
+| **Built devcontainer images** | Saves a finished image for eligible future launches of the same project. ShiftBox verifies the source and the launching user’s repository access before reuse. A cache-only failure falls back to a local build. The workspace still checks out its own files and runs its setup. Turning this off stops reuse and removes stored built images in the background. |
 | **Cache size (MiB)** | A fresh installation starts with a 14 GiB budget (14,336 MiB). Set how much content the cache may keep. The two kinds of images share this budget and the underlying disk. Increasing the disk size in CloudFormation and increasing this budget are separate decisions. |
 | **High watermark (%)** and **Low watermark (%)** | The defaults are 80% high and 70% low. When disk usage reaches the high threshold, ShiftBox removes eligible cached content to bring usage down toward the low threshold. Leave headroom for active transfers. |
 | **Cache storage location** | Keep the installation’s cache path to use its provisioned disk. Changing the path lets active pulls finish and starts a new cache at the new location. Old files continue to occupy the previous disk until reclaimed. |
@@ -49,10 +51,29 @@ Select **Save cache settings** for the public cache controls or **Save built ima
 - **Regular sessions.** In **Administration → Settings → Sessions**, set **Session timeout** in whole minutes, hours or days, up to 400 days, then select **Save session timeout**. A fresh installation defaults to eight hours for normal sign-ins. First-login setup uses 30 minutes. Changes apply at the next sign-in. This controls how long the browser session lasts. **Inactivity shutdown** controls the running machine.
 - **Accounts.** Under **Administration → Users**, select **Add local account** and enter the person’s email. Choose **Member** for a developer or **Administrator** for someone who manages the installation. Save the one-time temporary password and deliver it privately. The user changes it at first sign-in.
 - **GitHub access.** Under **Administration → Integrations**, use **Manage repository access on GitHub** to change the selected repositories. **Revoke access** removes the app installation for the whole team. To restore access after revocation, reinstall and verify the app, then have each workspace owner reconnect their own GitHub account. [Configure the GitHub App]({{ '/first-workspace/' | relative_url }}#configure-the-github-app)
+- **Bitbucket access.** An administrator registers the workspace OAuth client once. Each developer connects their own Bitbucket account in Personal settings. Both integrations can be enabled on the same installation. [Configure Bitbucket Cloud]({{ '/first-workspace/' | relative_url }}#configure-bitbucket-cloud)
+
+### Require an authenticator app for local sign-in
+
+Local multi-factor authentication (MFA) starts **Off**. A local administrator can enable it after activation. People who sign in through an external identity provider follow that provider’s policy.
+
+1. Sign in with a local administrator account. Open **Administration → Settings → Local sign-in** and select **Require MFA**.
+2. Verify your identity. On first enrollment, scan the QR code in an authenticator app and enter its current six-digit code. If already enrolled, use your existing app.
+3. Back in **Local sign-in**, select **Require MFA** again to confirm. Sign in again if prompted, reload Settings, and check that **Local MFA** shows **Required**.
+
+Enabling the policy signs out local users whose sessions used only a password and closes their IDE and preview connections. Their workspaces keep running. At the next sign-in, each user enrolls their own app and can reopen the same workspace. Later sign-ins use a fresh code from that app.
+
+To return to password-only local sign-in, select **Turn off MFA**, verify with a fresh code, and confirm. Enrollments are retained if you enable MFA again.
+
+### Reset a lost authenticator
+
+Under **Administration → Users**, open the affected active local account’s actions, select **Reset authenticator**, and confirm. This signs that person out and closes their workspace connections. With MFA required, their next sign-in prompts them to scan a replacement QR code. **Reset password** preserves their existing authenticator. You can review the reset in **Administration → Audit**.
+
+Ask another administrator to reset your own authenticator. If the last local administrator is locked out, use the [offline administrator recovery procedure]({{ '/upgrade-recovery/' | relative_url }}#recover-a-local-administrator).
 
 ## Sharing project launch access
 
-A project owner or administrator can share an active project with individual users or groups. Each recipient launches a separate workspace using their own GitHub authorization. Workspace code running for that recipient can retrieve the project’s secrets.
+A project owner or administrator can share an active project with individual users or groups. Each recipient launches a separate workspace using their own authorization for the project’s Git provider. Grant each recipient repository read access in GitHub or Bitbucket as well as launch access in ShiftBox. Workspace code running for that recipient can retrieve the project’s secrets.
 
 1. For a new group, an administrator opens **Administration → Groups → New group**, enters a unique **Group name**, selects at least one active account under **Members**, and selects **Create group**. Skip this step for an existing group or an individual.
 2. In **Projects**, open the project’s **Actions → Share launch access**. Select recipients under **Users**, **Groups**, or both.
