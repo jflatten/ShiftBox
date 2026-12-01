@@ -44,4 +44,14 @@ Start at the first step that failed. For a stack failure, open **CloudFormation 
 
 If a management action fails with a **Request reference**, search the controller’s CloudWatch logs for that value as `requestId`. The `management request` entry records the HTTP method, route pattern, response status and duration.
 
+## Claude Desktop and SSH connections
+
+| What you see | What to do |
+| --- | --- |
+| The Claude icon is missing | If **Services** shows a spinner, wait for the workspace transition to finish. Otherwise ask an administrator to check that **Claude Code** is saved as **On** and that you can connect to this workspace. A stopped workspace also requires start permission. [Check the integration setting]({{ '/configure/' | relative_url }}#enabling-claude-code-for-your-organization) |
+| ShiftBox asks you to install, update or pair the helper | Open **Install Local Helper** from the user menu on the ShiftBox installation you want to use. Install the current helper and pair it with the same installation and account shown in your browser. Then retry from the intended workspace’s row. [Pair your Mac]({{ '/workspaces/' | relative_url }}#claude-code-on-a-paired-mac) |
+| ShiftBox asks you to update Claude Desktop or the workspace guest | For a Desktop update, install the version requested on your Mac. For a guest update, ask your ShiftBox administrator for a compatible signed guest update for that workspace. Ordinary SSH can still work with an older guest. [Manage guest updates]({{ '/configure/' | relative_url }}#maintenance-and-backups) |
+| A saved connection reports that the workspace was manually stopped | Open **Workspaces** in ShiftBox and select the service icon for that workspace. Retrying the saved connection in Desktop or your terminal leaves the workspace stopped. [How stop and restart work]({{ '/workspaces/' | relative_url }}#keeping-files-between-sessions) |
+| A launch times out before Desktop opens | Open **Actions → View progress**. An accepted start can finish after the launch attempt ends. Once the workspace is ready, select **Open in Claude Code** again. |
+
 When reporting a problem, include the ShiftBox version, AWS Region, failed step, request reference if displayed and the error message. Remove credentials, private URLs and account or resource identifiers from public reports. [ShiftBox issues](https://github.com/jflatten/ShiftBox/issues)

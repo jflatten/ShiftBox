@@ -8,7 +8,7 @@ permalink: /
 
 ShiftBox gives each developer a virtual machine called a *workspace*, with VS Code in the browser. A *project* tells ShiftBox which GitHub or Bitbucket Cloud repository to use, how to set up its tools and how large the machine should be. The *controller* is the web application where you manage these projects, workspaces and users.
 
-These guides follow the reviewed source for RC7. The published rc6 release predates Bitbucket Cloud integration and local authenticator-app sign-in. Choose the installation files for the release you intend to run. [Find release assets]({{ '/install/' | relative_url }}#get-the-installation-files)
+Choose the installation files for the release you intend to run. The published rc6 release predates Bitbucket Cloud integration and local authenticator-app sign-in. The Claude Desktop instructions apply to installations that include the Claude Code integration and a compatible workspace guest. [Find release assets]({{ '/install/' | relative_url }}#get-the-installation-files)
 
 ## From an existing AWS network to an open editor
 
@@ -16,7 +16,7 @@ These guides follow the reviewed source for RC7. The published rc6 release preda
 2. **Install the controller.** Create one CloudFormation stack, then complete first-login setup in the browser. Start with the installation files for your release. [Install ShiftBox on AWS]({{ '/install/' | relative_url }})
 3. **Open the first workspace.** Connect your account for the project’s Git provider, create a project or choose one shared with you, then launch a workspace and select **Open IDE**. [Launch your first workspace]({{ '/first-workspace/' | relative_url }})
 
-Already have a workspace? Use **Workspaces** to find it, resume it or open its editor. [Find and manage workspaces]({{ '/workspaces/' | relative_url }})
+Already have a workspace? Open **Workspaces** to resume it in VS Code, connect over SSH, or open the same checkout in Claude Desktop on your Mac. [Find and manage workspaces]({{ '/workspaces/' | relative_url }}) · [Connect Claude Desktop]({{ '/workspaces/' | relative_url }}#claude-code-on-a-paired-mac)
 
 ## Before inviting your team
 
