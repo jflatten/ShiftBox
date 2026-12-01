@@ -27,6 +27,9 @@ const TunnelSSHHeader = "Shiftbox-Tunnel-SSH"
 // SSHActivityHeader advertises support for SSH activity observations on polls.
 const SSHActivityHeader = "Shiftbox-SSH-Activity"
 
+// ClaudeActivityHeader negotiates per-generation activity reports for remote tasks.
+const ClaudeActivityHeader = "ShiftBox-Claude-Activity"
+
 type tunnelOffer struct {
 	address     string
 	generation  int64
@@ -87,6 +90,7 @@ type agentTunnel struct {
 	serve    func(context.Context, string, *tls.Config, string, int64, []proxy.TunnelService, func(context.Context, net.Conn)) error
 	ssh      *sshTunnelService
 	activity *sshActivity
+	claude   *claudePollObserver
 	cancel   context.CancelFunc
 	done     chan struct{}
 }

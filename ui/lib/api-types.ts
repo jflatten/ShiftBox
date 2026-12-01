@@ -213,6 +213,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ssh/workspaces/{workspaceId}/claude-launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["prepareClaudeLaunch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ssh/workspaces/{workspaceId}/readiness": {
         parameters: {
             query?: never;
@@ -919,6 +935,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/settings/claude-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getClaudeCodeSettings"];
+        put: operations["updateClaudeCodeSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/settings/session": {
         parameters: {
             query?: never;
@@ -1404,8 +1436,8 @@ export interface components {
             previewPorts?: number[];
             /** @description Recent probe results for the current guest generation, included on workspace detail only. */
             probes?: components["schemas"]["ProbeResult"][];
-            /** @description Services with a recent healthy probe that the caller can enter, included on workspace list items. */
-            services?: "code-server"[];
+            /** @description Service actions available to the caller for this workspace, included on list items. */
+            services?: ("code-server" | "ssh" | "claude-code")[];
             canOpenPreviews?: boolean;
             canEditPreviewPorts?: boolean;
             /** @description Included on workspace detail. The caller can use the stop action to cancel an active deployment and start shutdown. */
@@ -2393,6 +2425,31 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    prepareClaudeLaunch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current folder of the authorized primary devcontainer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        projectFolder: string;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getWorkspaceSSHReadiness: {
         parameters: {
             query?: never;
@@ -2636,6 +2693,11 @@ export interface operations {
                 "application/json": {
                     /** @default false */
                     confirmDataLoss?: boolean;
+                    /**
+                     * @description On a deliberate SSH or VS Code start, require current service entry permission in addition to start permission.
+                     * @enum {string}
+                     */
+                    service?: "ssh" | "code-server";
                 };
             };
         };
@@ -4026,6 +4088,58 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Target authenticator cleared and existing access revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getClaudeCodeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved organization setting */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                        version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateClaudeCodeSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Organization setting saved */
             204: {
                 headers: {
                     [name: string]: unknown;

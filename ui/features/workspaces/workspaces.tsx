@@ -190,7 +190,7 @@ function WorkspaceList({ ownerId, csrfToken, accountId, admin }: {
                 <InventoryHeaders admin={admin} sort={sort} onSort={next => changeView({ sort: next })} />
                 <Table.Tbody>
                   {rows?.map(workspace => (
-                    <WorkspaceInventoryRow key={workspace.id} row={workspace} href={workspaceURL(workspace.id)} csrfToken={csrfToken} accountId={accountId} showOwner={admin} />
+                    <WorkspaceInventoryRow key={accountId + ':' + workspace.id} row={workspace} href={workspaceURL(workspace.id)} csrfToken={csrfToken} accountId={accountId} showOwner={admin} />
                   ))}
                 </Table.Tbody>
               </Table>

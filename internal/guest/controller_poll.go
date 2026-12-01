@@ -26,6 +26,7 @@ type PollReport struct {
 	Operation        *OperationReport
 	WatchedProcesses *workspace.ProcessActivity
 	SSHActivityAt    *time.Time
+	ClaudeActivityAt *time.Time
 	Probes           []workspace.ProbeResult
 }
 
@@ -93,6 +94,9 @@ func (e *Enrollment) Exchange(ctx context.Context, leaf *x509.Certificate, now t
 			return err
 		}
 		if err := workspace.RecordSSHActivity(ctx, tx, contact.WorkspaceID, contact.Generation, now, report.SSHActivityAt); err != nil {
+			return err
+		}
+		if err := workspace.RecordGuestActivity(ctx, tx, contact.WorkspaceID, contact.Generation, now, report.ClaudeActivityAt); err != nil {
 			return err
 		}
 		dispatch, err = nextGuestOperation(ctx, tx, contact, now)

@@ -307,6 +307,26 @@ paths:
                         name: { type: string }
         default: { $ref: '#/components/responses/Error' }
 
+  /ssh/workspaces/{workspaceId}/claude-launch:
+    post:
+      tags: [Workspaces]
+      operationId: prepareClaudeLaunch
+      security:
+        - workspaceHelper: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Current folder of the authorized primary devcontainer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projectFolder]
+                properties:
+                  projectFolder: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
   /ssh/workspaces/{workspaceId}/readiness:
     get:
       tags: [Workspaces]
@@ -514,6 +534,10 @@ paths:
               additionalProperties: false
               properties:
                 confirmDataLoss: { type: boolean, default: false }
+                service:
+                  description: On a deliberate SSH or VS Code start, require current service entry permission in addition to start permission.
+                  type: string
+                  enum: [ssh, code-server]
       responses:
         '202': { $ref: '#/components/responses/OperationAccepted' }
         default: { $ref: '#/components/responses/Error' }
@@ -1463,6 +1487,42 @@ paths:
         '204': { description: Target authenticator cleared and existing access revoked }
         default: { $ref: '#/components/responses/Error' }
 
+  /admin/settings/claude-code:
+    get:
+      tags: [Administration]
+      operationId: getClaudeCodeSettings
+      responses:
+        '200':
+          description: Saved organization setting
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, version]
+                properties:
+                  enabled: { type: boolean }
+                  version: { type: integer, minimum: 1 }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Administration]
+      operationId: updateClaudeCodeSettings
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '204': { description: Organization setting saved }
+        default: { $ref: '#/components/responses/Error' }
+
   /admin/settings/session:
     get:
       tags: [Administration]
@@ -2225,9 +2285,9 @@ components:
           type: array
           items: { $ref: '#/components/schemas/ProbeResult' }
         services:
-          description: Services with a recent healthy probe that the caller can enter, included on workspace list items.
+          description: Service actions available to the caller for this workspace, included on list items.
           type: array
-          items: { type: string, enum: [code-server] }
+          items: { type: string, enum: [code-server, ssh, claude-code] }
         canOpenPreviews: { type: boolean }
         canEditPreviewPorts: { type: boolean }
         canInterruptDeployment:

@@ -24,6 +24,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
 	"golang.org/x/crypto/ssh"
 )
@@ -421,6 +422,129 @@ func TestWorkspaceSSHDisconnectedWaitKeepsStart(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT status FROM operations WHERE originating_action='workspace.start'`).Scan(&status); err != nil || status != "pending" {
 		t.Errorf("ordinary start after disconnect = %q, %v, want pending", status, err)
 	}
+}
+
+// TestManualStopDuringSSHUpgrade ensures a stop between the first admission
+// and registry reauthorization reaches even an installed helper that only
+// displays WebSocket control messages.
+func TestManualStopDuringSSHUpgrade(t *testing.T) {
+	db, now, journal := stoppedSSHWorkspace(t)
+	db.SetMaxOpenConns(2)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
+	var calls atomic.Int32
+	clock := func() time.Time {
+		if calls.Add(1) == 2 {
+			_, err := db.ExecContext(ctx, `UPDATE workspaces SET automatic_start_blocked=1,
+				last_manual_stop_version=version+1,version=version+1`)
+			if err != nil {
+				t.Error(err)
+			}
+		}
+		return now
+	}
+	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, nil, clock, "https://management.test", nil)
+	server := httptest.NewTLSServer(api)
+	defer server.Close()
+	socket, _, err := dialWorkspaceSSHFixture(ctx, server, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.CloseNow()
+	msg := expectSSHControl(t, ctx, socket, workspacessh.Error).Message
+	if !strings.Contains(msg, "ShiftBox") {
+		t.Errorf("SSH(upgrade racing stop) = %q, want ShiftBox restart guidance", msg)
+	}
+	assertSSHStartCount(t, db, 0)
+}
+
+// TestManualStopFencesSSH verifies that an accepted stop defeats an in-flight
+// start and subsequent saved-alias retries across controller reconstruction.
+// A fresh ShiftBox Claude launch can admit a start, and an idle stop leaves
+// ordinary SSH start-on-connect available again.
+func TestManualStopFencesSSH(t *testing.T) {
+	db, now, journal := stoppedSSHWorkspace(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
+	executeLifecycleFixture(t, db, "UPDATE installations SET claude_code_enabled=1")
+	clock := func() time.Time { return now }
+	serve := func() (*httptest.Server, http.Handler) {
+		api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, operation.NewJournal(db, clock, uuid.NewString),
+			func(context.Context, string, int64, string) (net.Conn, string, error) {
+				return nil, "", proxy.ErrTunnelServiceUnavailable
+			}, clock, "https://management.test", nil)
+		server := httptest.NewTLSServer(api)
+		t.Cleanup(server.Close)
+		return server, api
+	}
+	dial := func(server *httptest.Server) *websocket.Conn {
+		t.Helper()
+		socket, _, err := dialWorkspaceSSHFixture(ctx, server, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = socket.CloseNow() })
+		return socket
+	}
+	server, _ := serve()
+	waiter := dial(server)
+	expectSSHControl(t, ctx, waiter, workspacessh.Progress)
+	var stop operation.Operation
+	err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		var version int64
+		if err := tx.QueryRowContext(ctx, "SELECT version FROM workspaces WHERE id=$1", lifecycleWorkspaceID).Scan(&version); err != nil {
+			return err
+		}
+		var err error
+		stop, err = workspace.AdmitPower(ctx, tx, journal, workspace.PowerIntent{
+			WorkspaceID: lifecycleWorkspaceID, ActorID: "user", RequestKey: uuid.NewString(), Action: "stop", Version: version,
+		}, now)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guidance := func(conn *websocket.Conn) {
+		t.Helper()
+		message := expectSSHControl(t, ctx, conn, workspacessh.Error).Message
+		if !strings.Contains(message, "ShiftBox") {
+			t.Errorf("SSH(manually stopped) = %q, want ShiftBox restart guidance", message)
+		}
+	}
+	guidance(waiter)
+	// A new native reconnect during provider shutdown gets the same guidance.
+	guidance(dial(server))
+	// Simulate provider-confirmed stop, then reconstruct the controller.
+	executeLifecycleFixture(t, db, `UPDATE operations SET status='succeeded' WHERE id=$1;
+		UPDATE workspaces SET observed_state='stopped';
+		UPDATE reservations SET cpu_memory_state='released',cpu_memory_released_at='now'`, stop.ID)
+	server, api := serve()
+	checkStoppedSSHDiscovery(t, api, token, 1)
+	for range 2 {
+		guidance(dial(server))
+	}
+	assertSSHStartCount(t, db, 1)
+	launchCtx, cancelLaunch := context.WithCancel(ctx)
+	defer cancelLaunch()
+	reply := startClaudeRequest(launchCtx, api, token)
+	awaitClaudeStart(t, ctx, db, reply, 2)
+	cancelLaunch()
+	<-reply
+	// Complete the deliberate start, let the real inactivity scheduler accept
+	// a stop, and then simulate its provider confirmation.
+	executeLifecycleFixture(t, db, `UPDATE operations SET status='succeeded' WHERE status='pending';
+		UPDATE workspaces SET observed_state='running',keep_alive_minutes=5`)
+	idle, err := workspace.NewStore(db).CommitInactivityStop(ctx, journal, lifecycleWorkspaceID, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	executeLifecycleFixture(t, db, `UPDATE operations SET status='succeeded' WHERE id=$1;
+		UPDATE workspaces SET observed_state='stopped';
+		UPDATE reservations SET cpu_memory_state='released',cpu_memory_released_at='now'`, idle.ID)
+	expectSSHControl(t, ctx, dial(server), workspacessh.Progress)
+	assertSSHStartCount(t, db, 3)
 }
 
 func stoppedSSHWorkspace(t *testing.T) (*sql.DB, time.Time, *operation.Journal) {

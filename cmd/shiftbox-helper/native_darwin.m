@@ -107,3 +107,25 @@ int shiftbox_login_item(char **message) {
         return 1;
     }
 }
+
+#import <AppKit/AppKit.h>
+
+// Resolve a single registered application bundle and inspect that bundle's
+// version. The Go opener uses exactly this path for the handoff.
+int shiftbox_claude_desktop(char **path, char **version) {
+    @autoreleasepool {
+        NSString *identifier = @"com.anthropic.claudefordesktop";
+        NSURL *url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:identifier];
+        if (url == nil || ![url isFileURL]) {
+            return 0;
+        }
+        NSBundle *bundle = [NSBundle bundleWithURL:url];
+        NSString *release = [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        if (![[bundle bundleIdentifier] isEqualToString:identifier] || ![release isKindOfClass:[NSString class]] || [release length] == 0) {
+            return 0;
+        }
+        *path = strdup([[url path] fileSystemRepresentation]);
+        *version = strdup([release UTF8String]);
+        return *path != NULL && *version != NULL;
+    }
+}

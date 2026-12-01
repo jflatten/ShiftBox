@@ -1,0 +1,242 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jflatten/ShiftBox/internal/workspacessh"
+	"golang.org/x/sys/unix"
+)
+
+const claudePrepareTimeout = 5 * time.Minute
+
+type claudeLaunchInput struct {
+	Workspace string `json:"workspace"`
+	Account   string `json:"account"`
+}
+
+type helperLaunchProblem struct {
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	Status    int    `json:"status"`
+	Code      string `json:"code"`
+	Detail    string `json:"detail,omitempty"`
+	RequestID string `json:"requestId"`
+	Retryable bool   `json:"retryable"`
+}
+
+func launchProblem(status int, code, title string) *helperLaunchProblem {
+	return &helperLaunchProblem{Type: "about:blank", Status: status, Code: code, Title: title}
+}
+
+func writeLaunchResult(w http.ResponseWriter, p *helperLaunchProblem) {
+	if p == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	result := *p
+	if result.RequestID == "" {
+		result.RequestID = uuid.NewString()
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(result.Status)
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+func (s helperBrowserStatus) serveClaudeLaunch(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		headers := strings.Join(r.Header.Values("Access-Control-Request-Headers"), ",")
+		if r.Header.Get("Access-Control-Request-Method") != "POST" || headers != "" && !strings.EqualFold(strings.TrimSpace(headers), "Content-Type") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "POST")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
+			w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST, OPTIONS")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	var input claudeLaunchInput
+	reader := http.MaxBytesReader(w, r.Body, 4096)
+	if err := jsonv2.UnmarshalRead(reader, &input, jsonv2.RejectUnknownMembers(true)); err != nil || input.Account == "" || len(input.Account) > 128 || r.URL.RawQuery != "" {
+		writeLaunchResult(w, launchProblem(400, "request.invalid_body", "Select a workspace and paired account"))
+		return
+	}
+	id, err := uuid.Parse(input.Workspace)
+	if err != nil || id.String() != input.Workspace {
+		writeLaunchResult(w, launchProblem(400, "request.invalid_body", "Select a valid workspace"))
+		return
+	}
+	// The ordinary loopback write deadline is ten seconds. Only this route
+	// waits through a cold start and needs time to return its bounded result.
+	deadline := time.Now().Add(claudePrepareTimeout + 10*time.Second)
+	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeLaunchResult(w, launchProblem(500, "helper.launch_unavailable", "Restart ShiftBox Local Helper and retry"))
+		return
+	}
+	problem := s.launches.run(r.Context(), input, func(ctx context.Context) *helperLaunchProblem { return s.prepareAndOpenClaude(ctx, input) })
+	writeLaunchResult(w, problem)
+}
+
+type claudeLaunchAttempt struct {
+	done    chan struct{}
+	problem *helperLaunchProblem
+}
+
+type claudeLaunches struct {
+	mu     sync.Mutex
+	active map[claudeLaunchInput]*claudeLaunchAttempt
+}
+
+// Duplicate clicks join the initiating click's result. The initiating request
+// owns preparation and handoff so its cancellation cannot leave an orphan opener.
+func (l *claudeLaunches) run(ctx context.Context, key claudeLaunchInput, prepare func(context.Context) *helperLaunchProblem) *helperLaunchProblem {
+	l.mu.Lock()
+	if previous := l.active[key]; previous != nil {
+		l.mu.Unlock()
+		select {
+		case <-previous.done:
+			return previous.problem
+		case <-ctx.Done():
+			return launchInterrupted()
+		}
+	}
+	if l.active == nil {
+		l.active = make(map[claudeLaunchInput]*claudeLaunchAttempt)
+	}
+	attempt := &claudeLaunchAttempt{done: make(chan struct{})}
+	l.active[key] = attempt
+	l.mu.Unlock()
+	attempt.problem = prepare(ctx)
+	l.mu.Lock()
+	delete(l.active, key)
+	close(attempt.done)
+	l.mu.Unlock()
+	return attempt.problem
+}
+
+func launchInterrupted() *helperLaunchProblem {
+	return launchProblem(504, "claude.interrupted", "Workspace preparation was interrupted. Check the workspace and retry.")
+}
+
+func pairingRequired() *helperLaunchProblem {
+	return launchProblem(403, "helper.pairing_required", "Open or pair ShiftBox Local Helper for this account and workspace")
+}
+
+func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input claudeLaunchInput) *helperLaunchProblem {
+	ctx, cancel := context.WithTimeout(ctx, claudePrepareTimeout)
+	defer cancel()
+	session, err := loadProxySession(s.store, s.origin, input.Account, s.now())
+	if err != nil {
+		return pairingRequired()
+	}
+	alias := s.paths.activeAlias(s.origin, input.Account, input.Workspace)
+	if alias == "" {
+		return pairingRequired()
+	}
+	app, version, err := s.desktop()
+	if err != nil || app == "" || !supportsClaudeSSH(version) {
+		return launchProblem(409, "claude.desktop_update_required", "Install or update Claude Desktop to version 2.31226.0 or later")
+	}
+	if !s.claudeMappingMatches(input, session, alias) {
+		return pairingRequired()
+	}
+	target, problem := s.requestClaudeTarget(ctx, input.Workspace, session.Credential)
+	if problem != nil {
+		return problem
+	}
+	// Pin the managed stanza from the last check through OS acceptance.
+	// Discovery owns the exclusive lock while replacing the alias and config.
+	lock, err := os.Open(s.paths.AliasStateFile + ".lock")
+	if err != nil {
+		return pairingRequired()
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		return launchProblem(409, "helper.mapping_changing", "The helper is updating workspace aliases. Retry the launch.")
+	}
+	if !s.claudeMappingMatches(input, session, alias) {
+		return pairingRequired()
+	}
+	link := url.URL{Scheme: "claude", Host: "code", Path: "/new", RawQuery: url.Values{"ssh_host": {alias}, "ssh_folder": {target.ProjectFolder}}.Encode()}
+	if ctx.Err() != nil {
+		return launchInterrupted()
+	}
+	if err := s.openDesktop(ctx, app, link.String()); err != nil {
+		return launchProblem(502, "claude.open_failed", "Claude Desktop could not open the workspace. Retry the launch.")
+	}
+	return nil
+}
+
+func (s helperBrowserStatus) claudeMappingMatches(input claudeLaunchInput, session helperSession, alias string) bool {
+	current, err := loadProxySession(s.store, s.origin, input.Account, s.now())
+	return err == nil && current.Credential == session.Credential && s.paths.activeAlias(s.origin, input.Account, input.Workspace) == alias
+}
+
+func (s helperBrowserStatus) requestClaudeTarget(ctx context.Context, workspace, credential string) (workspacessh.ClaudeTarget, *helperLaunchProblem) {
+	var empty workspacessh.ClaudeTarget
+	url := s.origin + "/api/v1/ssh/workspaces/" + workspace + "/claude-launch"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	if err != nil {
+		return empty, launchInterrupted()
+	}
+	req.Header.Set("Authorization", "Bearer "+credential)
+	client := helperHTTPClient(s.client)
+	client.Timeout = claudePrepareTimeout
+	response, err := client.Do(req)
+	if err != nil {
+		return empty, launchInterrupted()
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		var problem helperLaunchProblem
+		if response.StatusCode >= 400 && response.StatusCode <= 599 && readHelperResponse(response.Body, &problem, 8192) == nil && problem.Status == response.StatusCode && problem.Code != "" && problem.Title != "" {
+			return empty, &problem
+		}
+		return empty, launchProblem(502, "claude.preparation_failed", "Workspace preparation failed. Check the workspace and retry.")
+	}
+	target, err := workspacessh.ReadClaudeTarget(response.Body)
+	if err != nil {
+		return empty, launchProblem(502, "claude.invalid_target", "The workspace did not return a valid project folder")
+	}
+	return target, nil
+}
+
+func supportsClaudeSSH(version string) bool {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var components [3]uint64
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return false
+		}
+		components[i] = n
+	}
+	return components[0] > 2 || components[0] == 2 && components[1] >= 31226
+}

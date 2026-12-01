@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"context"
+
 	"database/sql"
 	"testing"
 	"time"
@@ -109,5 +111,45 @@ func TestHumanAndProcessActivity(t *testing.T) {
 			}
 			check(later)
 		})
+	}
+}
+
+// activityRace inserts an earlier IDE event between a Claude read and its write.
+type activityRace struct {
+	*sql.DB
+	interleave func()
+}
+
+func (r *activityRace) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if r.interleave != nil {
+		update := r.interleave
+		r.interleave = nil
+		update()
+	}
+	return r.DB.ExecContext(ctx, query, args...)
+}
+
+// TestConcurrentGuestActivity verifies competing sources retain the newest event
+// and its full interval, even when the earlier event wins the first update.
+func TestConcurrentGuestActivity(t *testing.T) {
+	db := openWorkspaceDatabase(t, "sqlite")
+	now := time.Date(2026, 11, 21, 20, 0, 0, 0, time.UTC)
+	const id = "concurrent-activity"
+	seedInactivityWorkspaces(t, db, now.Add(-time.Hour), id)
+	inactivityExec(t, db, "UPDATE workspaces SET retention_seconds=600 WHERE id=$1", id)
+	race := &activityRace{DB: db, interleave: func() {
+		if err := RecordHumanActivity(t.Context(), db, id, 1, now.Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := RecordHumanActivity(t.Context(), race, id, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	var last, deadline string
+	if err := db.QueryRow("SELECT last_activity_at,retention_deadline FROM workspaces WHERE id=$1", id).Scan(&last, &deadline); err != nil {
+		t.Fatal(err)
+	}
+	if last != now.Format(time.RFC3339Nano) || deadline != now.Add(10*time.Minute).Format(time.RFC3339Nano) {
+		t.Fatalf("concurrent event recorded at %s with deadline %s, want full interval after %s", last, deadline, now)
 	}
 }

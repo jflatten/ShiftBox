@@ -55,6 +55,108 @@ function problem(status: number, code: string, title: string) {
     json: async () => ({ type: 'about:blank', status, code, title, requestId: 'fixture' }) } as Response;
 }
 
+const claudeLaunch = 'http://127.0.0.1:48652/v1/claude-launch';
+const claudeLabel = 'Open in Claude Code';
+
+function claudeInventory(launch: (options: RequestInit) => Promise<Response>, state = 'stopped', eligible = true) {
+  globalThis.fetch = jest.fn(async (input, options) => {
+    if (input === '/api/v1/session') return json(session);
+    if (input === '/api/v1/workspaces?excludeDeleted=true') return json({ items: [{
+      ...workspace, desiredState: state, observedState: state, currentOperationId: null,
+      lifecycle: lifecycle(state === 'running' ? 'ready' : 'stopped'), services: eligible ? ['claude-code'] : [],
+    }], nextCursor: null });
+    if (input === claudeLaunch) return launch(options!);
+    throw new Error('Unavailable');
+  });
+  return render(<Providers><Workspaces workspaceId={null} /></Providers>);
+}
+
+// Authorized running and stopped rows use the same keyboard action and only post identifiers on an explicit click.
+test.each(['running', 'stopped'])('opens a %s workspace in Claude Code through the paired helper', async state => {
+  const launch = jest.fn(async () => ({ ok: true, status: 204 }) as Response);
+  claudeInventory(launch, state);
+  const user = userEvent.setup();
+  const action = await screen.findByRole('button', { name: claudeLabel });
+  // The service stays keyboard-accessible when its visible label becomes a branded icon.
+  expect(action).toHaveTextContent(/^$/);
+  expect(action.querySelector('img')).toHaveAttribute('src', '/services/claude-icon.png');
+  expect(launch).not.toHaveBeenCalled();
+  act(() => action.focus());
+  await user.keyboard('{Enter}');
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(launch).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', credentials: 'omit',
+    cache: 'no-store', redirect: 'error', targetAddressSpace: 'loopback',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspace: workspace.id, account: 'member' }) }));
+  expect(action).toBeEnabled();
+  expect(action.closest('td')).toHaveTextContent(/^$/);
+});
+
+// A workspace outside the returned service projection cannot start a handoff.
+test('hides Claude Code when the workspace service is absent', async () => {
+  const launch = jest.fn();
+  claudeInventory(launch, 'running', false);
+  expect(await screen.findByRole('link', { name: workspace.name })).toBeVisible();
+  expect(screen.queryByRole('button', { name: claudeLabel })).not.toBeInTheDocument();
+  expect(launch).not.toHaveBeenCalled();
+});
+
+// Cancel aborts the pending helper request, ignores a late result, and allows an explicit retry.
+test('cancels a pending Claude Code launch and suppresses duplicate clicks', async () => {
+  mockMenuLayout();
+  let finish!: (value: Response) => void;
+  const launch = jest.fn((_options: RequestInit) => new Promise<Response>(resolve => { finish = resolve; }));
+  claudeInventory(launch);
+  const user = userEvent.setup();
+  const action = await screen.findByRole('button', { name: claudeLabel });
+  await user.dblClick(action);
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(action).toBeDisabled();
+  expect(action).toHaveAttribute('aria-busy', 'true');
+  expect(action.querySelector('img')).toBeNull();
+  expect(action.closest('td')).toHaveTextContent(/^$/);
+  expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Actions for Example workspace' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Cancel Claude launch' }));
+  expect(launch.mock.calls[0][0].signal?.aborted).toBe(true);
+  await act(async () => finish({ ok: true, status: 204 } as Response));
+  expect(action).toBeEnabled();
+  expect(action.querySelector('img')).toHaveAttribute('src', '/services/claude-icon.png');
+  expect(action.closest('td')).toHaveTextContent(/^$/);
+});
+
+// A hung or late helper reply cannot leave the action pending after its cold-start deadline.
+test('allows another Claude Code launch when the first request outlives its deadline', async () => {
+  jest.useFakeTimers();
+  let finish!: (value: Response) => void;
+  claudeInventory(() => new Promise<Response>(resolve => { finish = resolve; }));
+  const open = await screen.findByRole('button', { name: claudeLabel });
+  fireEvent.click(open);
+  await act(async () => { jest.advanceTimersByTime(330_001); });
+  expect(open).toBeEnabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('timed out');
+  await act(async () => finish({ ok: true, status: 204 } as Response));
+  expect(screen.queryByText(/Opened Example workspace/)).not.toBeInTheDocument();
+});
+
+// Setup, Desktop compatibility and controller denials describe the correct recovery for a stale row.
+test.each([
+  [0, '', 'Set up the ShiftBox Local Helper', true],
+  [401, 'helper.pairing_required', 'Pair the ShiftBox Local Helper', true],
+  [401, 'ssh.sign_in_required', 'Sign in and pair your helper again', true],
+  [409, 'claude.desktop_update_required', 'Update Claude Desktop', false],
+  [403, 'claude.disabled', 'Claude Code is disabled', false],
+  [409, 'claude.guest_upgrade', 'Update the workspace guest', false],
+  [504, 'claude.start_timeout', 'Workspace startup timed out', false],
+] as const)('recovers from Claude Code launch failure %s %s', async (status, code, title, setup) => {
+  claudeInventory(async () => { if (status === 0) throw new TypeError('Failed to fetch'); return problem(status, code, title); });
+  await userEvent.click(await screen.findByRole('button', { name: claudeLabel }));
+  expect(await screen.findByText(title)).toBeVisible();
+  expect(screen.getByRole('alert')).toHaveTextContent(workspace.name);
+  const setupLink = screen.queryByRole('link', { name: /helper setup/i });
+  if (setup) expect(setupLink).toHaveAttribute('href', '/account/helper/');
+  else expect(setupLink).not.toBeInTheDocument();
+});
+
 // An open detail view advances from the last confirmed milestone even when several steps pass between polls.
 test('shows one steady chip and jumps to the newest confirmed milestone on poll', async () => {
   jest.useFakeTimers();
@@ -206,6 +308,126 @@ test('polls idle inventory rows for externally started state changes', async () 
   expect(fetch).not.toHaveBeenCalledWith(`/api/v1/workspaces/${workspace.id}`, expect.anything());
 });
 
+// A stopped service opens only from a deliberate click and resumes its original handoff after the accepted operation succeeds.
+test.each(['ssh', 'code-server'])('starts a stopped workspace once for %s and continues after readiness', async service => {
+  const tabDocument = document.implementation.createHTMLDocument();
+  const link = tabDocument.createElement('a');
+  jest.spyOn(tabDocument, 'createElement').mockReturnValue(link);
+  const navigate = jest.spyOn(link, 'click').mockImplementation(() => {});
+  const openTab = jest.spyOn(window, 'open').mockReturnValue({ document: tabDocument, close: jest.fn() } as unknown as Window);
+  let finish!: (response: Response) => void;
+  const operation = new Promise<Response>(resolve => { finish = resolve; });
+  const start = jest.fn(async () => json({ id: 'accepted-start' }));
+  const grant = jest.fn(async () => json({ exchangeUrl: 'https://ide.example/_shiftbox/entry?grant=one' }));
+  const helper = jest.fn(async () => json({ alias: 'shiftbox-dev' }));
+  globalThis.fetch = jest.fn(async (input, init) => {
+    if (input === '/api/v1/session') return json(session);
+    if (input === '/api/v1/workspaces?excludeDeleted=true') return json({ items: [{ ...workspace,
+      desiredState: 'stopped', currentOperationId: null, services: ['ssh', 'code-server', 'claude-code'] }], nextCursor: null });
+    if (String(input).includes('/v1/ssh-alias?')) return helper();
+    if (input === '/api/v1/operations/accepted-start') return operation;
+    if (String(input).endsWith('/entry-grants')) return grant();
+    if (String(input).endsWith('/actions/start')) {
+      expect(init?.headers).toMatchObject({ 'X-CSRF-Token': session.csrfToken, 'If-Match': '"4"', 'Idempotency-Key': expect.any(String) });
+      expect(init?.body).toBe(JSON.stringify({ service }));
+      return start();
+    }
+    throw new Error('Unexpected request: ' + input);
+  });
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  const ssh = await screen.findByRole('button', { name: 'Connect with SSH' });
+  const ide = screen.getByRole('button', { name: 'Open VS Code in a new tab' });
+  expect(screen.getByRole('button', { name: claudeLabel })).toBeEnabled();
+  expect(start).not.toHaveBeenCalled();
+  expect(helper).not.toHaveBeenCalled();
+  fireEvent.click(service === 'ssh' ? ssh : ide);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(openTab).toHaveBeenCalledTimes(service === 'ssh' ? 0 : 1);
+  expect(grant).not.toHaveBeenCalled();
+  expect(await screen.findByRole('status', { name: 'Preparing workspace services' })).toBeVisible();
+  // The verified IDE step is the entry gate; developer-owned trailing setup can continue.
+  await act(async () => finish(json({ id: 'accepted-start', status: 'running', steps: [{ key: 'verify_ide', status: 'succeeded' }] })));
+  if (service === 'ssh') expect(await screen.findByText('ssh shiftbox-dev')).toBeVisible();
+  else await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+// If a user stops the workspace from another tab, the old VS Code launch releases its tab without requesting another start or grant.
+test('closes the reserved IDE tab when a manual stop cancels the service start', async () => {
+  const close = jest.fn();
+  jest.spyOn(window, 'open').mockReturnValue({ close } as unknown as Window);
+  const writes: string[] = [];
+  globalThis.fetch = jest.fn(async (input, init) => {
+    if (init?.method === 'POST') writes.push(String(input));
+    if (input === '/api/v1/session') return json(session);
+    if (input === '/api/v1/workspaces?excludeDeleted=true') return json({ items: [{
+      ...workspace, desiredState: 'stopped', currentOperationId: null, services: ['code-server'],
+    }], nextCursor: null });
+    if (String(input).endsWith('/actions/start')) return json({ id: 'cancelled-start' });
+    if (input === '/api/v1/operations/cancelled-start') return json({ status: 'cancelled' });
+    throw new Error('Unexpected request: ' + input);
+  });
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  await userEvent.click(await screen.findByRole('button', { name: 'Open VS Code in a new tab' }));
+  expect(await screen.findByText('Workspace startup did not complete')).toBeVisible();
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(writes).toEqual([`/api/v1/workspaces/${workspace.id}/actions/start`]);
+});
+
+// A closed reserved tab withdraws the handoff even when a previously accepted start later succeeds.
+test('skips the IDE grant when its reserved tab was closed during startup', async () => {
+  const tab = { closed: false, close: jest.fn() };
+  jest.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+  let finish!: (response: Response) => void;
+  const operation = new Promise<Response>(resolve => { finish = resolve; });
+  const writes: string[] = [];
+  globalThis.fetch = jest.fn(async (input, init) => {
+    if (init?.method === 'POST') writes.push(String(input));
+    if (input === '/api/v1/session') return json(session);
+    if (input === '/api/v1/workspaces?excludeDeleted=true') return json({ items: [{
+      ...workspace, desiredState: 'stopped', currentOperationId: null, services: ['code-server'],
+    }], nextCursor: null });
+    if (String(input).endsWith('/actions/start')) return json({ id: 'starting' });
+    if (input === '/api/v1/operations/starting') return operation;
+    throw new Error('Unexpected request: ' + input);
+  });
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  await userEvent.click(await screen.findByRole('button', { name: 'Open VS Code in a new tab' }));
+  tab.closed = true;
+  await act(async () => finish(json({ status: 'succeeded' })));
+  expect(await screen.findByRole('button', { name: 'Open VS Code in a new tab' })).toBeEnabled();
+  expect(writes).toEqual([`/api/v1/workspaces/${workspace.id}/actions/start`]);
+});
+
+// Stop admission changes desired state before the provider or lifecycle projection can confirm shutdown.
+test('withdraws services immediately after the controller accepts a stop', async () => {
+  globalThis.fetch = jest.fn(async input => input === '/api/v1/session' ? json(session) : json({
+    items: [{ ...workspace, desiredState: 'stopped', observedState: 'running', lifecycle: lifecycle('ready'),
+      services: ['ssh', 'code-server', 'claude-code'] }], nextCursor: null }));
+  render(<Providers><Workspaces workspaceId={null} /></Providers>);
+  const loader = await screen.findByRole('status', { name: 'Preparing workspace services' });
+  expect(within(loader.closest('td')!).queryByRole('button')).not.toBeInTheDocument();
+});
+
+// Polling a workspace through a power transition shows only passive, theme-colored progress in the service cell.
+test.each(['light', 'dark'] as const)('shows a transparent services loader in %s mode while stopping', async scheme => {
+  window.localStorage.setItem('mantine-color-scheme-value', scheme);
+  try {
+    globalThis.fetch = jest.fn(async input => input === '/api/v1/session' ? json(session) : json({
+      items: [{ ...workspace, observedState: 'stopping', desiredState: 'stopped', lifecycle: lifecycle('ready', 'stopped'),
+        services: ['claude-code', 'ssh', 'code-server'] }], nextCursor: null }));
+    render(<Providers><Workspaces workspaceId={null} /></Providers>);
+    const loader = await screen.findByRole('status', { name: 'Preparing workspace services' });
+    expect(document.documentElement).toHaveAttribute('data-mantine-color-scheme', scheme);
+    expect(loader).toHaveClass('mantine-Loader-root');
+    expect(getComputedStyle(loader).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    expect(within(loader.closest('td')!).queryByRole('button')).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/actions/start'), expect.anything());
+  } finally {
+    window.localStorage.removeItem('mantine-color-scheme-value');
+  }
+});
+
 // The inventory updates when code-server becomes available or loses health.
 // The badge opens the same IDE grant flow from the keyboard without fetching detail.
 test('shows the VS Code badge in Services and opens the IDE in a separate tab', async () => {
@@ -266,7 +488,7 @@ test('shows the SSH service and copies the command from its dialog', async () =>
   globalThis.fetch = jest.fn(async input => {
     if (input === '/api/v1/session') return json(session);
     if (input === '/api/v1/workspaces?excludeDeleted=true') {
-      return json({ items: [{ ...workspace, observedState: 'running', lifecycle: lifecycle('ready') }], nextCursor: null });
+      return json({ items: [{ ...workspace, observedState: 'running', lifecycle: lifecycle('ready'), services: ['ssh'] }], nextCursor: null });
     }
     if (String(input) === 'http://127.0.0.1:48652/v1/ssh-alias?workspace=workspace-one&account=member') {
       return helperOnline ? json({ alias: 'shiftbox-local-project-2' }) : problem(404, 'ssh.not_available', 'Unavailable');
@@ -276,6 +498,8 @@ test('shows the SSH service and copies the command from its dialog', async () =>
 
   render(<Providers><Workspaces workspaceId={null} /></Providers>);
   const icon = await screen.findByRole('button', { name: 'Connect with SSH' });
+  expect(icon.querySelector('svg')).toHaveAttribute('width', '33');
+  expect(icon.querySelector('svg')).toHaveAttribute('height', '33');
   act(() => icon.focus());
   await user.keyboard('{Enter}');
   const modal = await screen.findByRole('dialog', { name: 'Connect with SSH' });

@@ -85,3 +85,39 @@ test('combines workspace column filters, keeps sort on reload and restores all r
   await page.getByLabel('Show deleted workspaces').check();
   await expect(page.getByRole('link', { name: 'Previous sandbox' })).toBeVisible();
 });
+
+// A pending power transition replaces the Services controls without painting a patch over the row in either theme.
+test('shows a transparent service loader while the workspace is stopping', async ({ page }) => {
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/v1/session') return route.fulfill({ json: {
+      user: { id: 'owner', role: 'member' }, mode: 'normal', installationState: 'active', permissions: [],
+    } });
+    if (path === '/api/v1/workspaces') return route.fulfill({ json: { items: [{
+      id: 'stopping-workspace', name: 'Stopping sandbox', ownerId: 'owner', desiredState: 'stopped',
+      observedState: 'stopping', currentOperationId: 'stop-operation', version: 3, services: [],
+      resources: { cpuCount: 2, memoryMiB: 4096, diskMiB: 65536 },
+      lifecycle: { current: 'ready', next: 'stopped', mode: 'transitioning', workflowOperationId: 'stop-operation' },
+    }], nextCursor: null } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/workspaces/');
+  const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'Stopping sandbox' }) });
+  const servicesIndex = await page.getByRole('columnheader', { name: 'Services' }).evaluate(th => (th as HTMLTableCellElement).cellIndex);
+  const cell = row.getByRole('cell').nth(servicesIndex);
+  const loader = cell.locator('.mantine-Loader-root');
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', scheme);
+    await expect(loader).toBeVisible();
+    await expect(cell.getByRole('button')).toHaveCount(0);
+    const backgrounds = await loader.evaluate(element => {
+      const colors: string[] = [];
+      for (let el: Element | null = element; el && el.tagName !== 'TD'; el = el.parentElement) {
+        colors.push(getComputedStyle(el).backgroundColor);
+      }
+      return colors;
+    });
+    expect(backgrounds.every(color => color === 'rgba(0, 0, 0, 0)' || color === 'transparent')).toBe(true);
+  }
+});

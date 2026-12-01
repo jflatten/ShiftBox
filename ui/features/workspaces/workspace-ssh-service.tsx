@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import type { Ref } from 'react';
 import { ActionIcon, Code, Group, Modal, Stack, Text, Tooltip, VisuallyHidden } from '@mantine/core';
 import { useClipboard } from '@mantine/hooks';
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { queryOptions } from '@tanstack/react-query';
 
 const sshLabel = 'Connect with SSH';
 const copyLabel = 'Copy SSH command';
@@ -33,24 +33,23 @@ export function workspaceSSHOptions(workspaceId: string, accountId: string) {
   });
 }
 
-export function WorkspaceSSHService({ workspaceId, accountId }: { workspaceId: string; accountId: string }) {
-  const alias = useQuery({ ...workspaceSSHOptions(workspaceId, accountId), refetchInterval: 30_000 });
-  return alias.data ? <SSHCommand key={alias.data} command={`ssh ${alias.data}`} /> : null;
-}
-
-function SSHCommand({ command }: { command: string }) {
-  const [opened, setOpened] = useState(false);
-  const clipboard = useClipboard({ timeout: 2_000 });
-  return <>
+export function WorkspaceSSHAction({ open, trigger }: { open: () => void; trigger: Ref<HTMLButtonElement> }) {
+  return (
     <Tooltip label={sshLabel} events={tooltipEvents}>
-      <ActionIcon variant="subtle" size={32} aria-label={sshLabel} aria-haspopup="dialog" onClick={() => setOpened(true)}>
-        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <ActionIcon ref={trigger} variant="subtle" size={48} aria-label={sshLabel} aria-haspopup="dialog" onClick={open}>
+        <svg aria-hidden="true" width="33" height="33" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="1" />
           <path d="m6.5 8.5 3 3-3 3m5.5 0h4.5" />
         </svg>
       </ActionIcon>
     </Tooltip>
-    <Modal opened={opened} onClose={() => { setOpened(false); clipboard.reset(); }} title={sshLabel}
+  );
+}
+
+export function WorkspaceSSHDialog({ alias, close }: { alias: string; close: () => void }) {
+  const clipboard = useClipboard({ timeout: 2_000 });
+  const command = `ssh ${alias}`;
+  return <Modal opened onClose={close} title={sshLabel}
       closeButtonProps={{ 'aria-label': 'Close SSH dialog' }} transitionProps={{ duration: 0 }}>
       <Stack gap="sm">
         <Text size="sm">Paste this command into your terminal.</Text>
@@ -68,6 +67,5 @@ function SSHCommand({ command }: { command: string }) {
         <VisuallyHidden role="status">{clipboard.copied ? 'Copied' : ''}</VisuallyHidden>
         {clipboard.error ? <Text size="sm" role="alert">Clipboard access is unavailable. Select the command to copy it manually.</Text> : null}
       </Stack>
-    </Modal>
-  </>;
+    </Modal>;
 }

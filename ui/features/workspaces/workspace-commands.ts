@@ -96,19 +96,49 @@ export function useWorkspaceCommand(workspace: Workspace | undefined, csrfToken:
   return { run, submitting, error, setError };
 }
 
-export async function openWorkspaceEntry(id: string, csrfToken: string, service: WorkspaceService) {
+export class WorkspaceStartEndedError extends Error {}
+
+// Only a service click submits the versioned start. Later reads follow that exact operation,
+// so a stop that supersedes it cannot trigger another start or a late handoff.
+export async function startForService(row: Workspace, csrfToken: string, service: 'code-server' | 'ssh', signal: AbortSignal) {
+  const { id } = await readControllerJSON<{ id: string }>(`/api/v1/workspaces/${encodeURIComponent(row.id)}/actions/start`, {
+    method: 'POST', signal, credentials: 'same-origin', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken,
+      'If-Match': `"${row.version}"`, 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ service }),
+  });
+  for (;;) {
+    const operation = await readControllerJSON<{ status: string; steps: { key: string; status: string }[] }>(`/api/v1/operations/${encodeURIComponent(id)}`,
+      { credentials: 'same-origin', cache: 'no-store', signal });
+    if (operation.status === 'succeeded') return;
+    if (!['pending', 'waiting', 'running'].includes(operation.status)) {
+      throw new WorkspaceStartEndedError();
+    }
+    // After verification the developer may still have long-running post-start hooks.
+    if (operation.steps?.some(step => step.key === 'verify_ide' && step.status === 'succeeded')) return;
+    await new Promise(resolve => window.setTimeout(resolve, controllerPollInterval));
+    signal.throwIfAborted();
+  }
+}
+
+export async function openWorkspaceEntry(id: string, csrfToken: string, service: WorkspaceService,
+  prepare?: () => Promise<void>, signal?: AbortSignal) {
   // Reserve the tab during the click, before waiting for the grant.
   const tab = window.open('about:blank', '_blank');
   if (!tab) return false;
   try {
     tab.opener = null;
+    if (prepare) await prepare();
+    signal?.throwIfAborted();
+    if (tab.closed) return true;
     const response = await fetch(`/api/v1/workspaces/${encodeURIComponent(id)}/entry-grants`, {
-      method: 'POST', cache: 'no-store',
+      method: 'POST', cache: 'no-store', signal,
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
       body: JSON.stringify({ service }),
     });
     if (!response.ok) throw await readProblem(response);
     const { exchangeUrl } = await response.json();
+    signal?.throwIfAborted();
     const url = new URL(exchangeUrl);
     if (url.protocol !== 'https:' || url.origin === window.location.origin || url.pathname !== '/_shiftbox/entry' ||
         url.username || url.password || !url.searchParams.get('grant')) {

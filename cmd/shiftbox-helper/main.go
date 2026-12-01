@@ -84,7 +84,8 @@ func helperCommand(ctx context.Context, args []string) error {
 		fmt.Fprintln(os.Stderr, "ShiftBox browser status:", err)
 	} else {
 		server := &http.Server{
-			Handler:           helperBrowserStatus{origin: origin, paths: paths, store: store, now: time.Now},
+			Handler: helperBrowserStatus{origin: origin, paths: paths, store: store, now: time.Now,
+				launches: &claudeLaunches{}, desktop: installedClaudeDesktop, openDesktop: openClaudeDesktop},
 			ReadHeaderTimeout: 2 * time.Second,
 			WriteTimeout:      10 * time.Second,
 			IdleTimeout:       15 * time.Second,

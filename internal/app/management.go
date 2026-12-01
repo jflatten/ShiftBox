@@ -67,6 +67,7 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	}
 	getImageCache, updateImageCache := web.ImageCacheHandlers(db, origin, now, journal, defaultCachePath, cacheStatus)
 	updateBuiltImagePolicy := web.BuiltImagePolicyHandler(db, origin, now, applyBuiltImagePolicy, builtImageAvailability)
+	getClaudeCode, updateClaudeCode := web.ClaudeCodeSettingsHandlers(db, origin, now)
 	getSessionTimeout, updateSessionTimeout := web.SessionTimeoutHandlers(db, origin, now)
 	handlers := web.GitAuthorizationHandlers(db, origin, now, github)
 	for id, handler := range web.BitbucketHandlers(db, origin, now, bitbucket) {
@@ -101,6 +102,7 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 		web.RetireAMIHandler(db, origin, now),
 		web.InfrastructureStatusHandler(db, origin, now, launchPolicy.Capabilities),
 		getImageCache, updateImageCache, updateBuiltImagePolicy, getSessionTimeout, updateSessionTimeout,
+		getClaudeCode, updateClaudeCode,
 		web.KeepAlivePolicyHandler(db, origin, now),
 		web.LaunchLogRetentionHandler(db, origin, now),
 		web.NetworkPolicyHandler(db, origin, now, uuid.NewString, launchPolicy.Capabilities),

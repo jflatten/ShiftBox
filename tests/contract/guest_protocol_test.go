@@ -260,6 +260,9 @@ func TestGuestPollContract(t *testing.T) {
 			bytes.Contains(payload, []byte(`"imageCache"`)) {
 			t.Fatalf("%s poll cache contract = %d, header %q, body %s, error %v", release, response.StatusCode, response.Header.Get(guest.ImageCacheOfferHeader), payload, err)
 		}
+		if response.Header.Get("ShiftBox-Claude-Activity") != "1" {
+			t.Errorf("%s poll did not advertise Claude event-time support", release)
+		}
 		if response.Header.Get(guest.TunnelSSHHeader) != "1" || response.Header.Get(guest.SSHActivityHeader) != "1" {
 			t.Errorf("%s poll did not negotiate SSH activity on its SSH tunnel", release)
 		}
@@ -292,6 +295,32 @@ func TestGuestPollContract(t *testing.T) {
 			t.Fatalf("SSH activity after poll at %v = %v (%v), want event time %v", offset, activity, err, sshAt)
 		}
 	}
+	// Disabling new launches preserves admitted work. Replayed terminal events
+	// use the original timestamp even after other sources have gone quiet.
+	claudeAt := now.Add(15 * time.Second)
+	for _, offset := range []time.Duration{20 * time.Second, 50 * time.Second} {
+		clockOffset.Store(int64(offset))
+		postGuestContract(t, registered, pollURL, map[string]any{"protocolVersion": "1", "guestRelease": "current",
+			"claudeActivityAt": claudeAt}, http.StatusOK, "")
+		if err := db.QueryRowContext(ctx, "SELECT last_activity_at FROM workspaces WHERE id=$1", workspaceID).Scan(&activity); err != nil || activity.String != claudeAt.Format(time.RFC3339Nano) {
+			t.Fatalf("Claude activity after replay at %v = %v (%v), want %v", offset, activity, err, claudeAt)
+		}
+	}
+	// The same terminal update from a disconnected task cannot displace a
+	// newer observed event. A resumed task may renew again while launches are off.
+	resumed := now.Add(58 * time.Second)
+	clockOffset.Store(int64(time.Minute))
+	for _, observed := range []time.Time{now.Add(61 * time.Second), now.Add(-31 * time.Second), claudeAt.Add(-time.Second), resumed} {
+		postGuestContract(t, registered, pollURL, map[string]any{"protocolVersion": "1", "guestRelease": "current", "claudeActivityAt": observed}, http.StatusOK, "")
+		want := claudeAt
+		if observed == resumed {
+			want = resumed
+		}
+		if err := db.QueryRowContext(ctx, "SELECT last_activity_at FROM workspaces WHERE id=$1", workspaceID).Scan(&activity); err != nil || activity.String != want.Format(time.RFC3339Nano) {
+			t.Fatalf("poll at %v with event %v left activity %v (%v), want %v", clock(), observed, activity, err, want)
+		}
+	}
+
 	clockOffset.Store(0)
 	for _, index := range []int{0, 1, 2} {
 		if err := journal.StartStep(ctx, claim, index); err != nil {

@@ -46,7 +46,15 @@ func workspaceCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		return 0
 	}
 	switch args[0] {
-	case "ssh-sftp", "ssh-forward":
+	case "claude-activity":
+		if len(args) != 1 {
+			break
+		}
+		if err := guest.WriteClaudeActivity(ctx, stdout); err != nil {
+			return 1
+		}
+		return 0
+	case "ssh-sftp", "ssh-forward", "ssh-claude-target":
 		if services.ssh == nil {
 			break
 		}

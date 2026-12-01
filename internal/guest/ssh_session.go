@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/jflatten/ShiftBox/internal/workspacessh"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -73,8 +74,26 @@ func serveWorkspaceSSHSession(ctx context.Context, target workspaceSSHTarget, in
 			_ = request.Reply(false, nil)
 			continue
 		}
+		// A connection can outlive its primary. Never return the folder from a
+		// previous container after a rebuild or from an ambiguous inventory.
+		if request.Type == "subsystem" && args[1] == "ssh-claude-target" {
+			probe, stop := context.WithTimeout(ctx, sshSetupTimeout)
+			defer stop()
+			current, err := target.runtime.workspaceSSHTarget(probe)
+			if err != nil || current.id != target.id {
+				_ = request.Reply(false, nil)
+				return
+			}
+			returnClaudeTarget(probe, current, channel, request)
+			return
+		}
 		cmd := target.command(ctx, terminal.Term, args)
 		cmd.WaitDelay = 2 * time.Second
+		// Bridge bytes are RPC control messages, including when Desktop is idle.
+		// Claude task-state events renew the timer independently of this stream.
+		if request.Type == "exec" && terminal.Term == "" && isClaudeBridgeExec(args[len(args)-1]) {
+			activity = nil
+		}
 		file, done, err := startWorkspaceSSHProgram(ctx, cmd, channel, terminal, activity)
 		if err == nil && request.Type == "exec" && strings.TrimSpace(args[len(args)-1]) != "" {
 			activity.record()
@@ -100,11 +119,49 @@ func workspaceSSHSessionArgs(name string, payload []byte) []string {
 		}
 	case "subsystem":
 		var request struct{ Name string }
-		if ssh.Unmarshal(payload, &request) == nil && request.Name == "sftp" {
-			return []string{workspaceSSHBinary, "ssh-sftp"}
+		if ssh.Unmarshal(payload, &request) == nil {
+			switch request.Name {
+			case "sftp":
+				return []string{workspaceSSHBinary, "ssh-sftp"}
+			case workspacessh.ClaudeTargetSubsystem:
+				return []string{workspaceSSHBinary, "ssh-claude-target"}
+			}
 		}
 	}
 	return nil
+}
+
+// The target query accepts no stdin and contributes no workspace activity.
+func returnClaudeTarget(ctx context.Context, target workspaceSSHTarget, channel ssh.Channel, request *ssh.Request) {
+	cmd := target.command(ctx, "", []string{workspaceSSHBinary, "ssh-claude-target"})
+	manageWorkspaceSSHProcessGroup(cmd, false)
+	cmd.WaitDelay = 2 * time.Second
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = request.Reply(false, nil)
+		return
+	}
+	defer output.Close()
+	if err := cmd.Start(); err != nil {
+		_ = request.Reply(false, nil)
+		return
+	}
+	reply, err := workspacessh.ReadClaudeTarget(output)
+	// Closing a malformed response also unblocks a producer filling the pipe.
+	_ = output.Close()
+	if waitErr := cmd.Wait(); err != nil || waitErr != nil {
+		_ = request.Reply(false, nil)
+		return
+	}
+	current, err := target.runtime.workspaceSSHTarget(ctx)
+	if err != nil || current.id != target.id {
+		_ = request.Reply(false, nil)
+		return
+	}
+	_ = request.Reply(true, nil)
+	if err := workspacessh.WriteClaudeTarget(channel, reply.ProjectFolder); err == nil {
+		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+	}
 }
 
 func startWorkspaceSSHProgram(ctx context.Context, cmd *exec.Cmd, channel ssh.Channel, terminal workspaceSSHTerminal, activity *sshActivity) (*os.File, <-chan uint32, error) {

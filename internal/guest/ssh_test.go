@@ -1,7 +1,10 @@
 package guest
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -10,9 +13,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jflatten/ShiftBox/internal/workspacessh"
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -291,6 +297,346 @@ func TestWorkspaceSSHSessionCommands(t *testing.T) {
 	} {
 		if got := workspaceSSHSessionArgs(tc.name, tc.payload); !slices.Equal(got, tc.want) {
 			t.Errorf("workspaceSSHSessionArgs(%q, %q) = %q, want %q", tc.name, tc.payload, got, tc.want)
+		}
+	}
+}
+
+// TestClaudeTargetCommand reads the effective working directory inside the developer
+// process, preserves Unicode and spaces, and accepts no client-selected path.
+func TestClaudeTargetCommand(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "München demo")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	var response bytes.Buffer
+	if err := RunWorkspaceSSHCommand(t.Context(), []string{"ssh-claude-target"}, nil, &response); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workspacessh.ReadClaudeTarget(&response)
+	if err != nil || got.ProjectFolder != folder {
+		t.Fatalf("target response = %q, %v, want %q", got.ProjectFolder, err, folder)
+	}
+	if err := RunWorkspaceSSHCommand(t.Context(), []string{"ssh-claude-target", "/elsewhere"}, nil, &response); err == nil {
+		t.Fatal("accepted an argument to the project folder query")
+	}
+}
+
+// TestClaudeTargetSSHSession verifies pinned SSH dispatch, requires the original
+// primary even when its replacement is running, and refuses PTY or arguments.
+func TestClaudeTargetSSHSession(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	var primary atomic.Value
+	var replaceDuringRead atomic.Bool
+	primary.Store(id)
+	root := t.TempDir()
+	const want = "/work trees/Glück"
+	runtime := devContainer{workspace: root, config: "custom/devcontainer.json",
+		run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[1] == "ls" {
+				return []byte(primary.Load().(string)), nil
+			}
+			return []byte("bridge"), nil
+		},
+		sshExec: func(ctx context.Context, args ...string) *exec.Cmd {
+			suffix := []string{"--config", filepath.Join(root, "custom/devcontainer.json"), "--container-id", id, workspaceSSHBinary, "ssh-claude-target"}
+			if !slices.Equal(args[len(args)-len(suffix):], suffix) {
+				t.Errorf("unexpected container exec arguments %q", args)
+			}
+			if replaceDuringRead.Load() {
+				primary.Store(strings.Repeat("c", 64))
+			}
+			return exec.CommandContext(ctx, "/usr/bin/printf", "%s", `{"projectFolder":"/work trees/Glück"}`)
+		},
+	}
+	client, activity := claudeSSHFixture(t, runtime)
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := session.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.RequestSubsystem(workspacessh.ClaudeTargetSubsystem); err != nil {
+		t.Fatal(err)
+	}
+	got, err := workspacessh.ReadClaudeTarget(response)
+	if err != nil || got.ProjectFolder != want || !activity.latest().IsZero() {
+		t.Fatalf("target = %q, %v, activity %v", got.ProjectFolder, err, activity.latest())
+	}
+	for _, tc := range []struct {
+		name, primary, subsystem string
+		pty                      bool
+	}{
+		{"unexpected argument", id, workspacessh.ClaudeTargetSubsystem + " /other", false},
+		{"older subsystem", id, "shiftbox-claude-target-v0", false},
+		{"PTY", id, workspacessh.ClaudeTargetSubsystem, true},
+		{"replaced primary", strings.Repeat("b", 64), workspacessh.ClaudeTargetSubsystem, false},
+		{"ambiguous primary", id + "\n" + strings.Repeat("b", 64), workspacessh.ClaudeTargetSubsystem, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary.Store(tc.primary)
+			session, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if tc.pty {
+				if err := session.RequestPty("xterm", 24, 80, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := session.RequestSubsystem(tc.subsystem); err == nil {
+				t.Fatal("accepted invalid target request")
+			}
+		})
+	}
+	// A rebuild can replace the primary while the path subprocess is running.
+	primary.Store(id)
+	replaceDuringRead.Store(true)
+	session, err = client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.RequestSubsystem(workspacessh.ClaudeTargetSubsystem); err == nil {
+		t.Error("published a folder from a primary replaced during the query")
+	}
+
+}
+
+func claudeSSHFixture(t *testing.T, runtime devContainer) (*ssh.Client, *sshActivity) {
+	t.Helper()
+	service, err := newWorkspaceSSH(t.TempDir(), runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(service.hostKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	activity := &sshActivity{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if conn, err := listener.Accept(); err == nil {
+			service.serve(ctx, conn, activity)
+		}
+	}()
+	t.Cleanup(func() { cancel(); listener.Close(); <-done })
+	client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{User: "developer", HostKeyCallback: ssh.FixedHostKey(key), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client, activity
+}
+
+// TestClaudeDesktopRemoteTransport exercises first-install exec, an actual helper
+// binary uploaded over SFTP, and its stdio RPC bridge over a second SSH channel.
+// The opt-in fixture is a fresh, network-isolated Linux container with /home/developer
+// writable by uid 65534 and the built ShiftBox agent at workspaceSSHBinary.
+func TestClaudeDesktopRemoteTransport(t *testing.T) {
+	container, binary := os.Getenv("SHIFTBOX_TEST_CLAUDE_GUEST_CONTAINER"), os.Getenv("SHIFTBOX_TEST_CLAUDE_SSH_BINARY")
+	if container == "" || binary == "" {
+		t.Skip("requires a disposable Linux guest and the installed Desktop build's Linux helper")
+	}
+	id := strings.Repeat("d", 64)
+	runtime := devContainer{
+		workspace: "/home/developer", config: ".devcontainer/devcontainer.json",
+		run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[1] == "ls" {
+				return []byte(id), nil
+			}
+			return []byte("none"), nil
+		},
+		sshExec: func(ctx context.Context, args ...string) *exec.Cmd {
+			i := slices.Index(args, "--container-id")
+			if i < 0 || i+2 >= len(args) || args[i+1] != id {
+				panic("fixture lost pinned primary")
+			}
+			flags := []string{"exec", "-i", "--user", "65534:65534", "--workdir", "/home/developer", "--env", "HOME=/home/developer", container}
+			return exec.CommandContext(ctx, "docker", append(flags, args[i+2:]...)...)
+		},
+	}
+	client, activity := claudeSSHFixture(t, runtime)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	run := func(command string) []byte {
+		t.Helper()
+		session, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		out, err := session.CombinedOutput(command)
+		if err != nil {
+			t.Fatalf("remote fixture command failed: %v (%q)", err, out)
+		}
+		return out
+	}
+	const srvDir = "/home/developer/.claude/remote/srv/fixture-version"
+	const runDir = "/home/developer/.claude/remote/run/fixture-computer"
+	const server = srvDir + "/server"
+	socket := runDir + "/rpc.sock"
+	run("umask 077 && mkdir -p " + srvDir + " " + runDir)
+	beforeTransfer := activity.latest()
+	files, err := sftp.NewClient(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.Close()
+	src, err := os.Open(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := files.Create(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Chmod(server, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !activity.latest().After(beforeTransfer) {
+		t.Fatal("SFTP upload did not count as activity")
+	}
+	if got := string(run(server + " --version")); !strings.Contains(got, "claude-ssh ") {
+		t.Fatalf("unexpected remote helper version: %q", got)
+	}
+	type bridgeCase struct {
+		Name    string
+		Command string
+	}
+	cases := []bridgeCase{{"direct", server + " --bridge --socket " + socket}}
+	if captures := os.Getenv("SHIFTBOX_TEST_CLAUDE_PROBES"); captures != "" {
+		// Install a harmless version probe so the native command can inspect its
+		// candidate CLI and proceed to the real helper without a Claude account.
+		run(`mkdir -p .claude/remote/ccd-cli && printf '#!/bin/sh\necho 1.0\n' > .claude/remote/ccd-cli/fixture-cli && chmod 700 .claude/remote/ccd-cli/fixture-cli`)
+		raw, err := os.ReadFile(captures)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded []bridgeCase
+		if err := json.Unmarshal(raw, &recorded); err != nil || len(recorded) != 12 {
+			t.Fatalf("expected twelve Desktop probe variants: %v", err)
+		}
+		cases = append(cases, recorded...)
+	}
+	// Only the private socket peer is simulated. Upload, version probe, SSH
+	// exec, helper bridge and RPC byte exchange run their normal paths.
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			peer, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			ready, err := peer.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.Start(`perl -MIO::Socket::UNIX -e 'unlink $ARGV[0]; $s=IO::Socket::UNIX->new(Type=>SOCK_STREAM,Local=>$ARGV[0],Listen=>1) or die $!; chmod 0600,$ARGV[0]; syswrite(STDOUT,"R"); $c=$s->accept; while(sysread($c,$b,1024)){syswrite($c,$b)}' ` + socket); err != nil {
+				t.Fatal(err)
+			}
+			var started [1]byte
+			if _, err := io.ReadFull(ready, started[:]); err != nil || started[0] != 'R' {
+				t.Fatalf("socket fixture readiness %q, %v", started, err)
+			}
+			beforeRPC := activity.latest()
+			bridge, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bridge.Close()
+			in, err := bridge.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := bridge.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bridge.Start(tc.Command); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(out)
+			if tc.Name != "direct" {
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						t.Fatalf("native probe exited before its bridge marker: %v", err)
+					}
+					if strings.HasPrefix(line, "__PRBEND__") {
+						break
+					}
+				}
+				if isClaudeBridgeExec("true; "+tc.Command) || isClaudeBridgeExec(strings.Replace(tc.Command, "printenv HOME", "whoami", 1)) {
+					t.Error("classified a modified native shell command as idle")
+				}
+			}
+			data := []byte{0, 255, 'R', 'P', 'C', '\n'}
+			if _, err := in.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.Close(); err != nil {
+				t.Fatal(err)
+			}
+			echo, err := io.ReadAll(reader)
+			if err != nil || !bytes.Equal(data, echo) {
+				t.Fatalf("native bridge returned %x, %v; want %x", echo, err, data)
+			}
+			if err := bridge.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if !activity.latest().Equal(beforeRPC) {
+				t.Error("native probe or idle RPC payload refreshed workspace activity")
+			}
+		})
+	}
+}
+
+// TestClaudeBridgeActivity keeps ordinary commands, compound shell programs and
+// similarly named files under the existing SSH input accounting rules.
+func TestClaudeBridgeActivity(t *testing.T) {
+	const binary = "/home/dev/.claude/remote/srv/v1/server"
+	const socket = "/home/dev/.claude/remote/run/mac/rpc.sock"
+	for _, tc := range []struct {
+		command string
+		bridge  bool
+	}{
+		{binary + " --bridge --socket " + socket, true},
+		{"'" + binary + "' '--bridge' '--socket' '" + socket + "'", true},
+		{"exec '" + binary + "' --bridge --socket '" + socket + "'", true},
+		{"echo " + binary + " --bridge --socket " + socket, false},
+		{binary + " --bridge --socket " + socket + "; date", false},
+		{binary + " --bridge --socket " + socket + " &", false},
+		{binary + " --bridge --socket /tmp/rpc.sock", false},
+		{binary + " --bridge --socket /home/other/.claude/remote/run/mac/rpc.sock", false},
+		{binary + " --bridge --socket /home/dev/.claude/remote/run/../rpc.sock", false},
+		{"/tmp/server --bridge --socket " + socket, false},
+		{binary + " --serve --socket " + socket, false},
+	} {
+		if got := isClaudeBridgeExec(tc.command); got != tc.bridge {
+			t.Errorf("isClaudeBridgeExec(%q)=%t, want %t", tc.command, got, tc.bridge)
 		}
 	}
 }

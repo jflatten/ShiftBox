@@ -177,6 +177,22 @@ func TestPowerWorkerReconcilesLostReplies(t *testing.T) {
 	}
 	clockAdvance = 0
 
+	// An offline connector with the current version still cannot reserve
+	// capacity after the stop completes and the controller reopens its DB.
+	err = database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		var version int64
+		if err := tx.QueryRowContext(ctx, "SELECT version FROM workspaces WHERE id=$1", id).Scan(&version); err != nil {
+			return err
+		}
+		_, err := AdmitPower(ctx, tx, journal, PowerIntent{WorkspaceID: id, ActorID: "reservation-owner",
+			RequestKey: uuid.NewString(), Action: "start", Version: version, AutomaticStart: true}, journalClock())
+		return err
+	})
+	if !errors.Is(err, ErrManualStop) {
+		t.Fatalf("AdmitPower(automatic start after manual stop) = %v, want ErrManualStop", err)
+	}
+	checkReservation(t, db, id, "released", "reserved")
+
 	start := admit("start")
 	machines.LoseReply("start")
 	run(start, provider.ErrOutcomeUnknown)

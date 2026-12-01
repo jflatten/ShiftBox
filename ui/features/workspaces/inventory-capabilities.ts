@@ -1,7 +1,7 @@
 import { QueryClient, QueryObserver, type FetchQueryOptions } from '@tanstack/react-query';
 import { availableWorkspaceCommands, workspaceDetailOptions } from './workspace-commands';
 import { workspaceSSHOptions } from './workspace-ssh-service';
-import { workspaceName, type Workspace } from './workspace';
+import { servicesTransitioning, workspaceName, type Workspace } from './workspace';
 
 const commandLabels = {
   interrupt: 'Stop deployment', start: 'Start', stop: 'Stop', rebuild: 'Rebuild', ide: 'Open IDE',
@@ -74,13 +74,19 @@ async function readShared<T>(options: FetchQueryOptions<T, Error, T, string[]>, 
 async function inspectRow(row: Workspace, options: InventoryOptions): Promise<string[] | null> {
   const labels: string[] = [];
   if (options.service || options.sort === 'services') {
-    const ide = row.services?.includes('code-server') === true;
-    if ((options.service === 'ide' && !ide) || (options.service === 'none' && ide)) return null;
+    const services = servicesTransitioning(row) ? [] : row.services;
+    const ide = services?.includes('code-server') === true;
+    const claude = services?.includes('claude-code') === true;
+    if ((options.service === 'ide' && !ide) || (options.service === 'claude-code' && !claude) ||
+      (options.service === 'none' && (ide || claude))) return null;
     const needsAlias = options.sort === 'services' || options.service === 'ssh' || options.service === 'none';
-    const ssh = needsAlias && row.desiredState === 'running' && row.observedState === 'running' &&
-      !!await readShared(workspaceSSHOptions(row.id, options.accountId), options);
+    const ssh = needsAlias && services?.includes('ssh') && (
+      (row.desiredState === 'stopped' && row.observedState === 'stopped') ||
+      (row.desiredState === 'running' && row.observedState === 'running' &&
+        !!await readShared(workspaceSSHOptions(row.id, options.accountId), options)));
     if ((options.service === 'ssh' && !ssh) || (options.service === 'none' && ssh)) return null;
     if (options.sort === 'services') {
+      if (claude) labels.push('Open in Claude Code');
       if (ide) labels.push('Open VS Code');
       if (ssh) labels.push('SSH');
     }

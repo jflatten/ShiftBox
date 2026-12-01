@@ -138,13 +138,13 @@ func TestWorkspaceListServices(t *testing.T) {
 		}
 	}
 	const recent = "2026-11-13T23:59:55.000000000Z"
-	hidden, visible := []string{}, []string{"code-server"}
+	hidden, sshOnly, visible := []string{}, []string{"ssh"}, []string{"code-server", "ssh"}
 	report(2, "healthy", recent)
-	check("another generation reported", hidden)
+	check("another generation reported", sshOnly)
 	report(1, "healthy", "2026-11-13T23:58:30.000000000Z")
-	check("report expired", hidden)
+	check("report expired", sshOnly)
 	report(1, "error", recent)
-	check("IDE became unhealthy", hidden)
+	check("IDE became unhealthy", sshOnly)
 	report(1, "healthy", recent)
 	check("authorized owner", visible)
 	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='stopped'`)
@@ -156,6 +156,15 @@ func TestWorkspaceListServices(t *testing.T) {
 	executeLifecycleFixture(t, db, `INSERT INTO resource_grants(id,subject_user_id,resource_type,resource_id,action,granted_by,granted_at)
 		VALUES('grant','administrator','workspace',$1,'workspace.connect_admin','administrator','2026-11-13T23:00:00Z')`, lifecycleWorkspaceID)
 	check("administrator with connection grant", visible)
+	// Cold starts have no fresh guest probes. Discovery still checks both start and service access.
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='stopped',observed_state='stopped',provider_instance_id='retained'`)
+	check("retained workspace with connection grant", visible)
+	executeLifecycleFixture(t, db, `UPDATE resource_grants SET revoked_at='2026-11-13T23:59:59Z' WHERE id='grant'`)
+	check("retained workspace with revoked connection grant", hidden)
+	principal.User.ID, principal.Session.UserID, principal.User.Role = "user", "user", "member"
+	check("retained workspace owner", visible)
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET provider_instance_id=NULL`)
+	check("workspace with no provider machine", hidden)
 }
 
 // TestWorkspaceLifecycleReads verifies shared, durable display evidence, including

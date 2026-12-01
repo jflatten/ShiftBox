@@ -95,8 +95,25 @@ func TestWorkspacePowerAPI(t *testing.T) {
 	request("rebuild", `"5"`, "workspace-rebuild-one", "", 409, "workspace.action_unavailable")
 	request("start", `"4"`, startKey, "", 412, "request.version_mismatch")
 	request("start", `"5"`, startKey, `{"ownerId":"someone"}`, 400, "request.invalid_body")
+	// Service launches use the same power admission but additionally require entry authority.
+	request("start", `"5"`, startKey, `{"service":"preview-3000"}`, 400, "request.invalid_body")
+	request("start", `"5"`, startKey, `{"service":null}`, 400, "request.invalid_body")
+	request("stop", `"5"`, startKey, `{"service":"ssh"}`, 400, "request.invalid_body")
+	exec("UPDATE sessions SET user_id='owner' WHERE id='launch-session'")
+	request("start", `"5"`, startKey, `{"service":"code-server"}`, 403, "workspace.service_denied")
+	request("start", `"5"`, startKey, `{"service":"ssh"}`, 403, "workspace.service_denied")
+	exec(`INSERT INTO resource_grants(id,subject_user_id,resource_type,resource_id,action,granted_by,granted_at)
+		VALUES('ide-grant','owner','workspace',$1,'workspace.connect_admin','member',$2)`, workspaceID, now.Format(time.RFC3339Nano))
+	// The granted administrator reaches ordinary capacity admission. Stale clicks lose that access after revocation.
 	exec("UPDATE capacity_budgets SET cpu_limit=1")
-	request("start", `"5"`, startKey, "", 409, "workspace.capacity_exceeded")
+	request("start", `"5"`, startKey, `{"service":"ssh"}`, 409, "workspace.capacity_exceeded")
+	exec("UPDATE resource_grants SET revoked_at=$1 WHERE id='ide-grant'", now.Format(time.RFC3339Nano))
+	request("start", `"5"`, startKey, `{"service":"ssh"}`, 403, "workspace.service_denied")
+	checkState("stopped", "released", 5, 0)
+	exec("UPDATE sessions SET user_id='member' WHERE id='launch-session'")
+	request("start", `"4"`, startKey, `{"service":"code-server"}`, 412, "request.version_mismatch")
+	exec("UPDATE capacity_budgets SET cpu_limit=1")
+	request("start", `"5"`, startKey, `{"service":"code-server"}`, 409, "workspace.capacity_exceeded")
 	checkState("stopped", "released", 5, 0)
 	exec("UPDATE capacity_budgets SET cpu_limit=2")
 	exec(`CREATE TRIGGER fail_power_journal BEFORE INSERT ON operation_events
@@ -104,7 +121,7 @@ func TestWorkspacePowerAPI(t *testing.T) {
 	request("start", `"5"`, startKey, "", 500, "")
 	checkState("stopped", "released", 5, 0)
 	exec("DROP TRIGGER fail_power_journal")
-	start := request("start", `"5"`, startKey, "", 202, "")
+	start := request("start", `"5"`, startKey, `{"service":"ssh"}`, 202, "")
 	if start.Type != "start" || start.Status != "pending" {
 		t.Fatalf("unexpected accepted start: %+v", start)
 	}

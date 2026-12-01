@@ -23,20 +23,22 @@ import (
 )
 
 type workspaceSSH struct {
-	db       *sql.DB
-	registry *proxy.Registry
-	journal  *operation.Journal
-	open     func(context.Context, string, int64, string) (net.Conn, string, error)
-	now      func() time.Time
+	claudeLaunch bool
+	db           *sql.DB
+	registry     *proxy.Registry
+	journal      *operation.Journal
+	open         func(context.Context, string, int64, string) (net.Conn, string, error)
+	now          func() time.Time
 }
 
 type sshAdmission struct {
-	scope          proxy.Scope
-	installationID string
-	generation     int64
-	deadline       time.Time
-	ready          bool
-	startID        string
+	scope             proxy.Scope
+	installationID    string
+	generation        int64
+	manualStopVersion int64
+	deadline          time.Time
+	ready             bool
+	startID           string
 }
 
 type sshWorkspaceTarget struct {
@@ -83,6 +85,8 @@ func NewWorkspaceSSHAPI(db *sql.DB, registry *proxy.Registry, journal *operation
 			mux.Handle(pattern, ssh.authenticated(ssh.readiness))
 		case "connectWorkspaceSSH":
 			mux.Handle(pattern, ssh.authenticated(ssh.connect))
+		case "prepareClaudeLaunch":
+			mux.Handle(pattern, ssh.authenticated(ssh.prepareClaudeLaunch))
 		case "downloadWorkspaceSSHHelper":
 			mux.Handle(pattern, helperDownloadHandler(db, origin, now, route, helperImage))
 		case "approveWorkspaceSSHHelper":
@@ -209,9 +213,29 @@ func (s workspaceSSH) admit(ctx context.Context, id, token string, expected *ssh
 		if err != nil {
 			return err
 		}
+		if s.claudeLaunch {
+			enabled, err := claudeCodeEnabled(ctx, tx, principal.InstallationID)
+			if err != nil {
+				return err
+			}
+			if !enabled {
+				return claudeDisabled
+			}
+		}
 		waitingStartID := ""
 		if stage == sshCheckReady && expected != nil {
 			waitingStartID = expected.startID
+		}
+		// Sample the fence before eligibility. Under PostgreSQL READ COMMITTED
+		// an intervening stop may invalidate an earlier read, never become the
+		// version bound to an authorization that predates that stop.
+		var stopVersion int64
+		err = tx.QueryRowContext(ctx, "SELECT last_manual_stop_version FROM workspaces WHERE id=$1", id).Scan(&stopVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return sshDenied
+		}
+		if err != nil {
+			return err
 		}
 		target, err := workspaceSSHAuthority(ctx, tx, store, principal, id, now, s.journal != nil, waitingStartID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -219,6 +243,11 @@ func (s workspaceSSH) admit(ctx context.Context, id, token string, expected *ssh
 		}
 		if err != nil {
 			return err
+		}
+		// During a manual shutdown an authorized connector may establish the
+		// control channel only to receive restart guidance. No SSH data follows.
+		if !s.claudeLaunch && target.start.ManualStop {
+			target.Resource.Eligible = true
 		}
 		decision := auth.Authorize(principal, target.Action, target.Resource, target.Grants, now)
 		if !decision.Allowed {
@@ -234,16 +263,22 @@ func (s workspaceSSH) admit(ctx context.Context, id, token string, expected *ssh
 			}
 		}
 		admission = sshAdmission{scope: scope, installationID: principal.InstallationID, generation: target.generation,
-			deadline: deadline, ready: target.ready, startID: target.start.OperationID}
+			deadline: deadline, ready: target.ready, startID: target.start.OperationID, manualStopVersion: stopVersion}
 		if expected != nil && (admission.scope != expected.scope || admission.installationID != expected.installationID ||
 			admission.generation != expected.generation) {
 			return sshDenied
 		}
+		if expected != nil && expected.manualStopVersion != stopVersion {
+			return powerAdmissionProblem(workspace.ErrManualStop)
+		}
+		if stage != sshAuthorize && target.start.ManualStop && !s.claudeLaunch {
+			return powerAdmissionProblem(workspace.ErrManualStop)
+		}
 		switch target.start.TerminalStatus {
 		case "failed":
-			return Problem{Title: "Workspace start failed. Open Workspaces to review and retry."}
+			return Problem{Status: http.StatusConflict, Code: "workspace.start_failed", Title: "Workspace start failed. Open Workspaces to review and retry."}
 		case "cancelled":
-			return Problem{Title: "Workspace start was cancelled. Open Workspaces to review its state."}
+			return Problem{Status: http.StatusConflict, Code: "workspace.start_cancelled", Title: "Workspace start was cancelled. Open Workspaces to review its state."}
 		}
 		if stage >= sshCheckReady && !admission.ready {
 			return errSSHNotReady
@@ -251,7 +286,7 @@ func (s workspaceSSH) admit(ctx context.Context, id, token string, expected *ssh
 		if stage == sshStart && !admission.ready && admission.startID == "" {
 			op, err := workspace.AdmitPower(ctx, tx, s.journal, workspace.PowerIntent{
 				WorkspaceID: id, ActorID: principal.User.ID, RequestKey: "ssh-start-" + RequestID(ctx),
-				Action: "start", Version: target.start.Version,
+				Action: "start", Version: target.start.Version, AutomaticStart: !s.claudeLaunch,
 			}, now)
 			if err != nil {
 				return powerAdmissionProblem(err)
@@ -284,6 +319,13 @@ func (s workspaceSSH) connect(w http.ResponseWriter, r *http.Request, token stri
 		WriteProblem(w, RequestID(ctx), Problem{Status: http.StatusBadRequest, Code: "ssh.upgrade_required", Title: "Use the ShiftBox helper to connect"})
 		return
 	}
+	// The initial check authorizes this control channel. Report later stop
+	// and revocation decisions over it so installed helpers can display them.
+	socket, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{workspacessh.Subprotocol}})
+	if err != nil {
+		return
+	}
+	defer socket.CloseNow()
 	unregister, err := s.registry.Register(admission.scope, func() error {
 		current, err := s.admit(ctx, id, token, &admission, sshAuthorize)
 		if err != nil {
@@ -296,16 +338,12 @@ func (s workspaceSSH) connect(w http.ResponseWriter, r *http.Request, token stri
 		return nil
 	})
 	if err != nil {
-		writeSSHProblem(w, r, err)
+		writeSSHControlError(ctx, socket, err)
 		return
 	}
 	defer unregister()
 	active, expire := context.WithTimeout(ctx, admission.deadline.Sub(s.now()))
 	defer expire()
-	socket, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{workspacessh.Subprotocol}})
-	if err != nil {
-		return
-	}
 	stopSocket := context.AfterFunc(active, func() { _ = socket.CloseNow() })
 	defer stopSocket()
 
@@ -379,7 +417,7 @@ func (s workspaceSSH) awaitSSHGuest(ctx context.Context, socket *websocket.Conn,
 			return open(ctx)
 		}
 		message := sshStartProgress(op)
-		if message != lastMessage {
+		if socket != nil && message != lastMessage {
 			if err := wsjson.Write(ctx, socket, workspacessh.Control{Type: workspacessh.Progress, Message: message}); err != nil {
 				return nil, "", err
 			}
