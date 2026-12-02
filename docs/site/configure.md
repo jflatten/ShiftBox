@@ -24,6 +24,8 @@ On a fresh AWS installation with a starter catalog, ShiftBox checks the regional
 
 The standard guest built for RC7 supports both GitHub and Bitbucket Cloud on all three sizes. Choose a profile for the resources your project needs. On an upgraded installation, check the profile’s **AMI image** before launching a Bitbucket project. [Update existing profiles]({{ '/upgrade-recovery/' | relative_url }}#review-the-upgrade-change-set)
 
+To use an image you build in your own AWS account, publish its Packer manifest under **AMI families**. [Build and publish a private workspace AMI]({{ '/configure/workspace-ami/' | relative_url }})
+
 ### When the resource profile list is empty
 
 If the default image is already available, go directly to **New resource profile**. If you also need an image, use the catalog from your installed release.

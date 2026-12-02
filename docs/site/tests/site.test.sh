@@ -16,7 +16,7 @@ cp -R "$site/_layouts" "$fixture_site/"
 cp "$root/branding/png/shiftbox-logo-light-1600.png" "$fixture/branding/png/"
 
 # Build the public guides without exposing neighboring files or branding.
-for guide in index install setup-helper configure first-workspace workspaces contributing private-access troubleshooting upgrade-recovery; do
+for guide in index install setup-helper configure workspace-ami first-workspace workspaces contributing private-access troubleshooting upgrade-recovery; do
     cp "$site/$guide.md" "$fixture_site/$guide.md"
 done
 for screenshot in setup-administrator.png setup-activate.png; do
@@ -89,6 +89,9 @@ test -s "$scratch/rendered/workspaces/index.html"
 
 # A new administrator can find the configuration guide and both independent cache settings.
 grep -Fq 'href="/configure/"' "$scratch/rendered/index.html"
+# Administrators can reach the private AMI procedure from the resource profile settings.
+grep -Fq 'href="/configure/workspace-ami/"' "$scratch/rendered/configure/index.html"
+grep -Fq 'Validate and publish' "$scratch/rendered/configure/workspace-ami/index.html"
 for setting in 'Session timeout' 'Inactivity shutdown' 'Retain cached image content' 'Built devcontainer images'; do
     grep -Fq "$setting" "$scratch/rendered/configure/index.html"
 done
