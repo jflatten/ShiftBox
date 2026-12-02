@@ -31,6 +31,16 @@ These commands target the implemented candidate, including its new customer reci
 | Existing output directory, failed customization, failed seal, expired or mismatched handoff | No overwrite, append, stale success output or rebuild of frozen inputs. Reconcile any AWS resource already created. |
 | Historical release, new release, changed asset set, skipped marker confirmation or incomplete cleanup | Historical release and installer fixtures retain their behavior. The six-file release passes only with matching assets and complete v2 evidence. Core install avoids the optional bundle download. |
 
+### Offline results for joint review
+
+On December 2, 2026, all 13 commands above passed on the implementation checkout,
+including 133 release assertions, 13 cost tests and all four Go packages. The five
+mocked Terraform qualification-role tests also passed. Packer 1.14.2 and Amazon
+plugin 1.8.4 validated both key modes. A local Packer builder exercised download,
+provisioning, customization, sealing and manifest failures. The live EC2 source,
+private SSH route and signed-in workspace observations are recorded during the
+staffed run.
+
 ## 2. Select the qualification environment
 
 Use the existing [qualification runbook](../../platform/qualification/README.md) for budget, roles, route, DNS, operator access and cleanup. Include the additional Packer builds, root volumes, snapshots, validation launch and workspace in the cost, elapsed-time and concurrency estimate. Verify the approved run fits remaining headroom. Use the release-matched disposable deployment and record its CloudFormation stack name and management URL. If multiple live deployments exist and the target is unnamed, stop and ask which to use before development actions.
@@ -46,12 +56,12 @@ Check that the selected stack grants `LaunchPrivateWorkspaceImage` in both the c
 
 ## 3. Build the baseline and verify the alternate inputs
 
-Use one shell for the following blocks. Obtain `EXPECTED_TEMPLATE_SHA256` from the independently verified candidate distribution field `customAmi.template.sha256` in qualification preflight. Record it alongside the RC tag and GitHub asset ID. Set `CANDIDATE_TAG`, `STACK_NAME`, `BUILD_SUBNET`, `BUILD_SG` and a unique `RUN_LABEL` for this exercise. For example, use a lowercase alphanumeric run label from the qualification job. Record both planned build IDs in the private evidence for the selected run. The EC2 query below captures the eligible images and their creation dates before the baseline build. If the catalog changes during the run, reconcile the timestamped selection with EC2. Record temporary key identity as it is created so cleanup can recover an interrupted build. The script assumes the variables are exported and `jq`, `curl`, OpenSSL, the AWS CLI and Packer are available.
+Use one shell for the following blocks. Obtain `EXPECTED_TEMPLATE_SHA256` from the independently verified candidate distribution field `customAmi.template.sha256` in qualification preflight. Record it alongside the RC tag and GitHub asset ID. Set `CANDIDATE_TAG`, `STACK_NAME`, `BUILD_SUBNET` and `BUILD_SG` from the staffed qualification handoff. Use its exact stack name, `sbq-<run-id>-<attempt>`, as `RUN_LABEL` so the planned build IDs match the cleanup and promotion records. Record both planned build IDs in the private evidence for the selected run. The EC2 query below captures the eligible images and their creation dates before the baseline build. If the catalog changes during the run, reconcile the timestamped selection with EC2. Record temporary key identity as it is created so cleanup can recover an interrupted build. The script assumes the variables are exported and `jq`, `curl`, OpenSSL, the AWS CLI and Packer are available.
 
 ```sh
 set -eu
-: "${EXPECTED_TEMPLATE_SHA256:?}" "${CANDIDATE_TAG:?}" "${STACK_NAME:?}" "${BUILD_SUBNET:?}" "${BUILD_SG:?}" "${RUN_LABEL:?}"
-case "$RUN_LABEL" in *[!a-z0-9-]*|'') exit 1 ;; esac
+: "${EXPECTED_TEMPLATE_SHA256:?}" "${CANDIDATE_TAG:?}" "${STACK_NAME:?}" "${BUILD_SUBNET:?}" "${BUILD_SG:?}"
+export RUN_LABEL="$STACK_NAME"
 QUAL_DIR="$(mktemp -d)"
 export QUAL_DIR
 unset PKR_VAR_source_ami PKR_VAR_build_key_pair PKR_VAR_build_private_key_file
