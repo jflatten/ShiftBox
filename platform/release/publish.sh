@@ -9,7 +9,9 @@ source "$here/manifest.sh"
 repository=jflatten/ShiftBox
 stable_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 candidate_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*$'
-assets=(distribution-manifest.json install.sh shiftbox-aws-cloudformation.yaml shiftbox-aws-support.tar.gz)
+asset_names() {
+  jq -er "$manifest_filter"'asset_names(.schemaVersion)[]' "$1/distribution-manifest.json"
+}
 
 fail() {
   printf 'Release publication: %s\n' "$*" >&2
@@ -96,8 +98,8 @@ verify_draft() {
   validate_assets "$tag" "$source" "$directory" || return 1
   identity=$(marker "$directory" "$source") || return 1
   expected_manifest=$(manifest_sha256 "$directory/distribution-manifest.json") || return 1
-  expected_assets=$(jq -c --arg manifest "$expected_manifest" '
-    [.installer, .template, .supportAssets, {name:"distribution-manifest.json",sha256:$manifest}]
+  expected_assets=$(jq -c --arg manifest "$expected_manifest" "$manifest_filter"'
+    (release_assets + [{name:"distribution-manifest.json",sha256:$manifest}])
     | map({key:.name,value:("sha256:"+.sha256)}) | from_entries
   ' "$directory/distribution-manifest.json") || return 1
   if ! jq -er --arg tag "$tag" --arg phase "$phase" --arg marker "$identity" --argjson expected "$expected_assets" '
@@ -105,8 +107,9 @@ verify_draft() {
     | select((.body | split("\n") | map(select(startswith("<!-- shiftbox-release ")))) == [$marker])
     | select((.assets | type == "array") and
         ((.assets | unique_by(.name) | length) == (.assets | length)) and
-        all(.assets[]; .name as $name | .state == "uploaded" and
-          ($expected | has($name)) and .digest == $expected[$name]))
+        ((.assets | unique_by(.id) | length) == (.assets | length)) and
+        all(.assets[]; (.id | type == "number" and . > 0 and floor == .) and (.name as $name | .state == "uploaded" and
+          ($expected | has($name)) and .digest == $expected[$name])))
     | if .draft == true and .immutable != true then "draft"
       elif .draft == false and .immutable == true and ((.assets | length) == ($expected | length)) then "published"
       else empty end
@@ -164,7 +167,8 @@ check_context() {
 assert_complete_draft() {
   local tag=$1 source=$2 directory=$3 release=$4
   verify_draft "$tag" "$source" "$directory" "$release" >/dev/null &&
-    jq -e --argjson count "${#assets[@]}" '.assets | length == $count' "$release" >/dev/null
+    jq -e --slurpfile manifest "$directory/distribution-manifest.json" "$manifest_filter"'
+      (.assets | length) == (asset_names($manifest[0].schemaVersion) | length)' "$release" >/dev/null
 }
 
 prepare_draft() (
@@ -196,12 +200,19 @@ prepare_draft() (
   current="$scratch/current.json"
   status=$(verify_draft "$tag" "$source" "$directory" "$current") || exit 1
   [ "$status" != published ] || exit 0
-  for asset in "${assets[@]}"; do
+  cp "$current" "$scratch/before-upload.json"
+  local names
+  names=$(asset_names "$directory") || exit 1
+  while IFS= read -r asset; do
     if ! jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' "$current" >/dev/null; then
       gh release upload "$tag" "$directory/$asset" --repo "$repository" || exit 1
     fi
-  done
+  done <<<"$names"
   read_releases | select_release "$tag" >"$current" || exit 1
+  jq -e --slurpfile before "$scratch/before-upload.json" '
+    . as $after | .id == $before[0].id and all($before[0].assets[]; . as $old |
+      any($after.assets[]; .name == $old.name and .id == $old.id))
+  ' "$current" >/dev/null || { fail 'GitHub replaced a previously recorded asset'; exit 1; }
   assert_complete_draft "$tag" "$source" "$directory" "$current" ||
     fail 'uploaded draft assets did not match the approved payload'
 )
@@ -263,6 +274,65 @@ finalize() (
   [ "$status" = published ] || fail 'the published release was not immutable'
 )
 
+fetch_public() {
+  curl --disable --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+    --output "$2" "$1"
+}
+
+verify_pinned_bundle() (
+  local directory=$1 manifest="$1/distribution-manifest.json" tag url scratch expected
+  tag=$(jq -er '.candidateTag' "$manifest")
+  [[ $(channel "$tag") == rc ]] || exit 1
+  expected="https://github.com/$repository/releases/download/$tag/shiftbox-workspace-guest.tar.gz"
+  # Read the literal curl destination from the qualified HCL without executing an operator template.
+  url=$(sed -nE "s|^[[:space:]]*curl .*'(https://github[.]com/[^']+)'[[:space:]]*$|\1|p" "$directory/shiftbox-workspace.pkr.hcl")
+  [[ $url == "$expected" ]] || { fail 'stable recipe lost its exact RC archive URL'; exit 1; }
+  scratch=$(mktemp)
+  trap 'rm -f "$scratch"' EXIT
+  fetch_public "$url" "$scratch" && cmp "$scratch" "$directory/shiftbox-workspace-guest.tar.gz" &&
+    [[ $(manifest_sha256 "$scratch") == "$(jq -er .customAmi.guestBundle.sha256 "$manifest")" ]] ||
+    { fail 'the recipe URL no longer serves the qualified guest archive'; exit 1; }
+)
+
+verify_staffed_run() {
+  local evidence=$1 name run attempt api tag
+  name=$(jq -er '.customAmiBuild.run' "$evidence") || return 1
+  [[ $name =~ ^sbq-([1-9][0-9]{0,15})-([1-9][0-9]{0,3})$ ]] || { fail 'expected a staffed run identity'; return 1; }
+  run=${BASH_REMATCH[1]} attempt=${BASH_REMATCH[2]}
+  tag=$(jq -er '.candidate.tag' "$evidence") || return 1
+  api="repos/$repository/actions/runs/$run/attempts/$attempt"
+  gh api "$api" | jq -e --argjson attempt "$attempt" '
+    .path==".github/workflows/qualify-aws.yml" and .event=="workflow_dispatch" and
+    .head_branch=="main" and .run_attempt==$attempt and .conclusion=="success"
+  ' >/dev/null || { fail 'qualification attempt did not complete successfully'; return 1; }
+  gh api --paginate --slurp "$api/jobs?per_page=100" | jq -e --arg tag "$tag" '
+    [.[].jobs[]] | any(.[]; .name=="qualify" and .conclusion=="success" and
+      any(.steps[]; .name==("Read back staffed candidate "+$tag) and .conclusion=="success")) and
+    any(.[]; .name=="cleanup" and .conclusion=="success")
+  ' >/dev/null || fail 'staffed candidate readback or independent cleanup is missing'
+}
+
+# Public release downloads are checked without GitHub CLI credentials. Reruns can
+# repeat readback after a network interruption without changing the immutable release.
+public_readback() (
+  local tag=$1 source=$2 directory=$3 state names name
+  local scratch
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  fetch_public "https://api.github.com/repos/$repository/releases/tags/$tag" "$scratch/release.json" || exit 1
+  state=$(verify_draft "$tag" "$source" "$directory" "$scratch/release.json") || exit 1
+  [[ $state == published ]] || { fail 'expected an immutable public release'; exit 1; }
+  names=$(asset_names "$directory") || exit 1
+  while IFS= read -r name; do
+    fetch_public "https://github.com/$repository/releases/download/$tag/$name" "$scratch/$name" || exit 1
+    cmp "$directory/$name" "$scratch/$name" || { fail "public bytes differ for $name"; exit 1; }
+  done <<<"$names"
+  if [[ $tag != *-rc.* && $(jq -r .schemaVersion "$directory/distribution-manifest.json") == 3 ]]; then
+    verify_pinned_bundle "$scratch" || exit 1
+  fi
+  jq '{tag:.tag_name, releaseId:.id, assets:[.assets[] | {name,id,sha256:(.digest|ltrimstr("sha256:"))}]}' "$scratch/release.json"
+)
+
 case "${1-}:$#" in
   check-event:1) check_event ;;
   check-source:3) check_source "$2" "$3" ;;
@@ -272,6 +342,9 @@ case "${1-}:$#" in
   reserve-candidate:3) reserve_candidate "$2" "$3" ;;
   resume-candidate:3) reserve_candidate "$2" "$3" resume ;;
   prepare-draft:5) prepare_draft "$2" "$3" "$4" "$5" ;;
+  verify-pinned-bundle:2) verify_pinned_bundle "$2" ;;
+  verify-staffed-run:2) verify_staffed_run "$2" ;;
+  readback:4) public_readback "$2" "$3" "$4" ;;
   finalize:4) finalize "$2" "$3" "$4" ;;
   *) fail 'usage: publish.sh {check-event|check-source|check-stable-latest|verify-settings|verify-draft|reserve-candidate|resume-candidate|prepare-draft|finalize}' ;;
 esac

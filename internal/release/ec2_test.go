@@ -1,9 +1,12 @@
 package release
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -148,4 +151,33 @@ func TestEC2CatalogPinsValidatedRegionalAMI(t *testing.T) {
 			t.Fatalf("EC2Image(publisher account) = %v, want catalog conflict", err)
 		}
 	})
+}
+
+// TestCustomerManifestImportsOneBuild exercises the Packer-rendered manifest shared with the
+// provider and HTTP fixtures. An appended record would make the selected image ambiguous.
+func TestCustomerManifestImportsOneBuild(t *testing.T) {
+	raw, err := os.ReadFile("../../platform/packer/aws/testdata/customer-manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact, err := ReadEC2Manifest(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artifact.Manifest.ReleaseID != "valid" || artifact.Manifest.Guest.Version != "v1.4.2-rc.1" ||
+		artifact.EC2.Region != "us-east-2" || artifact.EC2.SourceAMI != "ami-0123456789abcdef0" {
+		t.Fatalf("ReadEC2Manifest(customer build) = %+v, %+v; want valid build with the release guest and resolved Ohio source", artifact.Manifest, artifact.EC2)
+	}
+	var manifest packerAMIManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Builds = append(manifest.Builds, manifest.Builds[0])
+	duplicate, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadEC2Manifest(bytes.NewReader(duplicate)); !errors.Is(err, ErrInvalidArtifact) {
+		t.Errorf("ReadEC2Manifest(appended build) = %v, want ErrInvalidArtifact", err)
+	}
 }

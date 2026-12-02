@@ -28,6 +28,40 @@ if [[ $region == us-west-2 && ${CASE:-none} =~ ^(probe|default-vpc)$ && ( $* == 
   probe=true
   tags=$(jq -c --arg name "$stack-p" 'map(if .Key == "cluster_name" then .Value = $name else . end)' <<<"$tags")
 fi
+# EC2 names and tags distinguish this failed build from another attempt and its supplied key.
+if [[ $service == ec2 && $region == us-east-2 && ( $* == *tag:shiftbox-build-id* || $* == *key-name,Values=shiftbox-* || $* == *'--filters Name='*'-id,Values='* && $* != *'Name=tag:'* ) ]]; then
+  case "$action" in
+    describe-instances) array=Reservations; gone=builder; ident=i-1234567890abcdef0 ;;
+    describe-volumes) array=Volumes; gone=build-volume; ident=vol-1234567890abcdef0 ;;
+    describe-key-pairs) array=KeyPairs; gone=key; ident=key-1234567890abcdef0 ;;
+    describe-images) array=Images; gone=image; ident=ami-1234567890abcdef0 ;;
+    describe-snapshots) array=Snapshots; gone=snapshot; ident=snap-1234567890abcdef0 ;;
+    *) exit 96 ;;
+  esac
+  if [[ ${CASE:-} == supplied-key && $array == KeyPairs && $* == *"Name=tag:shiftbox-build-id"* ]]; then
+    # A supplied key can carry deployment tags. Only a generated baseline key may be reaped.
+    jq -cn --arg name "$stack" '{KeyPairs:[{KeyName:("shiftbox-"+$name+"-baseline-"+$name+"-team"),
+      KeyPairId:"key-1234567890abcdef0", Tags:[{Key:"shiftbox-project",Value:"shiftbox"},
+      {Key:"shiftbox-cluster-name",Value:$name},{Key:"shiftbox-build-id",Value:("custom-"+$name)}]}]}'
+  elif [[ ! ${CASE:-} =~ ^(interrupted-build|foreign-build|foreign-backing)$ || -f "$CLEANUP_FIXTURE/$gone-deleted" ]]; then
+    jq -cn --arg array "$array" '{($array):[]}'
+  else
+    jq -cn --arg stack "$stack" --arg account "$account" --arg array "$array" --arg id "$ident" --arg scenario "$CASE" '
+      ((if $array == "KeyPairs" then "baseline-" else "custom-" end) + $stack) as $build |
+      [{Key:"shiftbox-project",Value:"shiftbox"},
+       {Key:"shiftbox-cluster-name",Value:(if $scenario=="foreign-build" then ($stack+"0") else $stack end)},
+       {Key:"shiftbox-build-id",Value:$build}] as $tags |
+      {($array):[(if $array=="Reservations" then {OwnerId:$account,Instances:[
+        {Tags:$tags,InstanceId:$id,VpcId:"vpc-abcd",State:{Name:"running"}}]}
+      elif $array=="Images" then {ImageId:$id,OwnerId:$account,Public:false,State:"available",
+        Name:("shiftbox-"+$build+"-amd64"), Tags:$tags,
+        BlockDeviceMappings:[{Ebs:{SnapshotId:(if $scenario=="foreign-backing" then "snap-fff" else "snap-1234567890abcdef0" end)}}]}
+      elif $array=="Snapshots" then {SnapshotId:$id,OwnerId:$account,State:"completed",Tags:$tags}
+      elif $array=="KeyPairs" then {KeyPairId:$id,KeyName:("shiftbox-"+$stack+"-"+$build),Tags:$tags}
+      else {VolumeId:$id,State:"available",Attachments:[],Tags:$tags} end)]}'
+  fi
+  exit
+fi
 case "$service:$action" in
   sts:get-caller-identity)
     printf '%s\n' "${ACCOUNT:-$account}"
@@ -108,8 +142,17 @@ case "$service:$action" in
   secretsmanager:describe-secret)
     jq -cn --arg secret "$secret" --argjson tags "$tags" '{ARN:$secret,Tags:$tags}'
     ;;
-  cloudformation:update-termination-protection|cloudformation:delete-stack|ec2:delete-volume|secretsmanager:delete-secret|ec2:terminate-instances|ec2:delete-vpc)
+  cloudformation:update-termination-protection|cloudformation:delete-stack|ec2:delete-volume|secretsmanager:delete-secret|ec2:terminate-instances|ec2:delete-vpc|ec2:deregister-image|ec2:delete-snapshot|ec2:delete-key-pair)
     printf '%s:%s %s %s\n' "$service" "$action" "$region" "$*" >>"$CLEANUP_FIXTURE/writes"
+    if [[ ${CASE:-} =~ ^(interrupted-build|foreign-build|foreign-backing)$ ]]; then
+      case "$action" in
+        terminate-instances) touch "$CLEANUP_FIXTURE/builder-deleted" ;;
+        delete-volume) touch "$CLEANUP_FIXTURE/build-volume-deleted" ;;
+        deregister-image) touch "$CLEANUP_FIXTURE/image-deleted" ;;
+        delete-snapshot) touch "$CLEANUP_FIXTURE/snapshot-deleted" ;;
+        delete-key-pair) touch "$CLEANUP_FIXTURE/key-deleted" ;;
+      esac
+    fi
     [[ $action != delete-stack ]] || touch "$CLEANUP_FIXTURE/stack-deleted"
     [[ $action != delete-volume ]] || touch "$CLEANUP_FIXTURE/volume-deleted"
     [[ $action != delete-secret ]] || touch "$CLEANUP_FIXTURE/secret-deleted"
@@ -139,6 +182,9 @@ export PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=jflatten/ShiftBox GITHUB_REF=refs
 export GITHUB_WORKFLOW_REF=jflatten/ShiftBox/.github/workflows/qualify-aws.yml@refs/heads/main
 export GITHUB_RUN_ID=123456789 GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=workflow_dispatch
 export SHIFTBOX_QUALIFICATION_ACCOUNT_ID=111122223333 SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID=444455556666
+
+# Reserve one minute of the immediate job's 28-minute step for a final failure report.
+grep -Fq 'deadline=$((SECONDS + 27 * 60))' "$here/cleanup.sh"
 
 # Missing and duplicated account pins fail before consulting AWS.
 if SHIFTBOX_QUALIFICATION_ACCOUNT_ID='' bash "$here/cleanup.sh" sweep >"$tmp/no-pin" 2>&1; then exit 1; fi
@@ -238,4 +284,36 @@ CASE=existing-network RUN_STATE=in_progress bash "$here/cleanup.sh" run
 grep -q '^ec2:terminate-instances us-east-2 --instance-ids i-abcd ' "$tmp/writes"
 if grep -Eq '^ec2:(delete-vpc|delete-subnet)' "$tmp/writes"; then exit 1; fi
 
+# A plan written before launch also lets independent cleanup reconstruct the generated key name.
+stack=sbq-123456789-1
+bash "$here/cleanup.sh" build-plan "$stack" | jq -e --arg stack "$stack" '
+  . == {stack:$stack, account:"111122223333", region:"us-east-2",baselineBuildId:("baseline-"+$stack),
+    customBuildId:("custom-"+$stack), generatedKeyName:("shiftbox-"+$stack+"-baseline-"+$stack)}' >/dev/null
+if bash "$here/cleanup.sh" build-plan sbq-123456789-2; then exit 1; fi
+
+# A similarly named operator key survives discovery and cleanup even if it has deployment tags.
+: >"$tmp/writes"
+CASE=supplied-key bash "$here/cleanup.sh" sweep
+CASE=supplied-key bash "$here/cleanup.sh" run
+test ! -s "$tmp/writes"
+
+# Simulate an interrupted attempt without a manifest or surviving stack. Discovery uses the new tags.
+: >"$tmp/writes"
+if CASE=interrupted-build bash "$here/cleanup.sh" empty; then exit 1; fi
+# An otherwise matching EC2 result with a similar stack name cannot authorize deletion.
+if CASE=foreign-build bash "$here/cleanup.sh" run; then exit 1; fi
+test ! -s "$tmp/writes"
+# A missing or foreign backing snapshot must be investigated before deregistering its AMI.
+if CASE=foreign-backing bash "$here/cleanup.sh" run; then exit 1; fi
+if grep -Eq 'deregister-image|delete-snapshot' "$tmp/writes"; then exit 1; fi
+: >"$tmp/writes"
+CASE=interrupted-build bash "$here/cleanup.sh" sweep
+for action in terminate-instances delete-volume deregister-image delete-snapshot delete-key-pair; do
+  grep -q "^ec2:$action us-east-2 " "$tmp/writes"
+done
+grep -q 'delete-key-pair us-east-2 --key-pair-id key-1234567890abcdef0 ' "$tmp/writes"
+test "$(wc -l <"$tmp/writes")" -eq 5
+# A second run confirms absence and complete lack of mutations against pre-existing keys and networks.
+CASE=interrupted-build bash "$here/cleanup.sh" run
+test "$(wc -l <"$tmp/writes")" -eq 5
 printf 'Qualification cleanup fixtures passed.\n'

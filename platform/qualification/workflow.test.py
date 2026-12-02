@@ -67,6 +67,24 @@ class QualificationWorkflow(unittest.TestCase):
         self.assertIn("SHIFTBOX_QUALIFICATION_BROWSER", staffed["env"])
         self.assertNotIn("execute-change-set", staffed["run"])
 
+    def test_custom_build_window_and_independent_receipts(self):
+        """A staffed v3 run reserves both build IDs before launch and leaves cleanup to fresh credentials."""
+        jobs = self.workflow["jobs"]
+        steps = jobs["qualify"]["steps"]
+        actions = [step.get("run", "") for step in steps]
+        handoff = next(i for i, script in enumerate(actions) if "cleanup.sh build-plan" in script)
+        window = next(i for i, script in enumerate(actions) if "sleep" in script)
+        readback = next(i for i, script in enumerate(actions) if "--verify-staffed-dns" in script)
+        self.assertLess(handoff, window)
+        self.assertIn("custom-build-plan.json", actions[handoff])
+        self.assertEqual("inputs.staffed", steps[window]["if"])
+        self.assertIn("staffed_operator_minutes", actions[window])
+        self.assertTrue(any("configure-aws-credentials" in step.get("uses", "")
+                            for step in steps[window + 1:readback]))
+        self.assertEqual(330, int(jobs["qualify"]["timeout-minutes"]))
+        self.assertEqual(30, int(jobs["cleanup"]["timeout-minutes"]))
+        self.assertIn("cleanup.sh run", str(jobs["cleanup"]["steps"]))
+
     def test_permanent_fixtures_are_outside_workflow_authority(self):
         """Admission and teardown never consume credentials for operator-owned fixtures."""
         workflow = str(self.workflow)

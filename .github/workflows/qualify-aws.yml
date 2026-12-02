@@ -15,7 +15,7 @@ on:
         description: Verified remaining aggregate AWS budget in USD for this month
         type: string
       staffed:
-        description: Reserve a 60-minute window for a fresh Ohio console launch
+        description: Staff an Ohio installation and, for six-asset releases, both custom AMI builds
         type: boolean
         default: false
   schedule:
@@ -53,6 +53,8 @@ jobs:
         env:
           MODE: ${{ inputs.operation }}
           STAFFED: ${{ inputs.staffed }}
+          CANDIDATE: ${{ inputs.candidate }}
+          GH_TOKEN: ${{ github.token }}
           VERIFIED_HEADROOM: ${{ inputs.headroom_usd }}
           SHIFTBOX_QUALIFICATION_ENABLED: ${{ vars.SHIFTBOX_QUALIFICATION_ENABLED }}
           SHIFTBOX_QUALIFICATION_SWEEP_ENABLED: ${{ vars.SHIFTBOX_QUALIFICATION_SWEEP_ENABLED }}
@@ -69,7 +71,12 @@ jobs:
             if [[ $STAFFED == true ]]; then
               scenario=staffed
             fi
-            python3 platform/qualification/cost.py --mode "$scenario" --headroom-usd "$VERIFIED_HEADROOM" > "$RUNNER_TEMP/qualification-budget.json"
+            [[ "$CANDIDATE" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-rc[.][1-9][0-9]*$ ]]
+            # The protected immutable release fixes the inventory for this budget decision.
+            schema=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$CANDIDATE" |
+              jq -er --arg tag "$CANDIDATE" 'select(.tag_name==$tag and .immutable and .prerelease and (.draft|not)) |
+                (.assets|length) | if . == 6 then 3 elif . == 4 then 2 else error("unexpected asset count") end')
+            python3 platform/qualification/cost.py --distribution-version "$schema" --mode "$scenario" --headroom-usd "$VERIFIED_HEADROOM" > "$RUNNER_TEMP/qualification-budget.json"
             jq 'del(.budget.headroom_usd)' "$RUNNER_TEMP/qualification-budget.json"
           fi
 
@@ -123,7 +130,7 @@ jobs:
     needs: [admission, sweep]
     runs-on: ubuntu-latest
     environment: aws-qualification
-    timeout-minutes: 120
+    timeout-minutes: 330
     permissions:
       contents: read
       id-token: write
@@ -172,10 +179,16 @@ jobs:
             printf '## AWS RC evidence\n\n'
             printf 'Ohio stack and deployment name %s.\n\n' "$run"
             if [[ $mode == staffed ]]; then
-              printf 'All review stacks were removed. The 60-minute operator window starts now.\n\n'
+              minutes=$(python3 platform/qualification/cost.py --distribution-version "$schema" | jq -er '.qualification.assumptions.staffed_operator_minutes')
+              printf 'All review stacks were removed. The staffed operator window is %s minutes.\n\n' "$minutes"
+              if [[ $schema == 3 ]]; then
+                bash platform/qualification/cleanup.sh build-plan "$run" > "$RUNNER_TEMP/custom-build-plan.json"
+                jq -r '"Record the planned baseline build \(.baselineBuildId), custom build \(.customBuildId) and generated key \(.generatedKeyName) before launch."' "$RUNNER_TEMP/custom-build-plan.json"
+                printf 'Keep the observed AWS, Packer, admin reload, IDE marker and teardown receipts in private reviewer evidence.\n'
+              fi
               printf 'Use the verified Ohio Console link for %s, the separately reviewed staffed service role, and the approved run tags.\n' "$CANDIDATE"
               printf 'Use the preapproved existing Ohio service and workspace subnets, operator-managed routing and DNS, and optional GitHub App.\n'
-              if [[ $schema == 2 ]]; then
+              if [[ $schema == 2 || $schema == 3 ]]; then
                 url=$(jq -er '.regions["us-east-2"].templateLocation.quickCreateUrl' "$assets/distribution-manifest.json")
                 printf '[Open the pinned Ohio template](%s). Review and execute one change set, then finish first login in the browser.\n' "$url"
               else
@@ -189,9 +202,22 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Reserve the staffed operator window
         if: inputs.staffed
-        timeout-minutes: 61
-        run: sleep 3600
-      - name: Verify the staffed stack and DNS inventory
+        timeout-minutes: 241
+        run: |
+          schema=$(jq -er .schemaVersion "$RUNNER_TEMP/qualification-assets/distribution-manifest.json")
+          minutes=$(python3 platform/qualification/cost.py --distribution-version "$schema" | jq -er '.qualification.assumptions.staffed_operator_minutes')
+          sleep "$((minutes * 60))"
+      - name: Refresh the readback session after the staffed window
+        if: inputs.staffed
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          aws-region: us-east-2
+          role-to-assume: ${{ vars.SHIFTBOX_QUALIFICATION_DEPLOY_ROLE_ARN }}
+          role-session-name: shiftbox-readback-${{ github.run_id }}
+          allowed-account-ids: ${{ vars.SHIFTBOX_QUALIFICATION_ACCOUNT_ID }}
+          role-duration-seconds: 900
+          unset-current-credentials: true
+      - name: Read back staffed candidate ${{ inputs.candidate }}
         if: inputs.staffed
         timeout-minutes: 3
         env:
@@ -220,7 +246,7 @@ jobs:
     needs: [admission, sweep, qualify]
     runs-on: ubuntu-latest
     environment: aws-qualification-cleanup
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -237,10 +263,10 @@ jobs:
           role-to-assume: ${{ vars.SHIFTBOX_QUALIFICATION_CLEANUP_ROLE_ARN }}
           role-session-name: shiftbox-cleanup-${{ github.run_id }}
           allowed-account-ids: ${{ vars.SHIFTBOX_QUALIFICATION_ACCOUNT_ID }}
-          role-duration-seconds: 1200
+          role-duration-seconds: 1800
           unset-current-credentials: true
       - name: Destroy this run's disposable AWS resources and verify teardown
-        timeout-minutes: 15
+        timeout-minutes: 28
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

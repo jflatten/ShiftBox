@@ -19,15 +19,15 @@ install_fail() {
 
 install_release() {
   local requested=$1 file=$2
-  jq -er --arg requested "$requested" '
+  jq -er --arg requested "$requested" "$manifest_filter"'
     def core: "v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)";
     def stable: test("^" + core + "\\z");
     def candidate: test("^" + core + "-rc[.][1-9][0-9]*\\z");
     select(.draft == false and .immutable == true and (.published_at | type == "string" and length > 0)) |
     select((.id | type == "number" and . > 0) and
       .html_url == "https://github.com/jflatten/ShiftBox/releases/tag/\(.tag_name)") |
-    select(([.assets[].name] | sort) ==
-      ["distribution-manifest.json", "install.sh", "shiftbox-aws-cloudformation.yaml", "shiftbox-aws-support.tar.gz"]) |
+    select(([.assets[].name] | sort) as $names | $names == asset_names(1) or $names == asset_names(3)) |
+    select(([.assets[].id] | unique | length) == (.assets | length)) |
     select(all(.assets[]; .id | type == "number" and . > 0)) |
     select(if $requested == "" then .prerelease == false and (.tag_name | stable)
       else .tag_name == $requested and
@@ -171,7 +171,7 @@ install_prompt() {
 
 install_artifacts() {
   local requested=$1 region=$2 publisher=$3 directory=$4 release_api release_name source name template_url
-  local manifest="$directory/distribution-manifest.json"
+  local manifest="$directory/distribution-manifest.json" manifest_hash
   release_api=https://api.github.com/repos/jflatten/ShiftBox/releases/latest
   if [ -n "$requested" ]; then
     release_api="https://api.github.com/repos/jflatten/ShiftBox/releases/tags/$requested"
@@ -182,11 +182,21 @@ install_artifacts() {
     return 1
   fi
   source=$(install_tag_commit "$release_name" "$directory") || return 1
-  for name in distribution-manifest.json install.sh shiftbox-aws-cloudformation.yaml shiftbox-aws-support.tar.gz; do
+  install_fetch "https://github.com/jflatten/ShiftBox/releases/download/$release_name/distribution-manifest.json" "$manifest" || return 1
+  manifest_validate "$manifest" "$release_name" "$source" "$publisher" || return 1
+  manifest_hash=$(manifest_sha256 "$manifest") || return 1
+  if ! jq -e --slurpfile m "$manifest" --arg hash "$manifest_hash" "$manifest_filter"'
+    ($m[0] | release_assets + [{name:"distribution-manifest.json", sha256:$hash}] |
+      map({name,state:"uploaded",digest:("sha256:" + .sha256)}) | sort_by(.name)) ==
+    (.assets | map({name,state,digest}) | sort_by(.name))
+  ' "$directory/release.json" >/dev/null; then
+    install_fail "GitHub asset names, upload state or digests differ from the distribution manifest"
+    return 1
+  fi
+  for name in install.sh shiftbox-aws-cloudformation.yaml shiftbox-aws-support.tar.gz; do
     install_fetch "https://github.com/jflatten/ShiftBox/releases/download/$release_name/$name" "$directory/$name" || return 1
   done
-  manifest_validate "$manifest" "$release_name" "$source" "$publisher" || return 1
-  manifest_verify_assets "$manifest" "$directory" || return 1
+  manifest_verify_core_assets "$manifest" "$directory" || return 1
   template_url=$(jq -er --arg region "$region" '.regions[$region].templateLocation.url' <"$manifest") || return 1
   install_fetch "$template_url" "$directory/hosted-template.yaml" || return 1
   if ! cmp -s "$directory/hosted-template.yaml" "$directory/shiftbox-aws-cloudformation.yaml"; then
@@ -914,8 +924,8 @@ install_aws() (
       install_fail "the pinned release manifest changed"; return 1
     fi
     manifest_validate "$manifest" "$release" "$(install_tag_commit "$release" "$scratch")" "$publisher"
-    manifest_verify_assets "$manifest" "$directory/release"
-    if jq -e '.schemaVersion == 2' <"$manifest" >/dev/null; then
+    manifest_verify_core_assets "$manifest" "$directory/release"
+    if jq -e "$manifest_filter one_pass" <"$manifest" >/dev/null; then
       release_pins=$(manifest_launch_pins "$manifest" "$region")
       install_verify_release_inputs "$state" "$release_pins"
     fi
@@ -936,7 +946,7 @@ install_aws() (
       --arg sha "$(manifest_sha256 "$manifest")" '
       {account:$account,region:$region,release:$release,templateUrl:$url,manifestSha256:$sha,stack:""}
     ' >"$scratch/state.json"
-    if jq -e '.schemaVersion == 2' <"$manifest" >/dev/null; then
+    if jq -e "$manifest_filter one_pass" <"$manifest" >/dev/null; then
       release_pins=$(manifest_launch_pins "$manifest" "$region")
       mode=one-pass
       if [ "$public" = true ]; then mode=public; fi

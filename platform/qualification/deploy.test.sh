@@ -110,7 +110,7 @@ case "$service:$operation" in
     name=$(flags --change-set-name)
     change="$change_prefix-${name#"$run-"}/abcd1234-abcd-abcd-abcd-abcdef123456"
     [[ $(flags --stack-name) == "$run" && $(flags --change-set-type) == CREATE ]]
-    if [[ $schema == 2 ]]; then [[ $name == "$run-one-pass" ]]; else [[ $name == "$run-foundation" ]]; fi
+    if [[ $schema == 2 || $schema == 3 ]]; then [[ $name == "$run-one-pass" ]]; else [[ $name == "$run-foundation" ]]; fi
     parameters=$(flags --parameters)
     file="$FIXTURE/parameters-$region-$name.json"
     cp "${parameters#file://}" "$file"
@@ -167,7 +167,7 @@ case "$service:$operation" in
     ;;
   cloudformation:describe-stacks)
     if [[ ${MOCK_STAFFED_STACK:-false} == true ]]; then
-      if [[ $schema == 2 ]]; then
+      if [[ $schema == 2 || $schema == 3 ]]; then
         jq -n --arg stack "$stack" --arg run "$run" --arg role "$SHIFTBOX_QUALIFICATION_STAFFED_SERVICE_ROLE_ARN" \
           --arg foreign "${MOCK_FOREIGN_PINS:-false}" --slurpfile params "$FIXTURE/parameters-$region-$run-one-pass.json" '
           ($params[0] | map(if .ParameterKey == "ReleasePins" and $foreign == "true" then
@@ -220,7 +220,7 @@ case "$service:$operation" in
           DiscoveryNamespace:r("AWS::ServiceDiscovery::PrivateDnsNamespace";"ns-abcdefghijklmnop"),
           PostgresDiscovery:r("AWS::ServiceDiscovery::Service";"srv-abcdefghijklmnop"),
           ControllerDiscovery:r("AWS::ServiceDiscovery::Service";$service)
-        } + (if $schema == "2" then {
+        } + (if ($schema | IN("2","3")) then {
           PrivateBrowserZone:r("Custom::ShiftBoxPrivateBrowserZone";"adopted:Z0BROWSER"),
           ManagedPrivateBrowserRecords:r("AWS::Route53::RecordSetGroup";"Z0BROWSER")
         } else {} end) | to_entries | map(.value + {LogicalResourceId:.key})) +
@@ -378,4 +378,16 @@ MOCK_FOREIGN_PINS=true reject check_staffed
 grep -q 'reviewed role, parameters or ownership' "$fixture/rejected.log"
 check_staffed
 jq -e '.staffedDnsInventoryVerified and .manualGatesPending' "$fixture/evidence/automated.json" >/dev/null
+# A six-asset release uses the same one-pass launch parameters and protects the staffed DNS readback.
+unset MOCK_STAFFED_STACK
+rm "$fixture/evidence/automated.json"
+printf 'fixture HCL' >"$fixture/assets/shiftbox-workspace.pkr.hcl"
+printf 'fixture bundle' >"$fixture/assets/shiftbox-workspace-guest.tar.gz"
+jq --arg template "$(manifest_sha256 "$fixture/assets/shiftbox-workspace.pkr.hcl")" \
+   --arg bundle "$(manifest_sha256 "$fixture/assets/shiftbox-workspace-guest.tar.gz")" \
+   '.schemaVersion=3 | .customAmi={template:{name:"shiftbox-workspace.pkr.hcl",sha256:$template},
+     guestBundle:{name:"shiftbox-workspace-guest.tar.gz",sha256:$bundle}}' "$fixture/manifest.json" >"$fixture/v3.json"
+mv "$fixture/v3.json" "$fixture/manifest.json"
+deploy
+MOCK_STAFFED_STACK=true check_staffed
 printf 'Qualification deployment fixtures passed.\n'

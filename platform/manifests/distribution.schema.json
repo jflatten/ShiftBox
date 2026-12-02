@@ -9,10 +9,13 @@
     "publisherAccountId", "controller", "postgresImage", "template", "installer",
     "supportAssets", "regions"
   ],
+  "if": { "properties": { "schemaVersion": { "const": 3 } } },
+  "then": { "required": ["customAmi"] },
+  "else": { "not": { "required": ["customAmi"] } },
   "properties": {
     "schemaVersion": {
-      "enum": [1, 2],
-      "description": "Version 1 pins release-specific template bytes. Version 2 uses the checked-in template and supplies regional release inputs in its console links."
+      "enum": [1, 2, 3],
+      "description": "Version 1 pins release-specific template bytes. Version 2 uses the checked-in template and supplies regional release inputs in its console links. Version 3 retains those pins and adds the customer AMI build downloads."
     },
     "candidateTag": { "$ref": "#/$defs/candidateTag" },
     "sourceCommit": { "$ref": "#/$defs/commit" },
@@ -44,6 +47,21 @@
       "$ref": "#/$defs/asset",
       "properties": { "name": { "const": "shiftbox-aws-support.tar.gz" } }
     },
+    "customAmi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["template", "guestBundle"],
+      "properties": {
+        "template": {
+          "$ref": "#/$defs/asset",
+          "properties": { "name": { "const": "shiftbox-workspace.pkr.hcl" } }
+        },
+        "guestBundle": {
+          "$ref": "#/$defs/asset",
+          "properties": { "name": { "const": "shiftbox-workspace-guest.tar.gz" } }
+        }
+      }
+    },
     "regions": {
       "type": "object",
       "additionalProperties": false,
@@ -62,7 +80,7 @@
       "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)-rc[.][1-9][0-9]*$"
     },
     "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "sha256": { "type": "string", "maxLength": 64, "pattern": "^[0-9a-f]{64}$" },
     "ami": { "type": "string", "pattern": "^ami-[0-9a-f]{17}$" },
     "asset": {
       "type": "object",

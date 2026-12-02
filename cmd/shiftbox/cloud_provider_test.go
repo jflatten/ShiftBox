@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/jflatten/ShiftBox/internal/app"
 	"github.com/jflatten/ShiftBox/internal/config"
+	"github.com/jflatten/ShiftBox/internal/provider/ec2"
 	"github.com/jflatten/ShiftBox/internal/release"
 )
 
@@ -110,5 +112,49 @@ func TestOfficialEC2Configuration(t *testing.T) {
 	settings.OfficialImage = nil
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Config.Validate(legacy private image) = %v, want success", err)
+	}
+}
+
+// TestCustomerAMIMatchesBuildProvenance checks acceptance against the selected Region, supported
+// guest release and observed EC2 tags before a private image can enter canary validation.
+func TestCustomerAMIMatchesBuildProvenance(t *testing.T) {
+	raw, err := os.ReadFile("../../platform/packer/aws/testdata/customer-manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cloudEC2{settings: config.EC2Runtime{Region: "us-east-2"}}
+	options := app.PlatformImportOptions{AMIFamily: "build-team"}
+	artifact, err := p.readCandidate(string(raw), "v1.4.2-rc.1", "", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := ec2.Image{Artifact: "workspace-ami", Architecture: "amd64", ReleaseID: "valid",
+		SourceAMI: "ami-0123456789abcdef0", SourceRevision: "0123456789abcdef0123456789abcdef01234567"}
+	if !matchesPrivateBuild(artifact, observed) {
+		t.Errorf("matchesPrivateBuild(%+v) = false, want true", observed)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*ec2.Image)
+	}{
+		{"artifact", func(i *ec2.Image) { i.Artifact = "other" }},
+		{"release", func(i *ec2.Image) { i.ReleaseID = "another-build" }},
+		{"source", func(i *ec2.Image) { i.SourceAMI = "ami-0123456789abcdef2" }},
+		{"revision", func(i *ec2.Image) { i.SourceRevision = strings.Repeat("a", 40) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := observed
+			tc.change(&other)
+			if matchesPrivateBuild(artifact, other) {
+				t.Errorf("matchesPrivateBuild(%+v) = true, want false", other)
+			}
+		})
+	}
+	if _, err := p.readCandidate(string(raw), "another-guest", "", options); !errors.Is(err, release.ErrCatalogConflict) {
+		t.Errorf("readCandidate(unsupported guest) = %v, want ErrCatalogConflict", err)
+	}
+	p.settings.Region = "us-west-1"
+	if _, err := p.readCandidate(string(raw), "v1.4.2-rc.1", "", options); !errors.Is(err, release.ErrCatalogConflict) {
+		t.Errorf("readCandidate(wrong Region) = %v, want ErrCatalogConflict", err)
 	}
 }

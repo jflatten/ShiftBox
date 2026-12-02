@@ -98,6 +98,10 @@ jobs:
         run: |
           tools="$RUNNER_TEMP/shiftbox-cloudformation-tools"
           mkdir -p "$tools/bin"
+          curl -fsSL --proto '=https' https://releases.hashicorp.com/packer/1.14.2/packer_1.14.2_linux_amd64.zip -o "$tools/packer.zip"
+          printf 'cfefdea4ac580eba7b254ef34d25b756d4961741004e3e701a1476594d13e64a  %s\n' "$tools/packer.zip" | sha256sum --check
+          unzip -q "$tools/packer.zip" packer -d "$tools/bin"
+          "$tools/bin/packer" init platform/packer/aws
           python3 -m venv "$tools/python"
           "$tools/python/bin/pip" install cfn-lint==1.61.0 PyYAML==6.0.3 pytest==9.1.1 botocore==1.35.48
           curl --fail --silent --show-error --location --proto '=https' \
@@ -122,6 +126,7 @@ jobs:
           bash platform/packer/aws/release-phase.test.sh
           bash platform/packer/aws/rehearsal.test.sh
           bash platform/packer/aws/public-recipe.test.sh
+          bash platform/packer/aws/customer-recipe.test.sh
           python3 platform/packer/aws/eice-socks.test.py
           bash platform/release/release.test.sh
           bash platform/release/promotion-live.test.sh

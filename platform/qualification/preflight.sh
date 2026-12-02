@@ -68,7 +68,10 @@ capacity() {
 }
 
 fetch() (
-  local tag=$1 assets=$2 release_metadata ref type commit annotated manifest
+  local tag=$1 assets=$2 release_metadata ref type commit annotated manifest names name
+  local patterns=()
+  # shellcheck source=platform/release/manifest.sh
+  source "$release/manifest.sh"
   local pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.[1-9][0-9]*$'
   [[ $tag =~ $pattern && ${#tag} -le 64 ]] || fail 'supply an explicit canonical RC tag'
   [[ ${SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID:-} =~ ^[0-9]{12}$ &&
@@ -97,13 +100,17 @@ fetch() (
   jq -e --arg commit "$commit" '.target_commitish == $commit' <"$release_metadata" >/dev/null ||
     fail 'public release and protected Git tag point to different commits'
 
-  gh release download "$tag" --repo "$repo" --dir "$assets" \
-    --pattern distribution-manifest.json --pattern install.sh \
-    --pattern shiftbox-aws-cloudformation.yaml --pattern shiftbox-aws-support.tar.gz
+  names=$(jq -ce "$manifest_filter"' [.assets[].name] | sort |
+    select(. == asset_names(1) or . == asset_names(3))' "$release_metadata") ||
+    fail 'the public release has an unexpected asset inventory'
+  while IFS= read -r name; do patterns+=(--pattern "$name"); done < <(jq -r '.[]' <<<"$names")
+  gh release download "$tag" --repo "$repo" --dir "$assets" "${patterns[@]}"
+  manifest="$assets/distribution-manifest.json"
+  jq -e --argjson names "$names" "$manifest_filter"' $names == asset_names(.schemaVersion)' "$manifest" >/dev/null ||
+    fail 'the GitHub inventory differs from the declared distribution version'
   [[ $(bash "$release/publish.sh" verify-draft "$tag" "$commit" "$assets" "$release_metadata") == published ]] ||
     fail 'published artifact IDs and digests did not match verified release assets'
-  manifest="$assets/distribution-manifest.json"
-  if [[ $(jq -er '.schemaVersion' "$manifest") == 2 ]]; then
+  if jq -e "$manifest_filter one_pass" "$manifest" >/dev/null; then
     gh api -H 'Accept: application/vnd.github.raw+json' \
       "repos/$repo/contents/platform/cloudformation/aws/template.yaml?ref=$commit" |
       cmp -s - "$assets/shiftbox-aws-cloudformation.yaml" ||

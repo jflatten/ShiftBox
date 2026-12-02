@@ -106,5 +106,9 @@ if [[ $# == 5 ]]; then
   # The verified rehearsal output is intentionally incompatible with an RC handoff.
   jq -e '{result:"private-rehearsal-built",count:(.builds|length)} | select(.count==1)' "$manifest" > "$handoff"
 else
-  "$here/../../release/amis.sh" packer-handoff "$tag" "$source_commit" "$publisher" "$manifest" > "$handoff"
+  bundle="$(dirname -- "$manifest")/shiftbox-workspace-guest.tar.gz"
+  [[ -f "$bundle" && ! -L "$bundle" && -s "$bundle" ]] || fail 'the official build did not produce its guest archive'
+  "$here/../../release/amis.sh" packer-handoff "$tag" "$source_commit" "$publisher" "$manifest" > "$scratch/packer.json"
+  cp -- "$bundle" "$(dirname -- "$handoff")/shiftbox-workspace-guest.tar.gz"
+  mv -- "$scratch/packer.json" "$handoff"
 fi

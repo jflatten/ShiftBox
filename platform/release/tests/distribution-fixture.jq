@@ -2,7 +2,7 @@
 def digest: "sha256:" + ("a" * 64);
 def regions: ["us-east-1", "us-east-2", "us-west-1", "us-west-2"];
 {
-  schemaVersion: 1,
+  schemaVersion: ($ARGS.named.version // 1),
   candidateTag: $tag,
   sourceCommit: $commit,
   runtimeCompatibility: $tag,
@@ -50,3 +50,4 @@ def regions: ["us-east-1", "us-east-2", "us-west-1", "us-west-2"];
       })
   )
 }
+| if .schemaVersion == 3 then .customAmi = $ARGS.named.custom else . end

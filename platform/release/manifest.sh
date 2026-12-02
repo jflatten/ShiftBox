@@ -42,9 +42,17 @@ manifest_filter='
      WorkspaceArchitecture: $workspace.architecture,
      WorkspaceCatalogSHA256: $workspace.catalogSha256,
      WorkspaceMinimumDiskGiB: ($workspace.minimumDiskGiB | tostring)};
+  def one_pass: .schemaVersion == 2 or .schemaVersion == 3;
+  def core_assets: [.template, .installer, .supportAssets];
+  def release_assets:
+    core_assets + (if .schemaVersion == 3 then [.customAmi.template, .customAmi.guestBundle] else [] end);
+  def asset_names($version):
+    ["distribution-manifest.json", "install.sh", "shiftbox-aws-cloudformation.yaml", "shiftbox-aws-support.tar.gz"] +
+    (if $version == 3 then ["shiftbox-workspace.pkr.hcl", "shiftbox-workspace-guest.tar.gz"]
+     elif $version == 1 or $version == 2 then [] else error("unknown distribution version") end) | sort;
   def release_console_url($release; $region; $url):
     console_url($region; $url) +
-    (if $release.schemaVersion == 2 then "&param_ReleasePins=\(launch_pins($release; $region) | tojson | @uri)"
+    (if ($release | one_pass) then "&param_ReleasePins=\(launch_pins($release; $region) | tojson | @uri)"
      else "" end);
   def asset($name):
     shape(["name", "sha256"]) and .name == $name and (.sha256 | sha256);
@@ -57,7 +65,7 @@ manifest_filter='
     .sourceCommit == $release.sourceCommit and .guestRelease == $release.candidateTag and
     .architecture == "amd64" and
     .minimumDiskGiB == 32 and
-    (if $release.schemaVersion == 2 then
+    (if ($release | one_pass) then
       .rootDeviceName == "/dev/sda1" and (.sourceRegion as $source | supported_regions | index($source) != null)
      else true end) and
     .catalogPath == "catalog/\($region).json" and (.catalogSha256 | sha256);
@@ -76,8 +84,13 @@ manifest_filter='
   def distribution:
     . as $release |
     shape(["schemaVersion", "candidateTag", "sourceCommit", "runtimeCompatibility", "publisherAccountId",
-      "controller", "postgresImage", "template", "installer", "supportAssets", "regions"]) and
-    (.schemaVersion == 1 or .schemaVersion == 2) and (.candidateTag | candidate) and (.sourceCommit | commit) and
+      "controller", "postgresImage", "template", "installer", "supportAssets", "regions"] +
+      (if .schemaVersion == 3 then ["customAmi"] else [] end)) and
+    (if .schemaVersion == 3 then
+      (.customAmi | shape(["template", "guestBundle"]) and
+        (.template | asset("shiftbox-workspace.pkr.hcl")) and
+        (.guestBundle | asset("shiftbox-workspace-guest.tar.gz")))
+     else .schemaVersion == 1 or .schemaVersion == 2 end) and (.candidateTag | candidate) and (.sourceCommit | commit) and
     .runtimeCompatibility == .candidateTag and (.publisherAccountId | matches("^[0-9]{12}")) and
     (.controller |
       shape(["repository", "digest", "platform"]) and .repository == "ghcr.io/jflatten/shiftbox" and
@@ -113,7 +126,7 @@ manifest_quick_create() {
 manifest_launch_pins() {
   jq -ces --arg region "$2" "$manifest_filter"'
     select(length == 1 and (supported_regions | index($region))) |
-    .[0] | select(.schemaVersion == 2 and distribution) | launch_pins(.; $region)
+    .[0] | select(one_pass and distribution) | launch_pins(.; $region)
   ' <"$1"
 }
 
@@ -142,7 +155,7 @@ manifest_validate_support() (
       if (path ~ /^launch\/.+\.json$/) forms++
     }
     END {
-      if (NR != 2 * FNR || bad || !docs || (forms && (schema == 2 || forms != 3)) || !seen["setup.sh"] || !seen["stack-policy.json"] ||
+      if (NR != 2 * FNR || bad || !docs || (forms && (schema >= 2 || forms != 3)) || !seen["setup.sh"] || !seen["stack-policy.json"] ||
           !seen["catalog/us-east-1.json"] || !seen["catalog/us-east-2.json"] ||
           !seen["catalog/us-west-1.json"] || !seen["catalog/us-west-2.json"]) exit 1
     }
@@ -197,21 +210,25 @@ manifest_verify_controller() (
   jq -e '.os == "linux" and .architecture == "amd64"' <"$scratch/config.json" >/dev/null
 )
 
+manifest_verify_core_assets() {
+  manifest_verify_assets "$1" "$2" core_assets
+}
+
 manifest_verify_assets() (
-  local file=$1 directory=$2 kind name expected archive schema region catalog scratch actual
+  local file=$1 directory=$2 inventory=release_assets descriptors name expected archive schema region catalog scratch actual
+  if [ "${3:-}" = core_assets ]; then inventory=core_assets; fi
   if ! jq -es "$manifest_filter"' length == 1 and (.[0] | distribution)' <"$file" >/dev/null; then
     manifest_fail "cannot verify assets without a valid distribution manifest"
     return 1
   fi
-  for kind in template installer supportAssets; do
-    name=$(jq -er --arg kind "$kind" '.[$kind].name' <"$file") || return 1
-    expected=$(jq -er --arg kind "$kind" '.[$kind].sha256' <"$file") || return 1
+  descriptors=$(jq -er "$manifest_filter $inventory"'[] | [.name, .sha256] | @tsv' <"$file") || return 1
+  while IFS=$'\t' read -r name expected; do
     actual=$(manifest_sha256 "$directory/$name") || return 1
     if [ "$actual" != "$expected" ]; then
       manifest_fail "checksum mismatch for $name"
       return 1
     fi
-  done
+  done <<<"$descriptors"
   archive="$directory/shiftbox-aws-support.tar.gz"
   schema=$(jq -er '.schemaVersion' <"$file") || return 1
   manifest_validate_support "$archive" "$schema" || return 1
@@ -232,11 +249,12 @@ manifest_verify_assets() (
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}:$#" in
     validate:5) manifest_validate "$2" "$3" "$4" "$5" ;;
+    verify-core-assets:3) manifest_verify_core_assets "$2" "$3" ;;
     verify-assets:3) manifest_verify_assets "$2" "$3" ;;
     verify-controller:3) manifest_verify_controller "$2" "$3" ;;
     quick-create:3) manifest_quick_create "$2" "$3" ;;
     launch-pins:3) manifest_launch_pins "$2" "$3" ;;
     validate-support:2) manifest_validate_support "$2" ;;
-    *) manifest_fail "usage: manifest.sh {validate|verify-assets|quick-create|launch-pins|validate-support} arguments" ;;
+    *) manifest_fail "usage: manifest.sh {validate|verify-assets|verify-core-assets|quick-create|launch-pins|validate-support} arguments" ;;
   esac
 fi

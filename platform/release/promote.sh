@@ -7,6 +7,48 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=platform/release/manifest.sh
 source "$here/manifest.sh"
 
+promotion_verify_custom() {
+  local manifest=$1 evidence=$2 assets=$3 fingerprints region catalog
+  fingerprints=$(python3 "$here/../packer/aws/guest-bundle.py" verify "$assets/shiftbox-workspace-guest.tar.gz") || return 1
+  for region in us-east-1 us-east-2 us-west-1 us-west-2; do
+    catalog=$(tar -xOzf "$assets/shiftbox-aws-support.tar.gz" "catalog/$region.json") || return 1
+    if ! jq -es --arg region "$region" --slurpfile p "$manifest" --argjson f "$fingerprints" '
+      length == 1 and (.[0].builds | length == 1 and (.[0].custom_data |
+        .region == $region and .sourceRevision == $p[0].sourceCommit and
+        .guestAgentRelease == $p[0].runtimeCompatibility and .guestAgentSHA256 == $f.guestAgentSHA256 and
+        .guestUpdateKeySHA256 == $f.guestUpdateKeySHA256))
+    ' <<<"$catalog" >/dev/null; then
+      manifest_fail "guest bundle fingerprints differ from the verified $region catalog"
+      return 1
+    fi
+  done
+  if ! jq -e --slurpfile p "$manifest" --argjson fingerprints "$fingerprints" "$manifest_filter"'
+    def custom_build($id):
+      shape(["buildId","sourceAmiId","amiId","manifestSha256","snapshotId","keyPair","privateEncrypted","fromEmptyDirectory"]) and
+      .buildId == $id and (.sourceAmiId | ami) and (.amiId | ami) and .amiId != .sourceAmiId and
+      (.manifestSha256 | sha256) and (.snapshotId | matches("^snap-[0-9a-f]{17}")) and
+      (.keyPair | type == "string" and length > 0 and length <= 255) and .privateEncrypted == true and .fromEmptyDirectory == true;
+    .customAmiBuild |
+    shape(["run","region","templateSha256","bundleSha256","guestAgentSHA256","guestUpdateKeySHA256","guestAgentRelease",
+      "baseline","custom","familyValidated","familyReloaded","profileReloaded","workspaceEnrolled","workspaceImageId","markerValue","cleanup"]) and
+    (.run | matches("^sbq-[1-9][0-9]{0,15}-[1-9][0-9]{0,3}")) and .region == "us-east-2" and
+    .templateSha256 == $p[0].customAmi.template.sha256 and .bundleSha256 == $p[0].customAmi.guestBundle.sha256 and
+    .guestAgentSHA256 == $fingerprints.guestAgentSHA256 and .guestUpdateKeySHA256 == $fingerprints.guestUpdateKeySHA256 and
+    .guestAgentRelease == $p[0].runtimeCompatibility and
+    (.run as $run | (.baseline | custom_build("baseline-"+$run)) and (.custom | custom_build("custom-"+$run))) and
+    .baseline.sourceAmiId == .custom.sourceAmiId and .baseline.amiId != .custom.amiId and
+    .baseline.snapshotId != .custom.snapshotId and .baseline.manifestSha256 != .custom.manifestSha256 and
+    .baseline.keyPair == ("shiftbox-"+.run+"-"+.baseline.buildId) and .custom.keyPair != .baseline.keyPair and
+    .familyValidated == true and .familyReloaded == true and .profileReloaded == true and .workspaceEnrolled == true and
+    .workspaceImageId == .custom.amiId and .markerValue == .custom.buildId and
+    .cleanup == {buildersRemoved:true,canaryRemoved:true,workspaceRemoved:true,volumesRemoved:true,imagesRemoved:true,
+      snapshotsRemoved:true,generatedKeyRemoved:true,suppliedKeyPreserved:true,independentlyVerified:true}
+  ' "$evidence" >/dev/null; then
+    manifest_fail "reviewed custom AMI build, workspace observation or independent cleanup differs from the candidate"
+    return 1
+  fi
+}
+
 promotion_verify() {
   local manifest=$1 qualification=$2 assets=$3 release=$4 stable=$5 commit=$6 publisher=$7 manifest_hash
   if [[ "$stable" == *-rc.* ]] || ! manifest_validate "$manifest" "$stable" "$commit" "$publisher"; then
@@ -21,10 +63,11 @@ promotion_verify() {
   if ! jq -es --slurpfile payload "$manifest" --slurpfile rc "$release" --arg hash "$manifest_hash" "$manifest_filter"'
     length == 1 and ($payload | length) == 1 and ($rc | length) == 1 and
     (.[0] as $q | $payload[0] as $p | $rc[0] as $r |
-    ([$p.installer, $p.template, $p.supportAssets, {name:"distribution-manifest.json",sha256:$hash}]) as $assets |
+    (($p | release_assets) + [{name:"distribution-manifest.json",sha256:$hash}]) as $assets |
     ([$assets[].name] | sort) as $names |
-    $q.schemaVersion == 1 and $q.cleanupVerified == true and
-    ($q | shape(["schemaVersion", "candidate", "regionalLaunches", "freshInstall", "gateResults", "cleanupVerified"])) and
+    $q.schemaVersion == (if $p.schemaVersion == 3 then 2 else 1 end) and $q.cleanupVerified == true and
+    ($q | shape(["schemaVersion", "candidate", "regionalLaunches", "freshInstall", "gateResults", "cleanupVerified"] +
+      (if $p.schemaVersion == 3 then ["customAmiBuild"] else [] end))) and
     ($r | .tag_name == $p.candidateTag and .target_commitish == $p.sourceCommit and
       .prerelease == true and .draft == false and .immutable == true and
       (.id | type == "number" and . > 0 and floor == .)) and
@@ -33,6 +76,7 @@ promotion_verify() {
       .tag == $p.candidateTag and .sourceCommit == $p.sourceCommit and .releaseId == $r.id and
       .controllerDigest == $p.controller.digest and .templateSha256 == $p.template.sha256) and
     ($q.candidate.assets | shape($names)) and ([$r.assets[].name] | sort) == $names and
+    ([$r.assets[].id] | unique | length) == ($names | length) and
     all($assets[]; . as $actual |
       $q.candidate.assets[.name] as $evidence |
       ($evidence | shape(["id","sha256"]) and .sha256 == $actual.sha256 and
@@ -53,6 +97,9 @@ promotion_verify() {
   ' <"$qualification" >/dev/null; then
     manifest_fail "reviewed qualification does not prove the exact public candidate and all release gates"
     return 1
+  fi
+  if jq -e '.schemaVersion == 3' "$manifest" >/dev/null; then
+    promotion_verify_custom "$manifest" "$qualification" "$assets"
   fi
 }
 

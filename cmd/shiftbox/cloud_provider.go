@@ -91,6 +91,13 @@ func (p *cloudEC2) readCandidate(raw, current, previous string, options app.Plat
 	return artifact, nil
 }
 
+// matchesPrivateBuild compares the image observed in EC2 with the submitted Packer provenance.
+func matchesPrivateBuild(artifact release.Artifact, observed ec2.Image) bool {
+	image := artifact.EC2
+	return image != nil && observed.Architecture == artifact.Manifest.Architecture && observed.Artifact == "workspace-ami" &&
+		observed.ReleaseID == image.ReleaseID && observed.SourceAMI == image.SourceAMI && observed.SourceRevision == image.SourceRevision
+}
+
 func (p *cloudEC2) importPlatform(ctx context.Context, dir, guestHost string, store *release.Store, catalog *release.Catalog,
 	ref provider.WorkspaceRef, actor, raw, current, previous string, options app.PlatformImportOptions) error {
 	artifact, err := p.readCandidate(raw, current, previous, options)
@@ -111,8 +118,7 @@ func (p *cloudEC2) importPlatform(ctx context.Context, dir, guestHost string, st
 	if err != nil {
 		return err
 	}
-	if !options.Official && (observed.Architecture != manifest.Architecture || observed.Artifact != "workspace-ami" ||
-		observed.ReleaseID != image.ReleaseID || observed.SourceAMI != image.SourceAMI || observed.SourceRevision != image.SourceRevision) {
+	if !options.Official && !matchesPrivateBuild(artifact, observed) {
 		return release.ErrInvalidArtifact
 	}
 	image.AccountID, image.RootDeviceName, image.RootSnapshotID = p.settings.AccountID, observed.RootDeviceName, observed.SnapshotID

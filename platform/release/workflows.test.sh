@@ -224,6 +224,54 @@ expect_rejected() {
   fi
 }
 
+# A six-file candidate restores the original Ohio binary, key and same-run regional catalogs.
+build="$scratch/official-build"
+v3_catalog="$scratch/v3-catalog"
+v3="$scratch/v3-stage"
+mkdir "$build" "$v3_catalog"
+printf 'official fixture executable' >"$build/shiftbox-agent"
+printf '0123456789abcdef0123456789abcdef' >"$build/guest-update.pub"
+bundle=shiftbox-workspace-guest.tar.gz
+fingerprints=$(python3 "$root/platform/packer/aws/guest-bundle.py" package "$build/$bundle")
+jq '.schemaVersion = 3' "$pins" >"$scratch/v3-pins.json"
+for region in "${regions[@]}"; do
+  jq --argjson observed "$fingerprints" '.builds[0].custom_data += $observed | del(.builds[0].name)' \
+    "$catalog/$region.json" >"$v3_catalog/$region.json"
+  jq --arg r "$region" --arg hash "$(shasum -a 256 <"$v3_catalog/$region.json" | awk '{print $1}')" \
+    '.regions[$r].workspaceImage.catalogSha256 = $hash' "$scratch/v3-pins.json" >"$scratch/pin-edit"
+  mv "$scratch/pin-edit" "$scratch/v3-pins.json"
+done
+jq --arg account "$publisher" '.builds[0].custom_data += {publicBuild:"true",publisherAccountId:$account}' \
+  "$v3_catalog/us-east-2.json" >"$build/packer.json"
+prepare_v3() { "$candidate" prepare "$scratch/v3-pins.json" "$v3_catalog" "$guides" "$v3" "$build"; }
+prepare_v3
+"$candidate" finalize "$scratch/v3-pins.json" "$locations" "$v3"
+cmp "$v3/$bundle" "$build/$bundle"
+grep -F "https://github.com/jflatten/ShiftBox/releases/download/$tag/$bundle" "$v3/shiftbox-workspace.pkr.hcl" >/dev/null
+jq -e '.schemaVersion == 3 and (.customAmi | length) == 2' "$v3/distribution-manifest.json" >/dev/null
+# Check each mismatch against a fresh destination so stage conflicts cannot mask verification errors.
+final_v3=$v3
+v3="$scratch/rejected-stage"
+# A retry must reject a changed fingerprint even when the catalog pin was updated to match.
+cp "$v3_catalog/us-west-2.json" "$scratch/original-catalog"
+cp "$scratch/v3-pins.json" "$scratch/original-pins"
+for field in $(jq -r 'keys[]' <<<"$fingerprints"); do
+  jq --arg field "$field" '.builds[0].custom_data[$field] = ("b"*64)' "$scratch/original-catalog" >"$v3_catalog/us-west-2.json"
+  jq --arg hash "$(shasum -a 256 <"$v3_catalog/us-west-2.json" | awk '{print $1}')" \
+    '.regions["us-west-2"].workspaceImage.catalogSha256 = $hash' "$scratch/original-pins" >"$scratch/v3-pins.json"
+  expect_rejected "catalog mismatch for $field" prepare_v3
+done
+cp "$scratch/original-catalog" "$v3_catalog/us-west-2.json"
+cp "$scratch/original-pins" "$scratch/v3-pins.json"
+# Restore needs both original handoff files and must detect a substituted frozen HCL.
+mv "$build/packer.json" "$scratch/packer-backup"
+expect_rejected 'missing original Ohio handoff' prepare_v3
+mv "$scratch/packer-backup" "$build/packer.json"
+v3=$final_v3
+prepare_v3
+printf 'changed' >>"$v3/shiftbox-workspace.pkr.hcl"
+expect_rejected 'modified staged public recipe' "$candidate" finalize "$scratch/v3-pins.json" "$locations" "$v3"
+
 # Development handoff for a current release writes the Ohio parameters only.
 "$root/platform/development/render-aws.sh" "$stage" "$scratch/development-inputs"
 cmp "$scratch/development-inputs/release-pins.json" \
@@ -442,6 +490,12 @@ for name, operation in phases.items():
         assert all(step["with"].get("artifact-ids") for step in job["steps"]
                    if step.get("uses", "").startswith("actions/download-artifact@"))
 
+# Candidate assembly must restore the original Ohio archive and share catalogs by same-run IDs.
+assembly = jobs["candidate"]["steps"]
+for phase in ("build", "share"):
+    assert any(step.get("with", {}).get("artifact-ids") == "${{ steps.restore.outputs." + phase + " }}" for step in assembly)
+assert set(next(step for step in jobs["candidate-ami-build"]["steps"] if step.get("id") == "upload")["with"]["path"].splitlines()) == {
+    "${{ runner.temp }}/packer.json", "${{ runner.temp }}/shiftbox-workspace-guest.tar.gz"}
 # The protected build owns a disposable network and passes its runner-only key
 # to Packer. Both success and failure paths attempt to retire the exact state.
 assert jobs["candidate-ami-build"]["runs-on"] == "ubuntu-24.04"
@@ -594,7 +648,8 @@ assert "needs.candidate.result == 'success'" in release["jobs"]["publish"]["if"]
 
 # Stable promotion uses its own verification path rather than following the candidate build path.
 publish = [name for name, job in release["jobs"].items()
-           if any("platform/release/publish.sh" in step.get("run", "") for step in job["steps"])]
+           if any(f"platform/release/publish.sh {command} " in step.get("run", "")
+                  for step in job["steps"] for command in ("reserve-candidate", "prepare-draft", "finalize"))]
 promote = [name for name, job in release["jobs"].items()
            if any("platform/release/promote.sh" in step.get("run", "") for step in job["steps"])]
 assert publish and promote and set(publish).isdisjoint(promote)
@@ -602,5 +657,13 @@ for name in promote:
     assert all("build-candidate.sh prepare" not in step.get("run", "") and
                "templates.sh upload" not in step.get("run", "")
                for step in release["jobs"][name]["steps"]), name
+# Stable downloads the schema-specific RC inventory and requires review, successful cleanup and pinned public bytes.
+stable = "\n".join(step.get("run", "") for step in jobs["qualify-stable"]["steps"])
+assert "promote.sh verify " in stable and "verify-staffed-run" in stable
+assert "verify-pinned-bundle" in stable and "asset_names(" in stable
+# Release notes link each supporting tag to its own template and omit that download for old releases.
+notes = (Path(sys.argv[1]) / "platform/release/release-notes.md").read_text()
+assert "download/@RELEASE_TAG@/shiftbox-workspace.pkr.hcl" in notes and "/configure/workspace-ami/" in notes
+assert "@RELEASE_TAG@" in str(jobs["publish"]["steps"])
 print("Release workflow authority tests passed.")
 PY

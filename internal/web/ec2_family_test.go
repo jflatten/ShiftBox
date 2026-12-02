@@ -1,9 +1,16 @@
 package web
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/jflatten/ShiftBox/internal/database"
+	"github.com/jflatten/ShiftBox/internal/release"
 )
 
 // TestSelectEC2FamilyImage picks the newest compatible, validated family member
@@ -51,4 +58,65 @@ func TestSelectEC2FamilyImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("ubuntu", "current")
+}
+
+// TestCustomerFamilyCanaryEnrollment proves that an import with a failed canary cannot
+// satisfy a profile's family selection until the same image passes validation on retry.
+func TestCustomerFamilyCanaryEnrollment(t *testing.T) {
+	ctx := t.Context()
+	db, err := database.Open(ctx, database.Config{Profile: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "catalog.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.Migrate(ctx, db, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(id,primary_email,role,membership_state,credential_mode,created_by,created_at,updated_at,version)
+		VALUES('operator','operator@example.test','administrator','active','local','setup','now','now',1)`); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open("../../platform/packer/aws/testdata/customer-manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	artifact, err := release.ReadEC2Manifest(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := artifact.EC2
+	image.AccountID = "111122223333"
+	image.RootDeviceName = "/dev/sda1"
+	image.RootSnapshotID = "snap-0123456789abcdef0"
+	image.Family = "build-team"
+	image.CreatedAtUnixMillis = 100
+	store := release.NewStore(db)
+	entry, err := store.ImportEC2(ctx, artifact, "operator", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := release.NewCatalog(store, "")
+	denied := errors.New("canary failed to enroll")
+	if err := catalog.ValidateImport(ctx, entry.ID, func(context.Context, release.Artifact) error { return denied }); !errors.Is(err, denied) {
+		t.Fatalf("ValidateImport(failed canary) = %v, want enrollment failure", err)
+	}
+	selectFamily := func() (string, error) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		return selectEC2FamilyImage(ctx, tx, WorkspaceLaunchPolicy{Protocols: []string{"1"}}, image.Family, "amd64", 32*1024, artifact.Manifest.Guest.Version, "")
+	}
+	if id, err := selectFamily(); !errors.Is(err, sql.ErrNoRows) || id != "" {
+		t.Errorf("selectEC2FamilyImage(failed enrollment) = %q, %v; want no eligible image", id, err)
+	}
+	if err := catalog.ValidateImport(ctx, entry.ID, func(context.Context, release.Artifact) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := selectFamily(); err != nil || id != entry.ID {
+		t.Errorf("selectEC2FamilyImage(confirmed enrollment) = %q, %v; want %q", id, err, entry.ID)
+	}
 }

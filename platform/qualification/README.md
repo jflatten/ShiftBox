@@ -12,7 +12,7 @@ The phase-zero estimate runs locally with no AWS credentials or billing API.
 
 ```sh
 python3 platform/qualification/cost.py
-python3 platform/qualification/cost.py --mode staffed --headroom-usd 6.00
+python3 platform/qualification/cost.py --mode staffed --headroom-usd 9.00
 ```
 
 The second command demonstrates the admission boundary with an example
@@ -26,15 +26,16 @@ charges. Actual aggregate headroom has not been verified.
 | Scenario | Estimated incremental AWS cost | Planning ceiling |
 | --- | ---: | ---: |
 | Four isolated regional AMI boots and hosted change-set previews | $0.49 | $5.00 |
-| Same regional probes plus one staffed Ohio console-to-IDE install and scoped recovery target | $1.01 | $6.00 |
+| Historical four-file release with staffed installation and recovery | $1.02 | $6.00 |
+| Six-file release with staffed installation, two custom builds, canary, workspace and recovery | $2.09 | $9.00 |
 
-The full model allocates 15 minutes to each standalone private probe, up to
-two hours for Ohio resources including teardown, and one hour for a separate
-private recovery target. The workflow limits automated deployment and probes
-to 45 minutes combined, the staffed operator window to 60 minutes, and the
-immediate cleanup step to 15 minutes. The price estimate includes $0.15 for
-all four probes, Ohio ECS host, workspace and restore compute, paid
-gp3 storage, CPU credit allowance, 5 GiB of processing through existing egress, CloudWatch, private DNS, Cloud Map, and Secrets Manager. It uses
+Allow 45 minutes for the regional previews and probes. After removing the review
+stacks, the workflow opens a four-hour operator window for distribution v3 or
+one hour for a historical release. Run the two one-hour builders, canary,
+workspace and recovery target sequentially alongside the Ohio controller. The
+v3 allowance covers six hours including setup and independent teardown, both
+32 GiB snapshots, compute, storage, egress, logging, DNS and secrets. Independent
+cleanup has a 30-minute job window. The calculator uses
 public list rates without relying on credits. The ceiling adds two hours of
 running orphan allowance, 24 hours of retained storage and secrets, increased
 traffic and logs, and hosted zone charges if teardown misses the AWS grace
@@ -150,7 +151,7 @@ named previews. Controller stack execution requires the staffed operator.
 
 ### Staffed Ohio installation
 
-The workflow opens a 60-minute window after it removes the review stacks.
+Start the staffed exercise after the job summary reports the window and the removal of the review stacks.
 Open the Ohio link from the job summary. Use the reported run name as
 the CloudFormation stack name. Select the preapproved private service and
 workspace subnets and enter the run name plus `.internal` as the DNS
@@ -201,6 +202,43 @@ selected candidate only after the approved review. A staffed session can
 need another separately budgeted run for remaining acceptance gates, such as
 an independent full CLI resume rehearsal. Do not qualify a payload from the
 automation artifact alone.
+
+### Six-file candidate evidence
+
+Use the [joint acceptance walkthrough](../../specs/015-release-custom-ami/quickstart.md)
+with the exact candidate, Ohio stack and controller selected above. Set
+`RUN_LABEL` to the stack name (`sbq-<run-id>-<attempt>`). Copy both planned
+build IDs and the generated key name from the job summary into the private
+receipts before starting either builder. Record the identity of the existing
+key supplied for the customized build separately.
+
+1. Record the release ID, six original GitHub asset IDs and independently verified
+   hashes. Compare the pristine template and archive with the manifest. Verify
+   the archived agent and raw public key against every regional catalog.
+2. In separate empty directories build the pristine template using the latest
+   eligible source and temporary key, then the customized template using the exact
+   source and supplied key. Record both single-build manifest hashes, source and output
+   AMIs, snapshots, encryption, ownership, guest version and key observations.
+3. Before launching, configure the test project to bind
+   `/usr/local/share/shiftbox-qualification/marker` on the host read-only at
+   `/tmp/shiftbox-qualification-marker` inside the devcontainer. Record the project
+   revision. Import the customized manifest in **AMI families**, verify canary
+   enrollment and cleanup, and reload the validated family and saved profile.
+   Record the fresh workspace's actual EC2 ImageId, enrollment, and the exact
+   marker value read in the browser IDE. It must equal the custom build ID.
+4. Remove the test profile references, retire the test image and end the workspace.
+   Collect the independent cleanup job's outcome for this attempt and verify
+   disappearance of both AMIs and snapshots, builders, generated key, canary,
+   workspace and volumes. Verify the supplied key and shared network still exist.
+
+The reviewer assembles `customAmiBuild` from the private receipts using the
+[qualification schema](../manifests/qualification.schema.json). Include the exact
+run, both build records, fingerprint observations, UI reloads, workspace ImageId,
+marker value and cleanup outcomes. Retain the raw private receipts with the run
+record. Only submit passing evidence after the operator and independent cleanup
+have finished successfully. A declined, skipped, interrupted or failed exercise
+leaves its observations open. The automated preview and the elapsed staffed
+window supply no proof of a custom workspace. Perform teardown for such runs as well.
 
 ## Teardown and recovery
 

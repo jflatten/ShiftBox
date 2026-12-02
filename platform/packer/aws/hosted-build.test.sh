@@ -62,6 +62,9 @@ if [[ "${FIXTURE_PACKER_FAIL:-}" == toolchain ]]; then
     cat "$(jq -er .build_private_key_file "$3")"
     exit 1
 fi
+if [[ "${FIXTURE_PACKER_FAIL:-}" != missing-bundle ]]; then
+    printf 'fixture archive' > "$FIXTURE_DIR/shiftbox-workspace-guest.tar.gz"
+fi
 printf '{"builds":[{}]}\n' > "$FIXTURE_DIR/manifest.json"
 printf 'AMI provenance manifest: %s\n' "$FIXTURE_DIR/manifest.json"
 PACKER
@@ -109,13 +112,20 @@ done
 # An approved nonproduction account and Terraform-shaped CIDR round-trip to the bridge.
 # The build emits only sanitized metadata and removes the secrets and bridge.
 SHIFTBOX_RELEASE_BUILD_NETWORK=$approved_network
+# A missing archive must stop before any sanitized RC handoff is exposed.
+if FIXTURE_PACKER_FAIL=missing-bundle hosted_build >"$fixture/error" 2>&1; then
+    echo 'Hosted build accepted a missing guest bundle.' >&2
+    exit 1
+fi
+test -z "$(ls -A "$RUNNER_TEMP")"
 hosted_build >"$fixture/success" 2>&1
 grep -Fxq 'ShiftBox Packer checkpoint: publisher-preflight' "$fixture/success"
 grep -Fxq 'ShiftBox Packer checkpoint: guest-binary' "$fixture/success"
 if grep -Fq 'AMI provenance manifest:' "$fixture/success"; then exit 1; fi
 jq -e '.sanitized == true' "$RUNNER_TEMP/handoff.json" >/dev/null
 test -f "$fixture/packer-called"
-test "$(ls -A "$RUNNER_TEMP")" = handoff.json
+cmp "$FIXTURE_DIR/shiftbox-workspace-guest.tar.gz" "$RUNNER_TEMP/shiftbox-workspace-guest.tar.gz"
+test "$(ls -A "$RUNNER_TEMP" | wc -l)" -eq 2
 
 # Packer 1.14 prefixes guest stdout with an arrow. Use the last recognized stage
 # while discarding the raw diagnostic and the build key.
@@ -124,7 +134,8 @@ grep -Fxq 'Hosted Packer build: Packer failed at guest-toolchain. Check the scop
 grep -Fxq 'ShiftBox Packer checkpoint: guest-toolchain' "$fixture/error"
 grep -Fxq 'Packer AWS diagnostic: RunInstances UnauthorizedOperation' "$fixture/error"
 if grep -Eq 'fixture-sensitive-value|BEGIN OPENSSH PRIVATE KEY|unexpected-secret-marker' "$fixture/error"; then exit 1; fi
-test "$(ls -A "$RUNNER_TEMP")" = handoff.json
+cmp "$FIXTURE_DIR/shiftbox-workspace-guest.tar.gz" "$RUNNER_TEMP/shiftbox-workspace-guest.tar.gz"
+test "$(ls -A "$RUNNER_TEMP" | wc -l)" -eq 2
 
 # The normal release rejects a rehearsal network and the rehearsal produces only a private result receipt.
 export REHEARSAL_ATTEMPT=rehearsal-fixture

@@ -309,6 +309,27 @@ resource "aws_iam_role_policy" "cleanup" {
         Action = local.probe_cleanup
       },
       {
+        Sid       = "ReadCustomerBuildRemnants", Effect = "Allow", Resource = "*"
+        Action    = ["ec2:DescribeKeyPairs", "ec2:DescribeSnapshots"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-east-2" } }
+      },
+      {
+        Sid    = "DeleteOwnedCustomerBuilds", Effect = "Allow"
+        Action = ["ec2:DeleteVolume", "ec2:DeleteSnapshot", "ec2:DeregisterImage", "ec2:DeleteKeyPair", "ec2:TerminateInstances"]
+        Resource = [
+          "arn:aws:ec2:us-east-2::image/*", "arn:aws:ec2:us-east-2::snapshot/*",
+          "arn:aws:ec2:us-east-2:${local.account}:instance/*", "arn:aws:ec2:us-east-2:${local.account}:volume/*",
+          "arn:aws:ec2:us-east-2:${local.account}:key-pair/*"
+        ]
+        Condition = {
+          StringEquals = { "aws:ResourceTag/shiftbox-project" = "shiftbox" }
+          StringLike = {
+            "aws:ResourceTag/shiftbox-cluster-name" = "sbq-*-*"
+            "aws:ResourceTag/shiftbox-build-id"     = ["baseline-sbq-*-*", "custom-sbq-*-*"]
+          }
+        }
+      },
+      {
         Sid      = "DeleteOwnedRetainedPostgresSecrets", Effect = "Allow", Condition = local.run_tags
         Resource = "arn:aws:secretsmanager:us-east-2:${local.account}:secret:sbq-*-*-Postgres*"
         Action   = ["secretsmanager:DescribeSecret", "secretsmanager:DeleteSecret"]

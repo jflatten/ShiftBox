@@ -77,3 +77,70 @@ for tag in v1.0.0 'v01.0.0-rc.1' 'v1.0.0-rc.0' '../v1.0.0-rc.1'; do
   reject bash "$here/preflight.sh" fetch "$tag" "$scratch/assets"
   grep -q 'explicit canonical RC' "$scratch/rejected"
 done
+
+# Preflight downloads the precise public inventory for both legacy versions and v3
+# before delegating byte, GitHub ID/digest, S3 and OCI verification to the release tools.
+mkdir -p "$scratch/platform/qualification" "$scratch/platform/release"
+cp "$here/preflight.sh" "$scratch/platform/qualification/"
+cp "$here/../release/manifest.sh" "$scratch/platform/release/manifest-source.sh"
+cat >"$scratch/platform/release/manifest.sh" <<'MOCK'
+#!/usr/bin/env bash
+source "$(dirname "${BASH_SOURCE[0]}")/manifest-source.sh"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then [[ $1 == verify-controller ]]; fi
+MOCK
+cat >"$scratch/platform/release/publish.sh" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == verify-draft ]]
+for name in $(jq -r '.assets[].name' "$5"); do [[ -s $4/$name ]] || exit 1; done
+[[ $(find "$4" -type f | wc -l) -eq $(jq '.assets | length' "$5") ]]
+printf 'published\n'
+MOCK
+cat >"$scratch/platform/release/templates.sh" <<'MOCK'
+#!/usr/bin/env bash
+[[ $1 == verify ]]
+MOCK
+cat >"$scratch/gh" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+tag=v1.0.0-rc.1
+commit=0123456789abcdef0123456789abcdef01234567
+case "$*" in
+  api*releases/tags/*)
+    jq -n --arg tag "$tag" --arg sha "$commit" --argjson names "$FIXTURE_NAMES" '
+      {tag_name:$tag,target_commitish:$sha,draft:false,prerelease:true,immutable:true,published_at:"2026-12-01",
+       assets:($names | map({name:.}))}' ;;
+  api*git/ref/tags/*)
+    jq -n --arg tag "$tag" --arg sha "$commit" '{ref:("refs/tags/"+$tag),object:{type:"commit",sha:$sha}}' ;;
+  api*contents/platform/cloudformation/aws/template.yaml*) printf 'template\n' ;;
+  'release download '*)
+    while (( $# )); do
+      case "$1" in
+        --dir) out=$2; shift 2 ;;
+        --pattern) name=$2; shift 2
+          case "$name" in
+            distribution-manifest.json) jq -n --argjson v "$FIXTURE_SCHEMA" '{schemaVersion:$v,controller:{repository:"example",digest:"fixture"}}' >"$out/$name" ;;
+            shiftbox-aws-cloudformation.yaml) printf '%s\n' "${FIXTURE_TEMPLATE:-template}" >"$out/$name" ;;
+            *) printf '%s\n' "$name" >"$out/$name" ;;
+          esac ;;
+        *) shift ;;
+      esac
+    done ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$scratch/gh"
+# shellcheck source=platform/release/manifest.sh
+source "$here/../release/manifest.sh"
+export FIXTURE_NAMES FIXTURE_SCHEMA
+for version in 1 2 3; do
+  FIXTURE_SCHEMA=$version
+  FIXTURE_NAMES=$(jq -nc --argjson v "$version" "$manifest_filter"' asset_names($v)')
+  bash "$scratch/platform/qualification/preflight.sh" fetch v1.0.0-rc.1 "$scratch/assets-v$version"
+done
+# A six-file release must use the template at the exact source commit just as v2 does.
+FIXTURE_TEMPLATE=changed reject bash "$scratch/platform/qualification/preflight.sh" fetch v1.0.0-rc.1 "$scratch/bad-template"
+grep -q 'differs from the single YAML' "$scratch/rejected"
+# Decline unrecognized filenames and a mismatched four-file listing on a v3 manifest.
+FIXTURE_NAMES='["distribution-manifest.json","unexpected"]' reject bash "$scratch/platform/qualification/preflight.sh" fetch v1.0.0-rc.1 "$scratch/bad-assets"
+FIXTURE_NAMES=$(jq -nc "$manifest_filter"' asset_names(1)') reject bash "$scratch/platform/qualification/preflight.sh" fetch v1.0.0-rc.1 "$scratch/bad-schema"

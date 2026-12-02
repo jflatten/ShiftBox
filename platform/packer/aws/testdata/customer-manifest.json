@@ -1,0 +1,31 @@
+{
+  "builds": [
+    {
+      "name": "workspace",
+      "builder_type": "amazon-ebs",
+      "build_time": 1796254525,
+      "files": null,
+      "artifact_id": "us-east-2:ami-0123456789abcdef1",
+      "packer_run_uuid": "7434d11e-ea48-7b98-5ce4-328b1a724716",
+      "custom_data": {
+        "architecture": "amd64",
+        "codeServerRecipeSHA256": "321badd154d2c3855eea80c7b36665d160aebc61c0bc678d73c3cb42a95eae64",
+        "guestAgentRelease": "v1.4.2-rc.1",
+        "guestAgentSHA256": "87d892a7a83b174c918e3773ef60b9bd0ecef5376eb40d2f0388affd56b841c7",
+        "guestUpdateKeySHA256": "887b5908f980ec2c8f5623fadb0284682dd1d15592682e83dc4438e9b4587182",
+        "minimumRootDiskGiB": "32",
+        "platformVersion": "24.04",
+        "protocolVersion": "1",
+        "provider": "ec2",
+        "region": "us-east-2",
+        "releaseId": "valid",
+        "sourceAmiId": "ami-0123456789abcdef0",
+        "sourceAmiOwnerId": "099720109477",
+        "sourceRegion": "us-east-2",
+        "sourceRevision": "0123456789abcdef0123456789abcdef01234567",
+        "toolchainRecipeSHA256": "d756ab1cb28bf3d2e30e501b6dfdfb8fa393c27390577b9174d391561a369c7c"
+      }
+    }
+  ],
+  "last_run_uuid": "7434d11e-ea48-7b98-5ce4-328b1a724716"
+}

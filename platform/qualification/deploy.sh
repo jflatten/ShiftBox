@@ -217,7 +217,7 @@ review() {
   fi
   grep -Eq 'ValidationError.*Stack .* does not exist' "$scratch/aws-error" ||
     fail "cannot establish that the qualification stack name is unused in $region"
-  if [[ $template_schema == 2 ]]; then phase=one-pass; fi
+  if [[ $one_pass == true ]]; then phase=one-pass; fi
   review_change_set "$region" "$directory" "$phase"
   stack=$(jq -er '.StackId' "$directory/review.json")
   change=$(jq -er '.ChangeSetId' "$directory/review.json")
@@ -324,7 +324,7 @@ probe() (
 verify_staffed_dns() {
   local stack receipt
   printf '[]\n' >"$scratch/staffed-parameters.json"
-  if [[ $template_schema == 2 ]]; then
+  if [[ $one_pass == true ]]; then
     one_pass_parameters "$ohio" "$evidence/.network.json" >"$scratch/staffed-parameters.json"
   fi
   jq -e --arg sha "$(manifest_sha256 "$manifest")" '
@@ -333,14 +333,14 @@ verify_staffed_dns() {
   ' "$evidence/automated.json" >/dev/null || fail 'the staffed handoff does not identify this candidate'
   cloud "$ohio" cloudformation describe-stacks --stack-name "$run" --output json >"$scratch/staffed-stack.json" ||
     fail 'the staffed Ohio stack is unavailable for DNS readback'
-  stack=$(jq -er --arg run "$run" --arg role "$staffed_role" --arg schema "$template_schema" \
+  stack=$(jq -er --arg run "$run" --arg role "$staffed_role" --argjson onePass "$one_pass" \
     --slurpfile selected "$evidence/.network.json" --slurpfile expected "$scratch/staffed-parameters.json" "$owned_tags"'
     def parameter($key): [.Parameters[] | select(.ParameterKey == $key) | .ParameterValue];
     .Stacks | select(length == 1) | .[0] | . as $stack_parameters |
     select(.StackName == $run and .RoleARN == $role and
       (.Capabilities | index("CAPABILITY_NAMED_IAM") != null) and .EnableTerminationProtection == true and
       (.Tags | owned($run)) and
-      (if $schema == "2" then
+      (if $onePass then
         .StackStatus == "CREATE_COMPLETE" and
         all($expected[0][]; . as $item | ($stack_parameters | parameter($item.ParameterKey)) as $actual |
           if $item.ParameterKey == "ReleasePins" then
@@ -360,7 +360,7 @@ verify_staffed_dns() {
   cmp -s "$template" "$scratch/staffed-template.yaml" ||
     fail 'the staffed stack template differs from the exact RC'
   cloud "$ohio" cloudformation list-stack-resources --stack-name "$stack" --output json |
-    jq -e --arg schema "$template_schema" --slurpfile stack "$scratch/staffed-stack.json" --slurpfile selected "$evidence/.network.json" '
+    jq -e --argjson onePass "$one_pass" --slurpfile stack "$scratch/staffed-stack.json" --slurpfile selected "$evidence/.network.json" '
       def zone_id: ltrimstr("/hostedzone/");
       def output($key; $pattern):
         [$stack[0].Stacks[0].Outputs[] | select(.OutputKey == $key) | .OutputValue] |
@@ -380,7 +380,7 @@ verify_staffed_dns() {
       $private != $discovery and $postgres != $controller and
       all(.StackResourceSummaries[]; .ResourceType != "AWS::EC2::VPC" and .ResourceType != "AWS::EC2::Subnet" and
         (.LogicalResourceId | startswith("Router") or . == "TailscaleRouter" | not)) and
-      (if $schema == "2" then
+      (if $onePass then
         (output("PrivateBrowserDnsZoneId"; $zone) | zone_id) ==
           (resource("PrivateBrowserZone"; "Custom::ShiftBoxPrivateBrowserZone") | sub("^(owned|adopted):"; "")) and
         resource("ManagedPrivateBrowserRecords"; "AWS::Route53::RecordSetGroup") != "" and
@@ -407,8 +407,8 @@ jq -es --arg publisher "$publisher" "$manifest_filter"'
   length == 1 and (.[0] | distribution and .publisherAccountId == $publisher)
 ' "$manifest" >/dev/null || fail 'expected the approved public publisher and a complete exact RC manifest'
 manifest_verify_assets "$manifest" "$assets" || fail 'RC asset verification failed'
-template_schema=$(jq -er '.schemaVersion' "$manifest")
-if [[ $template_schema == 2 ]]; then
+one_pass=$(jq -r "$manifest_filter one_pass" "$manifest")
+if [[ $one_pass == true ]]; then
   browser=$(jq -ce '
     select(keys == ["contactEmail","privateCidr","zoneId"]) |
     def octet: "(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";

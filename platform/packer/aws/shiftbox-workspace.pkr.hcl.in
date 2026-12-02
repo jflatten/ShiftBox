@@ -1,0 +1,240 @@
+# Build from the directory containing this download. Use the AWS profile of your build role.
+packer {
+  required_version = "= 1.14.2"
+  required_plugins {
+    amazon = {
+      source  = "github.com/hashicorp/amazon"
+      version = "= 1.8.4"
+    }
+  }
+}
+
+variable "aws_profile" {
+  type    = string
+  default = env("AWS_PROFILE")
+}
+
+variable "region" {
+  type = string
+  validation {
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]+$", var.region))
+    error_message = "Supply the AWS Region of the ShiftBox deployment."
+  }
+}
+
+variable "cluster_name" {
+  type = string
+  validation {
+    condition     = can(regex("^[A-Za-z][A-Za-z0-9-]{0,127}$", var.cluster_name))
+    error_message = "Use the CloudFormation stack name of the deployment."
+  }
+}
+
+variable "release_id" {
+  type = string
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]{1,96}$", var.release_id))
+    error_message = "Use a unique build ID of 1 to 96 letters, digits, dots, underscores or hyphens."
+  }
+}
+
+variable "build_subnet_id" {
+  type = string
+  validation {
+    condition     = can(regex("^subnet-([0-9a-f]{8}|[0-9a-f]{17})$", var.build_subnet_id))
+    error_message = "Supply the subnet ID reachable from your build machine."
+  }
+}
+
+variable "build_security_group_id" {
+  type = string
+  validation {
+    condition     = can(regex("^sg-([0-9a-f]{8}|[0-9a-f]{17})$", var.build_security_group_id))
+    error_message = "Supply the security group ID allowing private SSH from your build machine."
+  }
+}
+
+variable "source_ami" {
+  type    = string
+  default = ""
+  validation {
+    condition     = var.source_ami == "" || can(regex("^ami-([a-f0-9]{8}|[a-f0-9]{17})$", var.source_ami))
+    error_message = "Supply an eligible Canonical Ubuntu AMI ID or omit source_ami to select the latest."
+  }
+}
+
+variable "build_key_pair" {
+  type    = string
+  default = ""
+}
+
+variable "build_private_key_file" {
+  type    = string
+  default = ""
+}
+
+locals {
+  release_commit = "@SOURCE_COMMIT@"
+  output_dir     = "build-${var.release_id}"
+  build_tags = {
+    shiftbox-project      = "shiftbox"
+    shiftbox-cluster-name = var.cluster_name
+    shiftbox-build-id     = var.release_id
+  }
+}
+
+data "amazon-ami" "ubuntu" {
+  profile     = var.aws_profile
+  region      = var.region
+  owners      = ["099720109477"]
+  most_recent = true
+  filters = merge({
+    "architecture"        = "x86_64"
+    "name"                = "ubuntu-minimal/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-minimal-*"
+    "root-device-name"    = "/dev/sda1"
+    "root-device-type"    = "ebs"
+    "state"               = "available"
+    "virtualization-type" = "hvm"
+  }, var.source_ami == "" ? {} : { "image-id" = var.source_ami })
+}
+
+source "amazon-ebs" "workspace" {
+  profile                      = var.aws_profile
+  region                       = var.region
+  source_ami                   = data.amazon-ami.ubuntu.id
+  ami_name                     = "shiftbox-${var.release_id}-amd64"
+  instance_type                = "t3.medium"
+  subnet_id                    = var.build_subnet_id
+  security_group_id            = var.build_security_group_id
+  associate_public_ip_address  = false
+  ssh_interface                = "private_ip"
+  ssh_username                 = "ubuntu"
+  ssh_disable_agent_forwarding = true
+  # Cross-variable conditions are unavailable in Packer variable validation. The
+  # nonempty match enforces both halves of the optional pair before building.
+  ssh_keypair_name        = var.build_private_key_file == "" ? var.build_key_pair : regex("^.+$", var.build_key_pair)
+  ssh_private_key_file    = var.build_key_pair == "" ? var.build_private_key_file : regex("^.+$", var.build_private_key_file)
+  temporary_key_pair_name = var.build_key_pair == "" ? "shiftbox-${var.cluster_name}-${var.release_id}" : null
+  imds_support            = "v2.0"
+
+  run_tags        = local.build_tags
+  run_volume_tags = local.build_tags
+  snapshot_tags   = local.build_tags
+  tags = merge(local.build_tags, {
+    ShiftBoxArtifact     = "workspace-ami"
+    ShiftBoxRelease      = var.release_id
+    ShiftBoxSourceAMI    = data.amazon-ami.ubuntu.id
+    ShiftBoxSourceCommit = local.release_commit
+  })
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  launch_block_device_mappings {
+    device_name           = "/dev/sda1"
+    volume_size           = 32
+    volume_type           = "gp3"
+    encrypted             = true
+    delete_on_termination = true
+  }
+}
+
+build {
+  sources = ["source.amazon-ebs.workspace"]
+
+  # A fresh directory keeps Packer's append-mode manifest exclusive to this build.
+  provisioner "shell-local" {
+    inline = [<<-SH
+      set -eu
+      umask 077
+      mkdir '${local.output_dir}' || { echo 'Cannot reserve ${local.output_dir}. Reconcile any earlier build before retrying.' >&2; exit 1; }
+      cd '${local.output_dir}'
+      trap 'rm -f guest.partial' EXIT
+      curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' -o guest.partial '@GUEST_BUNDLE_URL@'
+      digest=$(openssl dgst -sha256 -r <guest.partial)
+      test "$${digest%% *}" = '@GUEST_BUNDLE_SHA256@' || { echo 'Guest archive checksum mismatch.' >&2; exit 1; }
+      mv guest.partial guest.tar.gz
+    SH
+    ]
+  }
+
+  provisioner "file" {
+    generated   = true
+    source      = "${local.output_dir}/guest.tar.gz"
+    destination = "/tmp/shiftbox-workspace-guest.tar.gz"
+  }
+
+  provisioner "shell-local" {
+    inline = ["rm -f '${local.output_dir}/guest.tar.gz'"]
+  }
+
+  provisioner "shell" {
+    inline = [<<-SH
+      set -eu
+      cloud-init status --wait
+      stage=$(mktemp -d)
+      trap 'rm -rf "$stage"; rm -f /tmp/shiftbox-workspace-guest.tar.gz' EXIT
+      tar -xzf /tmp/shiftbox-workspace-guest.tar.gz -C "$stage"
+      cp "$stage/extend-devcontainer-cli.cjs" /tmp/shiftbox-extend-devcontainer-cli.cjs
+      cp "$stage/code-server.env" /tmp/shiftbox-code-server.env
+      sudo /bin/sh "$stage/install-toolchain.sh" amd64
+      sudo apt-get install -y --no-install-recommends nftables
+      sudo install -m 0755 "$stage/shiftbox-agent" /usr/local/bin/shiftbox-agent
+      sudo install -D -m 0644 "$stage/guest-update.pub" /usr/local/share/shiftbox/guest-update.pub
+      sudo ln -s /usr/local/bin/shiftbox-agent /usr/local/bin/shiftbox
+      sudo install -D -m 0755 "$stage/shiftbox-start-agent" /usr/local/libexec/shiftbox-start-agent
+      sudo install -m 0644 "$stage/shiftbox-agent.service" /etc/systemd/system/shiftbox-agent.service
+      sudo systemctl enable shiftbox-agent.service
+      cp "$stage/seal-image.sh" /tmp/shiftbox-seal-aws-image
+    SH
+    ]
+  }
+
+  # Optional: place your executable customize.sh beside this template and uncomment this provisioner.
+  # provisioner "shell" {
+  #   script = "customize.sh"
+  # }
+
+  provisioner "shell" {
+    inline = ["sudo /bin/sh /tmp/shiftbox-seal-aws-image private"]
+  }
+
+  post-processors {
+    # EC2 capture has completed. Log durable identifiers before writing any local manifest.
+    post-processor "shell-local" {
+      inline = ["echo 'Captured shiftbox-${var.release_id}-amd64 in ${var.region}. If manifest output fails, reconcile its AMI and root snapshot with shiftbox-cluster-name=${var.cluster_name} and shiftbox-build-id=${var.release_id}.'"]
+    }
+    post-processor "manifest" {
+      output = "${local.output_dir}/manifest.pending.json"
+      custom_data = {
+        provider               = "ec2"
+        region                 = var.region
+        sourceRegion           = var.region
+        architecture           = "amd64"
+        platformVersion        = "24.04"
+        protocolVersion        = "1"
+        minimumRootDiskGiB     = "32"
+        releaseId              = var.release_id
+        sourceAmiId            = data.amazon-ami.ubuntu.id
+        sourceAmiOwnerId       = "099720109477"
+        sourceRevision         = local.release_commit
+        guestAgentRelease      = "@GUEST_RELEASE@"
+        guestAgentSHA256       = "@GUEST_AGENT_SHA256@"
+        guestUpdateKeySHA256   = "@GUEST_UPDATE_KEY_SHA256@"
+        toolchainRecipeSHA256  = "@TOOLCHAIN_RECIPE_SHA256@"
+        codeServerRecipeSHA256 = "@CODE_SERVER_RECIPE_SHA256@"
+      }
+    }
+    post-processor "shell-local" {
+      inline = [<<-SH
+        set -eu
+        mv '${local.output_dir}/manifest.pending.json' '${local.output_dir}/manifest.json'
+        printf 'AMI provenance manifest: %s/%s/manifest.json\n' "$PWD" '${local.output_dir}'
+      SH
+      ]
+    }
+  }
+}

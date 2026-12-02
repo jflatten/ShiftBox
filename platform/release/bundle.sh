@@ -22,7 +22,7 @@ jq -es "$manifest_filter"'
   length == 1 and (.[0] as $release | $release |
     shape(["schemaVersion", "candidateTag", "sourceCommit", "runtimeCompatibility",
       "publisherAccountId", "controller", "postgresImage", "regions"]) and
-    .schemaVersion == 2 and (.candidateTag | candidate) and (.sourceCommit | commit) and
+    one_pass and (.candidateTag | candidate) and (.sourceCommit | commit) and
     .runtimeCompatibility == .candidateTag and (.publisherAccountId | matches("^[0-9]{12}")) and
     (.controller | shape(["repository", "digest", "platform"]) and
       .repository == "ghcr.io/jflatten/shiftbox" and .platform == "linux/amd64" and
@@ -152,4 +152,4 @@ except (KeyError, OSError, TypeError, ValueError) as error:
 PY
 
 bash -n "$out/install.sh"
-manifest_validate_support "$out/shiftbox-aws-support.tar.gz" 2
+manifest_validate_support "$out/shiftbox-aws-support.tar.gz" "$(jq -er .schemaVersion "$pins")"
