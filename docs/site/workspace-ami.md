@@ -17,15 +17,11 @@ Packer creates a private Amazon Machine Image (AMI) in your AWS account and writ
 
 ## Build from the release download
 
-1. Start in an empty directory. Replace the release tag and profile below with your controller’s release and build profile. Verify the account returned by STS, then download the template.
+1. Start in an empty directory. On the GitHub release page matching your controller, expand **Assets** and save **shiftbox-workspace.pkr.hcl** in that directory. In your shell, select the build profile and verify that STS returns the deployment’s account.
 
    ```sh
    export AWS_PROFILE=YOUR_BUILD_PROFILE
    aws sts get-caller-identity --query Account --output text
-   RELEASE_TAG=YOUR_CONTROLLER_RELEASE_TAG
-   curl --fail --location --proto '=https' --proto-redir '=https' \
-     -o shiftbox-workspace.pkr.hcl \
-     "https://github.com/jflatten/ShiftBox/releases/download/$RELEASE_TAG/shiftbox-workspace.pkr.hcl"
    ```
 
 2. Create `workspace.local.pkrvars.hcl` beside the template. Supply the stack name, Region, private build subnet and build security group. Choose a fresh build ID of 1–96 letters, digits, periods, underscores or hyphens. Each build keeps the release’s guest version.
