@@ -1,19 +1,17 @@
 flowchart TB
- subgraph Trusted[Trusted control plane]
- I[Infrastructure keys and provider authority]
- A[Authorization / ownership]
- S[Application secret resolver]
- A --> S
- end
- subgraph Guest[Entire untrusted VM]
- G[Guest service / root]
- D[Project code and tools]
- G --> D
- end
- S -->|Authorized values only| G
- subgraph Browser[Separate browser origins]
- M[Management session]
- P[IDE / preview scoped access]
- end
- A --> P
- P -->|Proxy strips management credentials| D
+    accTitle: Workspace access and credential boundaries
+    accDescr: Browser and paired helper access converge at the trusted controller. The guest receives only workspace-scoped access.
+    Management["Management origin · Dex-backed session"]
+    Origins["IDE and preview origins · scoped grants"]
+    Helper["Paired macOS helper · session-bound credential"]
+    Control["Trusted controller<br/>User, workspace and service authorization"]
+    Keys[("Provider authority, CA keys<br/>and OAuth refresh material")]
+    Guest["Untrusted VM · guest agent and root"]
+    Dev["Primary devcontainer · developer context"]
+    Management --> Control
+    Origins --> Control
+    Helper -->|SSH or Claude Desktop| Control
+    Keys --> Control
+    Guest -->|Authenticated outbound tunnel| Control
+    Control -->|Authorized traffic and effective values| Guest
+    Guest --> Dev

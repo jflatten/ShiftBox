@@ -1,9 +1,11 @@
-flowchart LR
- A[Local HTTPS setup] --> B[Restricted Dex SQLite]
- B --> C[Change initial password]
- C --> D[Validate and seed production PG]
- D --> E[Transfer initial owner; fresh sign-in]
- E --> F[Pause mutations for checkpoint]
- F --> G[Password-encrypted owned-state archive]
- G --> H[Validate empty replacement target]
- H --> I[Reviewed recovery gate]
+flowchart TB
+    accTitle: AWS activation and recovery of management state
+    accDescr: Creation prepares both services and TLS. The first administrator activates in the browser. Restore requires the matching build, archive and an empty replacement target.
+    Stack["One reviewed stack deployment"] --> TLS["Start ECS services and prepare TLS"]
+    TLS --> Claim["Claim first administrator at ManagementOrigin"]
+    Claim --> Check["Validate database and certificate, save capacity"]
+    Check --> Active["Activate and sign in again"]
+    Active --> Backup["Verify password-encrypted management backup"]
+    Backup --> Restore["Stop normal controller · validate matching build and empty target"]
+    Restore --> Review["Restore installation and Dex state under administrator review"]
+    Review --> Resume["Reconcile provider resources and resume service"]

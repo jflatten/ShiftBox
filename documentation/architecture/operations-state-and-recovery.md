@@ -1,27 +1,19 @@
 # Operations, state and recovery
 
-**Status:** Confirmed final design. Main decisions: Q69–Q75, Q115–Q125, Q133–Q146 and Q153–Q154. [Readback](design-readback.md)
+[AWS deployment](aws-deployment-architecture.md) · [Operator upgrade and recovery guide](../../docs/site/upgrade-recovery.md)
 
 ## Deployment and database ownership
 
-Phase one is manually installed/started on a logged-in awake Mac with UTM available. Preserve the installation directory across releases. Production uses one externally operated PostgreSQL database with separate `shiftbox` and `dex` schemas and scoped owner accounts; names are engineering defaults. SQLite supports demo/very-small installations, with separate application and identity files. There is one active controller in both profiles.
-
-ShiftBox owns its schema/migration/seed operations, not PostgreSQL server deployment, backup of unrelated databases, server upgrades or infrastructure HA. Accept an empty supplied target or optionally create owned databases/roles using adequately privileged setup credentials. Discard elevated credentials afterward; retain only required scoped service credentials in protected configuration. Dex needs ownership/DDL privileges for its own startup migrations; do not claim a read/write-only account is sufficient.
-
-Dex's inspected PostgreSQL configuration has no schema/search-path field. Configure role-and-database-specific search paths, remove privileges on unrelated/writable schemas and validate placement with fresh connections before activation. This is an integration to prove, not a fictitious Dex option. [Dex SQL configuration](https://github.com/dexidp/dex/blob/v2.46.1/storage/sql/config.go), [PostgreSQL role defaults](https://www.postgresql.org/docs/current/sql-alterrole.html)
+CloudFormation provisions the installation's PostgreSQL ECS service and encrypted retained installation volume. One active controller connects with verified database TLS. The application and Dex use separate roles and schemas in one database. Role-specific search paths and scoped privileges keep their migrations in the correct schema. SQLite remains available for restricted bootstrap and local demos. [AWS deployment](aws-deployment-architecture.md)
 
 ## First-run state machine
 
-![Setup and management recovery](diagrams/setup-and-recovery.svg)
+![Stack bootstrap, first administrator claim, activation and guarded restore](diagrams/setup-and-recovery.svg)
 
-1. Collect the first administrator email through local setup/configuration. Generate one unique temporary password and display/store it only through the protected local bootstrap path.
-2. Use supplied certificate/key files, or loopback-only temporary HTTPS with explicit local trust. Never accept setup passwords, DB credentials or private keys through unauthenticated plain HTTP.
-3. Authenticate against restricted local Dex/SQLite and force a password change. No normal accounts, templates, workspaces or application secrets are enabled yet.
-4. Select demo SQLite or production PostgreSQL. Production setup privately collects connection/provisioning inputs, verifies TLS/privileges, seeds schemas, and transfers only the initial owner and setup state.
-5. Preserve the stable owner identity and changed password hash; this is not a populated-demo database migration. Validate, durably activate the production configuration, retire bootstrap sessions and require fresh sign-in. Never silently fall back to the old SQLite authority after activation.
-6. Validate uploaded production browser certificate/key and all configured hostnames before normal network exposure. Optional initial certificate files satisfy this prerequisite without a temporary certificate.
+1. The operator executes the reviewed stack change set. The deployment prepares database TLS and browser trust, starts the services and exposes the management URL and setup claim secret reference.
+2. At that URL the operator claims the first administrator and sets a password. The restricted browser workflow validates database TLS, schema access, certificate coverage and workspace capacity. Activation binds the installation to its configuration and requires fresh sign-in at the same URL.
 
-Database creation, schema migration and local configuration activation cannot all share one database transaction. Use recoverable staged setup, target-ownership checks and durable activation records. Retrying never overwrites unrelated objects, resets the owner password or creates two authoritative installations.
+A retry preserves the original installation and owner. The controller must never fall back to stale bootstrap state after activation. The [installation guide](../../docs/site/install.md) covers both browser access modes and regional release inputs.
 
 ## Encryption and live-state protection
 
@@ -29,25 +21,25 @@ Application secret values and persisted OAuth token material use authenticated e
 
 Enforce platform-appropriate ownership/permissions; a raw key should not appear in command-line arguments or diagnostic logs. Missing/wrong keys for existing ciphertext fail clearly. A key stored beside the application is not protection against a compromised controller account/root; it reduces database-only exposure. Application-key rotation is phase II, separately from TLS, GitHub token renewal and Dex signing-key behavior.
 
-Dex's database contains identity-sensitive records not automatically covered by the application encryption layer. Production requires restricted access, verified DB TLS and operator-provided encrypted storage. Authorized DB administrators can read live Dex records. Demo storage protection follows its host; make that limit visible. [Dex storage](https://dexidp.io/docs/configuration/storage/), [PostgreSQL encryption options](https://www.postgresql.org/docs/current/encryption-options.html)
+Dex's database contains identity-sensitive records not automatically covered by the application encryption layer. Production requires restricted access, verified DB TLS and encrypted installation storage. Authorized DB administrators can read live Dex records. Demo storage protection follows its host; make that limit visible. [Dex storage](https://dexidp.io/docs/configuration/storage/), [PostgreSQL encryption options](https://www.postgresql.org/docs/current/encryption-options.html)
 
 ## Backup contract
 
-A manually initiated UI/CLI backup creates one independently password-encrypted management archive. The operator supplies and separately retains the password; ShiftBox does not retain it. An established authenticated streaming format such as age is the engineering baseline, with archive version/manifest and corruption/truncation checks. [age library](https://pkg.go.dev/filippo.io/age)
+A manually initiated UI/CLI backup creates one independently password-encrypted management archive. The operator supplies and separately retains the password; ShiftBox does not retain it. ShiftBox uses age passphrase encryption with a versioned archive manifest and integrity checks. [age library](https://pkg.go.dev/filippo.io/age)
 
-Include owned application and Dex data, configuration, schema/release compatibility, scoped role/search-path reconstruction information, encryption-key versions—including supplied mounted keys needed by the archive—and CA/trust/OIDC material required for recovery. The archive is highly sensitive even though its outer payload is encrypted. Exclude VM disks, unrelated PostgreSQL data/server state, developer file backups and external identity/GitHub state.
+Include owned application and Dex data, configuration, schema/release compatibility, scoped role/search-path reconstruction information, encryption-key versions—including supplied mounted keys needed by the archive—and CA/trust/OIDC material required for recovery. The archive is highly sensitive even though its outer payload is encrypted. Exclude VM disks, unrelated PostgreSQL data/server state, developer file backups and external identity and repository-provider state.
 
 A coordinated checkpoint briefly drains management/sign-in/background writes, including embedded identity and token-state mutations. Capture consistent schema snapshots plus matching local files; resume live activity once secured, then complete encryption/export. Workspace VMs keep computing. Avoid a privileged permanent DB backup account where scoped schema snapshots suffice. Role definitions and local keys are not automatically covered by one database dump.
 
-For PostgreSQL, the engineering baseline is compatible native dump/restore utilities, bundled or validated as explicit prerequisites. Use a shared consistent snapshot when separate scoped exports are necessary. For SQLite, use supported consistent backup/checkpoint operations; do not copy arbitrarily changing live files. Do not promise a fixed pause duration before testing. [PostgreSQL snapshots](https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION), [pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html)
+The controller image bundles compatible PostgreSQL client utilities for scoped exports and restores. Use a shared consistent snapshot when separate scoped exports are necessary. For SQLite, use supported consistent backup/checkpoint operations; do not copy arbitrarily changing live files. Do not promise a fixed pause duration before testing. [PostgreSQL snapshots](https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION), [pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html)
 
 ## Restore and authority recovery
 
-Phase one restores the same logical installation on the original Mac. An empty replacement PostgreSQL target and replacement connection credentials are allowed. Cross-host failover, VM migration and workspace disk recovery are outside this contract.
+AWS recovery restores the same installation using its retained volume, installation key, provider binding, matching controller build and an empty replacement PostgreSQL target. Keep the normal controller stopped. Validate the archive and target before activation, then use the private recovery listener for administrator review. [Recovery procedure](../../docs/site/upgrade-recovery.md#recover-from-a-failed-migration)
 
 Validate the complete archive/password, version compatibility, keys, target ownership and DB prerequisites before activation. Recreate only owned schemas/roles. Never silently overwrite a supplied mounted key or unrelated DB; use a protected destination or the operator's validated matching key. A failed preactivation attempt remains recoverable.
 
-Enter an administrator-reviewed recovery mode. Restored browser sessions, outstanding enrollment grants, stale revocations and obsolete permission state must not automatically regain authority. Gate management mutations, user workspace access and overdue deletion while reviewing identity/membership and reconciling provider resources. Running VMs may continue computing. OAuth refresh state in an old backup may already be invalid at GitHub; revalidate/reconnect rather than claiming the archive reverses token rotation.
+Enter an administrator-reviewed recovery mode. Restored browser sessions, outstanding enrollment grants, stale revocations and obsolete permission state must not automatically regain authority. Gate management mutations, user workspace access and overdue deletion while reviewing identity/membership and reconciling provider resources. Running VMs may continue computing. OAuth refresh state in an old backup may already be invalid at the repository provider; revalidate/reconnect rather than claiming the archive reverses token rotation.
 
 ## Release and update safety
 
@@ -55,7 +47,7 @@ Preflight each release: platform/provider versions, image/agent compatibility, w
 
 Before irreversible application or Dex schema changes, require a completed, verified management backup and satisfy the all-retained-workspaces-current gate. An old executable alone is not a safe rollback after migration. Recovery uses the matching older release and coordinated archive through the review gate; VM disks and external operations do not rewind. Dex migration rollback is not promised.
 
-The default startup is manual. Optional login startup is an engineering convenience, not a sleep/logout/pre-login availability guarantee. A single downloaded product may extract verified helper utilities into a versioned private directory; this does not authorize silently installing PostgreSQL server or developer tooling.
+ECS manages service startup. Review the stack change set, preserve the retained volume and complete any required schema migration before switching the controller digest. Verify both ECS services, the installation identity and an authorized workspace connection after replacement. [Upgrade procedure](../../docs/site/upgrade-recovery.md#review-the-upgrade-change-set)
 
 ## Notices, administration and resource pressure
 

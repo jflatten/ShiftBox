@@ -1,14 +1,10 @@
 # Architecture and communication
 
-**Status:** Confirmed final design. Sources of authority: accepted decisions Q1–Q155, the subsequent explicit Mantine selection, and the user-confirmed [readback](design-readback.md). Diagrams describe intended behavior, not a deployed system.
+The [constitution](../../.specify/memory/constitution.md#architecture-constraints) defines the deployment baseline. The [decision record](shiftbox-design-decisions.md) preserves its history.
 
 ## Guiding architecture
 
-ShiftBox separates **workspace intent**, **provider infrastructure** and **guest execution**. The controller owns identities, policy, desired state and recovery. A provider adapter translates machine operations into its native platform. A guest service reconciles project-container operations inside its own VM. This structure permits a later EC2 implementation without requiring users to adopt Kubernetes or expose the VM lifecycle as Kubernetes resources.
-
-The original orchestrator-agnostic aspiration is a portability direction, not a phase-one promise of arbitrary scheduler plugins. Native Mac/UTM is the first supported topology. Linux/container-hosted controllers arrive with EC2. A single binary is a delivery goal, not a guarantee of one process or zero dependencies.
-
-Ona's account identifies operational mismatch between stateful developer workloads and its Kubernetes substrate, while retaining control loops and declarative APIs in the replacement. That supports evaluating a different execution substrate; it does not prove that ShiftBox will scale, that Kubernetes is universally unsuitable, or that UTM fulfills this contract. [Ona: We're leaving Kubernetes](https://ona.com/stories/we-are-leaving-kubernetes)
+In the AWS deployment, the controller owns workspace intent, authorization, reservations and reconciliation. The EC2 adapter owns provider operations. The agent runs the Dev Container CLI, reports observations and opens outbound tunnels from the private VM. The controller and PostgreSQL run as separate ECS services on a shared EC2 host in the installation VPC. [AWS deployment](aws-deployment-architecture.md)
 
 ## Components and ownership
 
@@ -19,8 +15,8 @@ Ona's account identifies operational mismatch between stateful developer workloa
 | Provider adapter | Native lifecycle, authoritative inventory, capability reporting, enrollment delivery | User-defined shell execution or unproven network restrictions |
 | Guest provisioning service | Dev Container CLI, approved lifecycle operations, activity reports, secret delivery and outbound tunnel | Infrastructure credentials or organization-wide API authority |
 | Proxy | Authorized IDE/preview routing, connection revocation, guest tunnel endpoints | Arbitrary workspace outbound Internet traffic |
-| Embedded Dex | OIDC credentials, authentication and upstream connectors | ShiftBox membership/permissions |
-| Application state service | PostgreSQL/SQLite transactions, encrypted application values, durable reconciliation | External PostgreSQL server administration |
+| Product-managed Dex | OIDC credentials, authentication and upstream connectors | ShiftBox membership/permissions |
+| Application state service | PostgreSQL/SQLite transactions, encrypted application values, durable reconciliation | Workspace disks and application files |
 | Release/image pipeline | Packer platform artifacts, signed guest releases, validation manifests | Per-workspace image building at VM launch |
 
 ![System architecture](diagrams/system-architecture.svg)
@@ -31,7 +27,7 @@ Internal modules may share a Go process while retaining these contracts. A helpe
 
 **Mantine is the selected component library** for the React/Next.js/TypeScript application. Use its components and shared theme consistently across setup, workspace management and administration. Integrate `MantineProvider` and the required package styles following the [official Next.js guide](https://mantine.dev/guides/next/); the user-supplied [full Mantine documentation](https://mantine.dev/llms-full.txt) is the implementation reference.
 
-Mantine remains part of the statically exported browser application. Go serves its built assets and owns APIs, authentication and authorization; the component-library choice does not require a production Next.js/Node server. Pin compatible package versions during implementation and verify static export, hydration, styles and keyboard/focus behavior. Shared theming is an application presentation concern, not an authorization boundary.
+Mantine remains part of the statically exported browser application. Go serves its built assets and owns APIs, authentication and authorization; the component-library choice does not require a production Next.js/Node server. The [UI package manifest](../../ui/package.json) pins compatible versions. Verify static export, hydration, styles and keyboard/focus behavior. Shared theming is an application presentation concern, not an authorization boundary.
 
 ## Communication paths
 
@@ -45,19 +41,25 @@ Mantine remains part of the statically exported browser application. Go serves i
 | Controller → guest, as polling response | Same authenticated exchange | Durable desired state and identified operations | Guest deduplicates/resumes; no general remote-shell API |
 | Guest → proxy | Per-VM mTLS, authorized tunnel registration | Persistent reverse tunnel | Reconnect/re-authenticate; VM computation may continue during outage |
 | Proxy → project service through tunnel | Checked user grant plus mapped workspace/service | IDE/preview request and response | No direct publicly exposed VM port; strip ShiftBox credentials before upstream delivery |
-| Controller → UTM | Trusted local host/provider interface | Inspect/create/start/stop/delete, media/network configuration | Unknown outcome remains pending until authoritative reconciliation |
+| Controller → EC2 | Scoped AWS task role and workspace ownership checks | Inspect, launch, start, stop, recover or delete the recorded instance | Unknown outcome remains pending until authoritative reconciliation |
 | Controller → database | Separate scoped application/Dex accounts; verified production TLS | Durable state and identity records | Stop unsafe mutations rather than diverge; never fall back to stale bootstrap DB |
-| Controller → GitHub/upstream IdP | Separate provider-specific authorization | User OAuth authorization/refresh, OIDC sign-in | Report reconnect/revalidation failures; preserve local recovery path |
-| Developer tools → GitHub | Current owner-authorized user access token | Git HTTPS and developer PR/workflow operations | GitHub enforces user/app rights; tool configuration belongs to developer |
+| Controller → GitHub, Bitbucket Cloud or upstream IdP | Separate provider-specific authorization | User OAuth authorization/refresh, OIDC sign-in | Report reconnect/revalidation failures; preserve local recovery path |
+| Developer tools → repository provider | Current owner-authorized access token | Repository checkout and Git HTTPS | Provider enforces account and repository permissions |
+| Paired macOS helper → controller | Browser-approved, session-bound credential and per-workspace checks | SSH over WebSocket through the existing guest tunnel, including Claude Desktop on compatible builds | Revocation closes access. The helper verifies the workspace host key. |
+| Guest → controller → workspace owner | Authenticated guest generation and owner-authorized log stream | Bounded Dev Container build/setup output. The Performance tab separately shows recorded launch phases. | Reconnection reads available history. |
 
-Polling and tunneling are logically separate even if multiplexed by the implementation. The internally issued mTLS server certificate is selected by endpoint/SNI/listener before HTTP routing, separately from uploaded browser TLS. The proxy carries ingress; Git, package, registry and extension traffic follow the VM's provider-enforced outbound policy.
+The diagrams show the macOS client path. The Windows 11 pilot uses the same helper pairing and workspace SSH authorization. [Local helper setup](../../docs/site/workspaces.md#installing-and-pairing-the-local-helper)
+
+SSH runs as the devcontainer developer in the same checkout as the browser IDE. Workspace instances need no inbound SSH listener reachable from the developer network. Claude Desktop additionally requires installation-level enablement, a paired Mac and compatible guest tooling. [SSH contract](../../specs/006-workspace-ssh/contracts/ssh.md) · [Workspace services](../../docs/site/workspaces.md)
+
+Polling and tunneling are logically separate even if multiplexed by the implementation. The internally issued mTLS server certificate is selected by endpoint/SNI/listener before HTTP routing, separately from browser TLS. The proxy carries ingress; Git, package and extension traffic follow the VM's effective network policy. Configured image pulls can use the controller cache.
 
 ## Trust boundaries
 
 ![Trust boundaries and secret exposure](diagrams/trust-boundaries.svg)
 
 1. **Trusted control plane and provider host:** stores schema credentials, encryption keys, OAuth refresh material and CA signing keys. Anyone controlling this host/account can generally access those values; file permissions and value encryption do not create hardware isolation.
-2. **External infrastructure:** PostgreSQL operators run the database and its storage encryption. GitHub and upstream IdPs enforce their own grants. ShiftBox does not make their state transactions atomic with local operations.
+2. **External infrastructure:** The installation stack provisions PostgreSQL and encrypted EBS. GitHub, Bitbucket Cloud and upstream IdPs enforce their own grants. ShiftBox does not make their state transactions atomic with local operations.
 3. **Entire guest VM is untrusted:** includes the guest service, project container, root processes and copied certificates. Host/provider-confirmed identity scopes access; it is not attestation that the VM remains benign.
 4. **Browser origins:** management, each IDE and each preview use separate origins. Sibling origins can remain same-site, so authorization and CSRF defenses must not rely solely on SameSite cookies.
 5. **Release supply chain:** imported platform artifacts and guest update binaries are executable authority. Digest verification, administrator source approval and release signature verification are separate checks.

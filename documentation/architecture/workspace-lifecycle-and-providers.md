@@ -1,16 +1,12 @@
 # Workspace lifecycle and providers
 
-**Status:** Confirmed final design. Main decisions: Q4–Q22, Q40–Q60, Q66–Q78, Q83–Q99, Q100–Q103 and Q151. [Readback](design-readback.md)
+The [original decisions](shiftbox-design-decisions.md) establish data preservation and provider reconciliation. The [current deployment](aws-deployment-architecture.md) uses EC2.
 
 ## Artifacts and runtime baseline
 
-Phase one uses Ubuntu 24.04 LTS Minimal **amd64** under QEMU emulation on the ARM Mac. Pin the exact image revision and digest; no boot-speed or capacity result has been measured. Supported project containers are glibc-based amd64 Linux, with Debian/Ubuntu reference cases. Alpine/musl project containers and platform-managed Compose projects are deferred.
+Packer builds the release workspace AMI from Ubuntu 24.04 LTS Minimal amd64. The image contains the guest agent, Docker, Dev Container CLI, browser IDE and recovery tooling. Each launch creates one private EC2 instance with its own encrypted EBS root disk. The guest enrolls on its first boot. Project containers use glibc-based amd64 Linux, with one primary devcontainer.
 
-Packer builds reusable platform artifacts in the release pipeline. A pinned UTM-compatible fork of [packer-plugin-utm](https://github.com/naveenrajm7/packer-plugin-utm) must pass the exact selected build/export/import/boot path. Relaxing a version check is not support. The platform contains the guest service, supported container/runtime tooling, independent repair environment and boot-time enrollment reader; it does not contain user secrets or a reusable enrollment credential.
-
-An administrator imports a self-contained artifact with architecture, platform/tool and agent/protocol versions, owned-disk inventory, digests and provenance. Catalog objects are immutable; workspace disk copies are independent writable instances. No remote moving-latest catalog or per-workspace Packer build is required.
-
-The platform OS/image remains pinned for an existing workspace. Publishing a new image affects new workspaces. The guest service is the explicit exception: it self-updates under the controller release contract.
+The regional starter catalog seeds Small, Medium and Large resource profiles on eligible fresh installations. A profile selects the EC2 size, disk and either a pinned AMI or a family of compatible validated images. The launch records the resolved AMI. Changing a profile affects future launches. Existing workspaces retain their OS image and can receive compatible signed guest-agent updates. [Platform configuration](../../docs/site/configure.md#workspace-sizes-and-capacity) · [EC2 enrollment](certificates-and-guest-trust.md)
 
 ## Templates and admission
 
@@ -46,7 +42,11 @@ One VM-owned persistent disk holds the platform OS and retained areas. Preserve:
 - The actual developer user's home, including IDE settings/extensions stored there.
 - Application data explicitly declared in persistent mounts.
 
-Container layers, image caches, build caches and other paths are disposable. Do not hard-code `/home/vscode` for every image. The illustrative mount layout and validation cases are listed in [engineering defaults](validation-and-engineering-defaults.md).
+Container writable layers and build caches are disposable. The controller can retain public registry layers and eligible finished devcontainer images on a separate cache volume. Both share a storage budget. A finished image is scoped to its project and checked against the launching user's current repository access. A cache-only failure falls back to a local build. Each launch gets its own checkout and still runs its setup. [Image caching](../../docs/site/configure.md#image-caching)
+
+The workspace owner can inspect bounded guest build/setup output in Logs. Performance records provider, guest and controller timings for a launch or start. [Workspace progress](../../docs/site/workspaces.md#opening-services-and-checking-progress)
+
+The retained home follows the configured devcontainer developer. [Storage validation](validation-and-engineering-defaults.md#mandatory-release-validation)
 
 Reboot, stop/start and rebuild preserve retained data. **VM destruction loses it.** ShiftBox does not back up VM data; the developer must persist work externally, commonly Git.
 
@@ -54,17 +54,13 @@ Repair is opt-in for configuration/build/required-hook/IDE failures when VM and 
 
 ## Network capabilities
 
-The provider advertises creation/update capabilities and effective defaults. Offer only verified supported controls:
-
-- **All outbound access** is valid; there is no mandatory host/sibling network-isolation eligibility test.
-- **No Network Access** retains explicit required Git, approved auxiliary Git/LFS/submodule hosts, designated DNS and controller/proxy exceptions.
-- Restricted policies use destination CIDR, TCP/UDP and destination port allowlists.
-
-Repository URLs, redirects, package tools and extension installers cannot widen exceptions automatically. Registry/package downloads need preloaded artifacts or an explicit approved path. Unsupported effective controls are hidden, with an explanation of actual default access; they are not simulated by a checkbox. Initial network changes happen only while stopped and must verify successfully before start. UTM's exact enforcement capabilities remain a release gate.
+The EC2 adapter advertises the shared network mode. Workspaces use the operator-supplied private subnet and stack workspace security group. Routing and egress determine which Git, registry and package endpoints the guest can reach. ShiftBox exposes a policy only when the selected provider can enforce it. A project setting cannot grant a new outbound path. [EC2 capabilities](../../internal/provider/ec2/provider.go) · [VPC requirements](../../docs/site/install.md#prepare-your-vpc-and-subnets)
 
 ## Inactivity and destructive retention
 
-Selectable initial monitors are browser IDE connection presence and guest CPU activity. Any selected monitor active means active; all selected idle means idle. An unattended open IDE counts as active when that monitor is enabled. The controller owns the deadline: fresh activity resets it; idle polls do not. Stopped VMs and missing polls count toward inactivity. An authenticated malicious agent can fabricate activity; this accepted policy is resource housekeeping, not adversarial lifetime enforcement.
+The controller owns the shutdown deadline. Trusted keyboard or pointer input in the browser IDE, a fresh `shiftbox watch <PID>` lease and meaningful SSH command or client input can renew it. CPU load, an open idle tab and SSH keep-alive packets do not renew the clock. With Claude Code enabled on a compatible guest, a sampled working task can renew the timer even after the Mac disconnects. Once all observed work finishes or waits for input, the full idle interval begins. A short task can fall between samples. [Activity contract](../../specs/003-workspace-keep-alive/tasks.md) · [Desktop activity](../../docs/site/workspaces.md#running-a-claude-task-while-your-computer-is-offline)
+
+Fresh installations default to a 30-minute inactivity shutdown. Administrators set the allowed intervals, including Unlimited, and the workspace owner selects an allowed value. An authorized saved SSH connection can wake an inactivity-stopped workspace. An accepted manual stop persists a block on automatic starts across retries and controller restart. A deliberate Start or an authorized service action in the workspace row can resume it. [Stop and resume](../../docs/site/workspaces.md#keeping-files-between-sessions)
 
 Automatic deletion is disabled until configured. Admins set limits; owners may select shorter retention. Known host/controller outage time counts, followed by reconciliation and visible recovery grace before overdue destruction.
 
@@ -78,6 +74,6 @@ At the next poll the guest stages an authenticated update, then activates at a s
 
 Scheduled maintenance lets users update before a deadline, then proceeds without further acknowledgement. Boot previously stopped VMs in management-only mode, enroll if needed, update and verify, then return to stopped unless a newer authorized desired-state change applies. Preserve running workloads where possible; brief proxy reconnect is acceptable. Maintenance is not user activity and must not race retention deletion.
 
-**Maintenance cannot force-kill unsafe work.** Hung operations and real update failures require administrator intervention and retain the controller upgrade gate. Retention-authorized deletion has separate destructive authority. A sleeping/logged-out Mac or unavailable provider cannot meet a guaranteed wall-clock completion deadline.
+**Maintenance cannot force-kill unsafe work.** Hung operations and real update failures require administrator intervention and retain the controller upgrade gate. Retention-authorized deletion has separate destructive authority. An unavailable controller or provider cannot meet a guaranteed wall-clock completion deadline.
 
 All of these guarantees need the concrete [validation scenarios](validation-and-engineering-defaults.md); the provider abstraction alone does not establish them.
