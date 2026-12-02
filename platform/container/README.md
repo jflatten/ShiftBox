@@ -1,20 +1,21 @@
 # ShiftBox controller image
 
-Build and check the Linux amd64 image from the repository root on a Mac.
+Build and check the Linux amd64 image from the repository root with the verified
+helper handoff for the checked-out commit.
 
 ```sh
-platform/container/smoke.sh shiftbox-controller:development
+platform/container/smoke.sh shiftbox-controller:development /path/to/verified-helper-assets
 ```
 
-The build exports the browser assets and embeds the macOS helper disk image in the
-Linux amd64 executable. To build on Linux, first run
-`platform/helper/macos/package.sh --portable <output directory>` on macOS, then pass
-that directory as the second argument to `platform/container/smoke.sh`. Direct
-Buildx invocations supply it with `--build-context macos-helper=<directory>`.
-The native packaging test mounts the disk image and verifies the signed app,
-configuration, and Applications shortcut. The controller build checks that the
-disk image was embedded. The portable app asks for the installation HTTPS URL on
-first launch. The runtime also includes Dex and PostgreSQL 17 client tools and
+The private handoff contains `ShiftBox-Local-Helper.dmg`,
+`ShiftBox-Local-Helper-windows-x64.exe`, `ShiftBox-Local-Helper-windows-arm64.exe`,
+`SOURCE_REVISION` with the full commit SHA, and `SHA256SUMS` with a SHA-256
+entry for each filename. Direct Buildx invocations use
+`--build-context helper-assets=<directory>` and
+`--build-arg HELPER_SOURCE_REVISION=<full-commit-sha>`. The build verifies all
+three digests before embedding the packages in the authenticated download route.
+The portable helper asks for the installation HTTPS URL on first launch.
+The runtime also includes Dex and PostgreSQL 17 client tools and
 runs as UID and GID `10001`. Provide a persistent directory owned by this identity
 at `/var/lib/shiftbox`.
 

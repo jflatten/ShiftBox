@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-func installedClaudeDesktop() (string, string, error) {
+func installedClaudeDesktop(context.Context) (string, string, error) {
 	var path, version *C.char
 	ok := C.shiftbox_claude_desktop(&path, &version)
 	defer C.free(unsafe.Pointer(path))

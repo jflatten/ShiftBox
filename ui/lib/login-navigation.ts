@@ -1,3 +1,5 @@
+import { resolveHelperPairing, resumeHelperPairing } from './helper-pairing';
+
 const sessionKey = 'shiftbox:session-deadline';
 let observedDeadline: string | undefined;
 let openingLogin = false;
@@ -11,10 +13,23 @@ export function rememberSession(expiresAt: string | undefined) {
 
 export function openLogin(reason?: 'session-expired' | 'session-ended') {
   if (openingLogin) return;
+  let helper = false;
+  if (reason) {
+    const { pathname, search } = window.location;
+    if (pathname === '/account/helper/' && search) {
+      // A failed session fetch can navigate before the pairing view has mounted.
+      // Persist directly from the URL while the browser is still on this page.
+      if (!resolveHelperPairing(search)) return;
+      helper = true;
+    } else if (pathname === '/') {
+      helper = !!resumeHelperPairing();
+    }
+  }
   openingLogin = true;
   observedDeadline = undefined;
   try { window.sessionStorage.removeItem(sessionKey); } catch { /* Navigation still works. */ }
-  window.location.replace(reason ? `/auth/login#${reason}` : '/auth/login');
+  const login = helper ? '/auth/login?return=helper' : '/auth/login';
+  window.location.replace(reason ? `${login}#${reason}` : login);
 }
 
 export function returnToLoginOnSessionLoss() {

@@ -1,16 +1,26 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
+	"errors"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/jflatten/ShiftBox/internal/auth"
 )
 
-func helperDownloadHandler(db *sql.DB, origin string, now func() time.Time, route ManagementRoute, image []byte) http.Handler {
+// Installer paths never come from the request. The browser can only select one
+// of the attachments built into this controller.
+var helperInstallers = map[string]struct{ filename, mediaType, platform string }{
+	"macos":         {"ShiftBox-Local-Helper.dmg", "application/x-apple-diskimage", "macOS"},
+	"windows-x64":   {"ShiftBox-Local-Helper-windows-x64.exe", "application/octet-stream", "Windows x64"},
+	"windows-arm64": {"ShiftBox-Local-Helper-windows-arm64.exe", "application/octet-stream", "Windows ARM64"},
+}
+
+func helperDownloadHandler(db *sql.DB, origin string, now func() time.Time, route ManagementRoute, files fs.FS) http.Handler {
 	download := AuthorizedHandler{
 		DB: db, Origin: origin, Now: now, Route: route,
 		Resolve: func(_ context.Context, _ *sql.Tx, _ *http.Request, principal auth.Principal) (AuthorizationTarget, error) {
@@ -19,14 +29,7 @@ func helperDownloadHandler(db *sql.DB, origin string, now func() time.Time, rout
 		},
 		Apply: func(_ context.Context, _ *sql.Tx, _ *http.Request, _ auth.Principal, _ AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if len(image) == 0 {
-					WriteProblem(w, RequestID(r.Context()), Problem{Status: http.StatusNotFound, Code: "ssh.helper_unavailable", Title: "The macOS helper is unavailable on this installation"})
-					return
-				}
-				w.Header().Set("Content-Type", "application/x-apple-diskimage")
-				w.Header().Set("Content-Disposition", `attachment; filename="ShiftBox-Local-Helper.dmg"`)
-				w.Header().Set("X-Content-Type-Options", "nosniff")
-				http.ServeContent(w, r, "ShiftBox-Local-Helper.dmg", time.Time{}, bytes.NewReader(image))
+				serveHelperInstaller(w, r, files)
 			}), nil
 		},
 	}
@@ -37,4 +40,50 @@ func helperDownloadHandler(db *sql.DB, origin string, now func() time.Time, rout
 		}
 		download.ServeHTTP(w, r)
 	})
+}
+
+func serveHelperInstaller(w http.ResponseWriter, r *http.Request, files fs.FS) {
+	// ParseQuery reports invalid escapes. URL.Query would silently drop the
+	// malformed parameter and accidentally select the legacy Mac download.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	target := "macos"
+	if values, supplied := query["target"]; supplied {
+		target = ""
+		if len(values) == 1 {
+			target = values[0]
+		}
+	}
+	installer, ok := helperInstallers[target]
+	if err != nil || !ok {
+		WriteProblem(w, RequestID(r.Context()), Problem{Status: http.StatusBadRequest, Code: "ssh.invalid_helper_target", Title: "Choose one supported helper platform"})
+		return
+	}
+	missing := Problem{Status: http.StatusNotFound, Code: "ssh.helper_unavailable", Title: "The " + installer.platform + " helper is unavailable on this installation"}
+	if files == nil {
+		WriteProblem(w, RequestID(r.Context()), missing)
+		return
+	}
+	file, err := http.FS(files).Open("/" + installer.filename)
+	if errors.Is(err, fs.ErrNotExist) {
+		WriteProblem(w, RequestID(r.Context()), missing)
+		return
+	}
+	if err != nil {
+		WriteProblem(w, RequestID(r.Context()), err)
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		WriteProblem(w, RequestID(r.Context()), err)
+		return
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		WriteProblem(w, RequestID(r.Context()), missing)
+		return
+	}
+	w.Header().Set("Content-Type", installer.mediaType)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+installer.filename+`"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, installer.filename, time.Time{}, file)
 }

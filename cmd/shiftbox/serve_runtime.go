@@ -209,11 +209,11 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 	if err != nil {
 		return err
 	}
-	helperImage, err := helperDiskImage()
+	helperFiles, err := helperInstallerFiles()
 	if err != nil {
 		return err
 	}
-	workstation := web.NewWorkspaceSSHAPI(state.DB, tunnels.Registry, journal, tunnels.OpenSSH, time.Now, origin, helperImage)
+	workstation := web.NewWorkspaceSSHAPI(state.DB, tunnels.Registry, journal, tunnels.OpenSSH, time.Now, origin, helperFiles)
 	site, err := app.NewManagementSite(api, signIn, dex, assets, workstation)
 	if err != nil {
 		return err

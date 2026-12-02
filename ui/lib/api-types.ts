@@ -2303,20 +2303,24 @@ export interface operations {
     };
     downloadWorkspaceSSHHelper: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Installer platform. Omitting the parameter downloads the macOS disk image. */
+                target?: "macos" | "windows-x64" | "windows-arm64";
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description macOS disk image containing the signed helper app */
+            /** @description Signed helper installer for the requested platform */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/x-apple-diskimage": string;
+                    "application/octet-stream": string;
                 };
             };
             default: components["responses"]["Error"];

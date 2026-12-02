@@ -41,15 +41,19 @@ type externalLogin struct {
 type externalAttempt struct {
 	verifier, connectorID, issuerBinding, sessionID, nonce string
 	startedAt                                              time.Time
+	returnToHelper                                         bool
 }
 
-func (f externalLogin) begin(w http.ResponseWriter, connector identity.ConnectorIdentity, sessionID string) (string, time.Time) {
+func (f externalLogin) begin(w http.ResponseWriter, connector identity.ConnectorIdentity, sessionID string, returnToHelper bool) (string, time.Time) {
 	verifier := oauth2.GenerateVerifier()
 	now := f.now().Truncate(time.Second)
 	expires := now.Add(externalAttemptMaxAge)
 	value := strings.Join([]string{
 		verifier, connector.BrokerID(), loginBinding("issuer", connector.Issuer), sessionID, strconv.FormatInt(now.Unix(), 10),
 	}, ":")
+	if returnToHelper && sessionID == "" {
+		value += ":helper"
+	}
 	value += ":" + f.signAttempt(value)
 	http.SetCookie(w, &http.Cookie{Name: externalAttemptCookie, Value: value, Path: "/", HttpOnly: true,
 		Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: int(externalAttemptMaxAge.Seconds())})
@@ -83,7 +87,8 @@ func (f externalLogin) readAttempt(r *http.Request) (externalAttempt, bool) {
 		return externalAttempt{}, false
 	}
 	parts := strings.Split(value[:separator], ":")
-	if len(parts) != 5 || len(parts[0]) != 43 || parts[1] == "" || len(parts[2]) != 43 ||
+	returnToHelper := len(parts) == 6 && parts[5] == "helper" && parts[3] == ""
+	if (len(parts) != 5 && !returnToHelper) || len(parts[0]) != 43 || parts[1] == "" || len(parts[2]) != 43 ||
 		(parts[3] != "" && !web.ValidUUID(parts[3])) {
 		return externalAttempt{}, false
 	}
@@ -93,7 +98,7 @@ func (f externalLogin) readAttempt(r *http.Request) (externalAttempt, bool) {
 		return externalAttempt{}, false
 	}
 	return externalAttempt{verifier: parts[0], connectorID: parts[1], issuerBinding: parts[2], sessionID: parts[3],
-		startedAt: start, nonce: loginBinding("nonce", value)}, true
+		startedAt: start, nonce: loginBinding("nonce", value), returnToHelper: returnToHelper}, true
 }
 
 func (f externalLogin) start(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +108,7 @@ func (f externalLogin) start(w http.ResponseWriter, r *http.Request) {
 		externalSignInError(w, r, err)
 		return
 	}
-	location, _ := f.begin(w, connector, "")
+	location, _ := f.begin(w, connector, "", normalLoginDestination(r) == helperResume)
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
@@ -144,7 +149,11 @@ func (f externalLogin) finish(w http.ResponseWriter, r *http.Request) {
 		web.WriteProblem(w, web.RequestID(ctx), err)
 		return
 	}
-	http.Redirect(w, r, projectsHome, http.StatusSeeOther)
+	destination := projectsHome
+	if attempt.returnToHelper && session.Mode == "normal" {
+		destination = helperResume
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
 }
 
 func (f externalLogin) reauthorizationHandler(origin string) web.AuthorizedHandler {
@@ -161,7 +170,7 @@ func (f externalLogin) reauthorizationHandler(origin string) web.AuthorizedHandl
 					web.WriteProblem(w, web.RequestID(r.Context()), web.Problem{Status: 503, Code: "auth.external_unavailable", Title: "Organizational sign-in is unavailable"})
 					return
 				}
-				location, expires := f.begin(w, connector, principal.Session.ID)
+				location, expires := f.begin(w, connector, principal.Session.ID, false)
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(struct {
 					AuthorizationURL string    `json:"authorizationUrl"`

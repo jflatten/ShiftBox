@@ -1,4 +1,4 @@
-// ShiftBox Local Helper pairs a Mac with one controller and keeps its eligible
+// ShiftBox Local Helper pairs a workstation with one controller and keeps its eligible
 // workspace aliases available to native OpenSSH.
 package main
 
@@ -10,13 +10,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -24,6 +22,9 @@ func main() {
 	defer stop()
 	if err := helperCommand(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "ShiftBox Local Helper:", err)
+		if len(os.Args) == 1 || os.Args[1] == "run" {
+			showHelperLaunchError(err)
+		}
 		if errors.Is(err, errSSHSignInRequired) {
 			fmt.Fprintln(os.Stderr, "Open ShiftBox Local Helper to complete browser sign-in.")
 		}
@@ -32,6 +33,9 @@ func main() {
 }
 
 func helperCommand(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "maintenance" {
+		return helperMaintenance(ctx, args[1:])
+	}
 	if len(args) > 0 && args[0] == "proxy" {
 		return helperProxyCommand(ctx, args[1:])
 	}
@@ -46,16 +50,20 @@ func helperCommand(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("usage: shiftbox-helper run [--origin HTTPS_ORIGIN]")
 	}
-	executable, err := os.Executable()
+	executable, err := currentHelperExecutable()
 	if err != nil {
 		return err
 	}
-	executable, err = filepath.EvalSymlinks(executable)
+	ctx, releaseRunner, err := watchHelperStop(ctx, executable)
 	if err != nil {
 		return err
 	}
+	defer releaseRunner()
 	paths, dataDir, err := helperPaths(executable)
 	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return err
 	}
 	// A second launch must not open another browser approval or replace the
@@ -65,10 +73,18 @@ func helperCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	defer startup.Close()
-	if err := unix.Flock(int(startup.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if errors.Is(err, unix.EWOULDBLOCK) {
+	if err := lockRunner(startup); err != nil {
+		if lockBusy(err) {
 			return nil
 		}
+		return err
+	}
+	stopTray, err := startHelperTray(executable)
+	if err != nil {
+		return fmt.Errorf("start ShiftBox notification icon: %w", err)
+	}
+	defer stopTray()
+	if err := checkHelperOpenSSH(ctx, false); err != nil {
 		return err
 	}
 	origin, err := helperOrigin(ctx, *configuredOrigin, executable, dataDir, promptHelperOrigin)
@@ -76,11 +92,17 @@ func helperCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	if err := registerHelperLogin(); err != nil {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("register ShiftBox Local Helper for Windows sign-in: %w", err)
+		}
 		fmt.Fprintln(os.Stderr, "ShiftBox login item:", err)
 	}
 	store := nativeHelperStore{}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", helperBrowserAddress)
 	if err != nil {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("could not open the ShiftBox browser connection on %s; close the conflicting application and reopen ShiftBox Local Helper: %w", helperBrowserAddress, err)
+		}
 		fmt.Fprintln(os.Stderr, "ShiftBox browser status:", err)
 	} else {
 		server := &http.Server{
@@ -116,6 +138,11 @@ func helperProxyCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	release, err := claimHelperProxy()
+	if err != nil {
+		return err
+	}
+	defer release()
 	session, err := loadProxySession(nativeHelperStore{}, origin, *account, time.Now())
 	if err != nil {
 		return err
@@ -123,8 +150,16 @@ func helperProxyCommand(ctx context.Context, args []string) error {
 	return runSSHProxy(ctx, nil, origin, *workspace, session.Credential, *pins, os.Stdin, os.Stdout, os.Stderr)
 }
 
+func currentHelperExecutable() (string, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(executable)
+}
+
 func helperPaths(executable string) (sshConfigPaths, string, error) {
-	configDir, err := os.UserConfigDir()
+	configDir, err := helperConfigDir()
 	if err != nil {
 		return sshConfigPaths{}, "", err
 	}
@@ -133,17 +168,10 @@ func helperPaths(executable string) (sshConfigPaths, string, error) {
 		return sshConfigPaths{}, "", err
 	}
 	dataDir := filepath.Join(configDir, "ShiftBox", "Local Helper")
-	if err := os.MkdirAll(dataDir, 0700); err != nil {
-		return sshConfigPaths{}, "", err
-	}
 	return sshConfigPaths{
 		ConfigFile:       filepath.Join(home, ".ssh", "config"),
 		AliasStateFile:   filepath.Join(dataDir, "aliases.json"),
 		HelperExecutable: executable,
 		PinDir:           filepath.Join(dataDir, "pins"),
 	}, dataDir, nil
-}
-
-func openHelperBrowser(ctx context.Context, target string) error {
-	return exec.CommandContext(ctx, "/usr/bin/open", target).Run()
 }

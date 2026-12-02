@@ -212,11 +212,19 @@ paths:
     get:
       tags: [Workspaces]
       operationId: downloadWorkspaceSSHHelper
+      parameters:
+        - name: target
+          in: query
+          required: false
+          description: Installer platform. Omitting the parameter downloads the macOS disk image.
+          schema: { type: string, enum: [macos, windows-x64, windows-arm64] }
       responses:
         '200':
-          description: macOS disk image containing the signed helper app
+          description: Signed helper installer for the requested platform
           content:
             application/x-apple-diskimage:
+              schema: { type: string, format: binary }
+            application/octet-stream:
               schema: { type: string, format: binary }
         default: { $ref: '#/components/responses/Error' }
 

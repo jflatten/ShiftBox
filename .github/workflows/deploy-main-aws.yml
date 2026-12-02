@@ -39,6 +39,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: bash platform/development/main-test.sh source
+      - name: Require the protected Windows signer
+        env:
+          SIGNING_RUNNER: ${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}
+        run: test -n "$SIGNING_RUNNER" || { echo 'Configure SHIFTBOX_WINDOWS_SIGNING_RUNNER for private helper signing.' >&2; exit 1; }
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -55,8 +59,62 @@ jobs:
         id: stage
         run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper/ShiftBox-Local-Helper.dmg"
 
+  windows-helper:
+    if: >-
+      github.repository == 'jflatten/ShiftBox' && github.repository_id == '1457179716' &&
+      github.ref == 'refs/heads/main' && github.actor_id == '11561330' &&
+      github.triggering_actor == 'jflatten' && vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER != ''
+    runs-on: [self-hosted, Windows, "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+    environment: aws-testing
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      x64_version: ${{ steps.x64.outputs.version }}
+      x64_sha256: ${{ steps.x64.outputs.sha256 }}
+      arm64_version: ${{ steps.arm64.outputs.version }}
+      arm64_sha256: ${{ steps.arm64.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: bash platform/development/main-test.sh source
+        shell: bash
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build and verify both signed Windows installers
+        shell: pwsh
+        env:
+          SHIFTBOX_WINDOWS_PUBLISHER: ${{ vars.SHIFTBOX_WINDOWS_PUBLISHER }}
+          SHIFTBOX_WINDOWS_CERT_THUMBPRINT: ${{ vars.SHIFTBOX_WINDOWS_CERT_THUMBPRINT }}
+          SHIFTBOX_WINDOWS_TIMESTAMP_URL: ${{ vars.SHIFTBOX_WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "shiftbox-helper-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $version = "0.0.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          foreach ($arch in 'x64', 'arm64') {
+            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:GITHUB_SHA
+          }
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: us-east-2
+          role-to-assume: arn:aws:iam::888293065132:role/shiftbox-main-test-stage
+          allowed-account-ids: '888293065132'
+          unset-current-credentials: true
+      - name: Stage the x64 installer in private S3
+        id: x64
+        shell: bash
+        run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ShiftBox-Local-Helper-windows-x64.exe"
+      - name: Stage the ARM64 installer in private S3
+        id: arm64
+        shell: bash
+        run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/ShiftBox-Local-Helper-windows-arm64.exe"
+
   deploy:
-    needs: helper
+    needs: [helper, windows-helper]
     runs-on: ubuntu-24.04
     environment: aws-testing
     timeout-minutes: 100
@@ -94,8 +152,12 @@ jobs:
       - name: Build private artifacts and deploy the reviewed CREATE change set
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_HELPER_VERSION: ${{ needs.helper.outputs.helper_version }}
-          TEST_HELPER_SHA256: ${{ needs.helper.outputs.helper_sha256 }}
+          TEST_MACOS_VERSION: ${{ needs.helper.outputs.helper_version }}
+          TEST_MACOS_SHA256: ${{ needs.helper.outputs.helper_sha256 }}
+          TEST_WINDOWS_X64_VERSION: ${{ needs.windows-helper.outputs.x64_version }}
+          TEST_WINDOWS_X64_SHA256: ${{ needs.windows-helper.outputs.x64_sha256 }}
+          TEST_WINDOWS_ARM64_VERSION: ${{ needs.windows-helper.outputs.arm64_version }}
+          TEST_WINDOWS_ARM64_SHA256: ${{ needs.windows-helper.outputs.arm64_sha256 }}
           TEST_BUILD_NETWORK: ${{ vars.SHIFTBOX_MAIN_TEST_BUILD_NETWORK }}
           TEST_GUEST_UPDATE_PUBLIC_KEY: ${{ vars.SHIFTBOX_MAIN_TEST_GUEST_UPDATE_PUBLIC_KEY }}
           TEST_HOST_AMI: ${{ vars.SHIFTBOX_MAIN_TEST_HOST_AMI }}

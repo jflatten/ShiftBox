@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,11 @@ func TestHelperPairingBindsLoopbackAndProof(t *testing.T) {
 			t.Fatalf("approval URL = %q, want the authenticated HTTPS controller", target)
 		}
 		params := approval.Query()
+		deadline, _ := ctx.Deadline()
+		if len(params) != 5 || len(params["pairingVersion"]) != 1 || params.Get("pairingVersion") != "2" ||
+			len(params["expiresAt"]) != 1 || params.Get("expiresAt") != strconv.FormatInt(deadline.Unix(), 10) {
+			t.Error("browser pairing metadata must describe the native attempt's deadline")
+		}
 		state, challenge, callback = params.Get("state"), params.Get("challenge"), params.Get("redirectUri")
 		loopback, err := url.Parse(callback)
 		if err != nil {
@@ -104,6 +110,52 @@ func TestHelperPairingBindsLoopbackAndProof(t *testing.T) {
 	session, err := pairWithController(t.Context(), tlsController.Client(), tlsController.URL, func() time.Time { return now }, launch)
 	if err != nil || session.AccountID != "owner" || session.Credential != token || !session.ExpiresAt.Equal(now.Add(time.Hour)) {
 		t.Fatalf("pairWithController = account %q, expiry %v, error %v, want valid scoped session", session.AccountID, session.ExpiresAt, err)
+	}
+}
+
+// TestHelperPairingCancelStopsBeforeExchange verifies that only the exact
+// cancellation ends an attempt, and that a later code cannot consume it again.
+func TestHelperPairingCancelStopsBeforeExchange(t *testing.T) {
+	controller := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("canceled pairing reached the exchange endpoint")
+	}))
+	defer controller.Close()
+	launch := func(ctx context.Context, target string) error {
+		link, err := url.Parse(target)
+		if err != nil {
+			return err
+		}
+		q := link.Query()
+		state := "state=" + q.Get("state")
+		for _, tc := range []struct {
+			query  string
+			status int
+		}{
+			{"state=wrong&error=access_denied", 400},
+			{state + "&error=access_denied&error=access_denied", 400},
+			{state + "&error=unexpected", 400},
+			{state + "&error=access_denied&code=" + strings.Repeat("A", 43), 400},
+			{state + "&error=access_denied", 200},
+			{state + "&code=" + strings.Repeat("A", 43), 400},
+		} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, q.Get("redirectUri")+"?"+tc.query, nil)
+			if err != nil {
+				return err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return err
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.status {
+				t.Fatalf("cancellation callback got %d, want %d", resp.StatusCode, tc.status)
+			}
+		}
+		return nil
+	}
+	session, err := pairWithController(t.Context(), controller.Client(), controller.URL, time.Now, launch)
+	if !errors.Is(err, context.Canceled) || session.Credential != "" {
+		t.Errorf("canceled pairing returned credential present=%t, err=%v", session.Credential != "", err)
 	}
 }
 

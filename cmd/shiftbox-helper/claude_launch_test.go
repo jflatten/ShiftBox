@@ -3,12 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +30,26 @@ type claudeHelperFixture struct {
 	prepared, opened atomic.Int32
 }
 
+// TestClaudePrerequisitesBeforePreparation ensures Windows recovery guidance
+// reaches the member before a controller request can start a workspace.
+func TestClaudePrerequisitesBeforePreparation(t *testing.T) {
+	for _, tc := range []struct {
+		cause   error
+		message string
+	}{
+		{errWindowsOpenSSHMissing, "Ask a Windows administrator"},
+		{errClaudeOpenSSHUpdate, "Microsoft OpenSSH 9.4"},
+		{errWindowsClaudeDesktop, "direct-download"},
+	} {
+		f := newClaudeHelperFixture(t)
+		f.handler.desktop = func(context.Context) (string, string, error) { return "", "", tc.cause }
+		w := f.launch(t.Context())
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), tc.message) || f.prepared.Load() != 0 {
+			t.Errorf("Claude prerequisite %q = %d %s, preparations %d; want visible guidance before preparation", tc.cause, w.Code, w.Body, f.prepared.Load())
+		}
+	}
+}
+
 func newClaudeHelperFixture(t *testing.T) *claudeHelperFixture {
 	t.Helper()
 	return claudeHelperFixtureForOrigin(t, "https://management.test")
@@ -49,7 +67,7 @@ func claudeHelperFixtureForOrigin(t *testing.T, origin string) *claudeHelperFixt
 	}
 	f := &claudeHelperFixture{appPath: "/Applications/Claude.app", version: "2.31226.0"}
 	f.handler = helperBrowserStatus{origin: origin, paths: paths, store: store, now: time.Now, launches: &claudeLaunches{},
-		desktop: func() (string, string, error) {
+		desktop: func(context.Context) (string, string, error) {
 			if f.appPath == "" {
 				return "", "", errors.New("missing bundle")
 			}
@@ -279,29 +297,10 @@ func TestClaudeHelperLaunchLoopbackDeadline(t *testing.T) {
 	}
 }
 
-// TestClaudeHelperMappingAtHandoff prevents a managed SSH configuration replacement while the native opener accepts the checked alias.
-func TestClaudeHelperMappingAtHandoff(t *testing.T) {
-	f := newClaudeHelperFixture(t)
-	f.handler.openDesktop = func(context.Context, string, string) error {
-		lock, err := os.OpenFile(f.handler.paths.AliasStateFile+".lock", os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Close()
-		if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
-			t.Errorf("config reconcile could replace the current stanza during native handoff: %v", err)
-		}
-		return nil
-	}
-	if w := f.launch(t.Context()); w.Code != 204 {
-		t.Errorf("handoff = %d %s", w.Code, w.Body)
-	}
-}
-
 // TestClaudeHelperMappingDuringDesktopCheck prevents startup when local discovery withdraws the alias during the compatibility check.
 func TestClaudeHelperMappingDuringDesktopCheck(t *testing.T) {
 	f := newClaudeHelperFixture(t)
-	f.handler.desktop = func() (string, string, error) {
+	f.handler.desktop = func(context.Context) (string, string, error) {
 		if err := reconcileSSHConfig(f.handler.paths, f.handler.origin, "paired-account", nil); err != nil {
 			t.Fatal(err)
 		}

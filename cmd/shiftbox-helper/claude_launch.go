@@ -16,10 +16,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
-	"golang.org/x/sys/unix"
 )
 
 const claudePrepareTimeout = 5 * time.Minute
+
+var (
+	errWindowsOpenSSHMissing = errors.New("ShiftBox requires the Windows OpenSSH Client. Ask a Windows administrator to install it, then reopen ShiftBox Local Helper.")
+	errClaudeOpenSSHUpdate   = errors.New("Claude Desktop requires Microsoft OpenSSH 9.4 or later. Ask a Windows administrator to update the client, then reopen Claude Desktop.")
+	errWindowsClaudeDesktop  = errors.New("Install the direct-download edition of Claude Desktop, version 2.31226.0 or later, to use your Windows SSH configuration.")
+)
 
 type claudeLaunchInput struct {
 	Workspace string `json:"workspace"`
@@ -157,7 +162,13 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	if alias == "" {
 		return pairingRequired()
 	}
-	app, version, err := s.desktop()
+	app, version, err := s.desktop(ctx)
+	switch {
+	case errors.Is(err, errWindowsOpenSSHMissing), errors.Is(err, errClaudeOpenSSHUpdate):
+		return launchProblem(409, "claude.openssh_required", err.Error())
+	case errors.Is(err, errWindowsClaudeDesktop):
+		return launchProblem(409, "claude.desktop_update_required", errWindowsClaudeDesktop.Error())
+	}
 	if err != nil || app == "" || !supportsClaudeSSH(version) {
 		return launchProblem(409, "claude.desktop_update_required", "Install or update Claude Desktop to version 2.31226.0 or later")
 	}
@@ -175,7 +186,7 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 		return pairingRequired()
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+	if err := tryReadAliases(lock); err != nil {
 		return launchProblem(409, "helper.mapping_changing", "The helper is updating workspace aliases. Retry the launch.")
 	}
 	if !s.claudeMappingMatches(input, session, alias) {

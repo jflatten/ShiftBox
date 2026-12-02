@@ -128,7 +128,9 @@ jobs:
           SOURCE_AMI: ${{ vars.SHIFTBOX_RELEASE_SOURCE_AMI }}
           CLEANUP_ENABLED: ${{ vars.SHIFTBOX_RELEASE_CLEANUP_ENABLED }}
           TEMPLATE_ROLE: ${{ vars.SHIFTBOX_RELEASE_TEMPLATE_ROLE_ARN }}
+          SIGNING_RUNNER: ${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}
         run: |
+          test -n "$SIGNING_RUNNER" || { echo 'Configure SHIFTBOX_WINDOWS_SIGNING_RUNNER for protected candidate signing.' >&2; exit 1; }
           [[ "$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
           role_prefix="arn:aws:iam::$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID:role/"
           if [[ -z "$SHARE_HANDOFF" ]]; then
@@ -451,10 +453,14 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build and sign the portable macOS helper
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
         run: |
           output="$RUNNER_TEMP/macos-helper"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           sh platform/helper/macos/package.sh --portable "$output"
           (cd "$output" && shasum -a 256 ShiftBox-Local-Helper.dmg > SHA256SUMS)
+          printf '%s\n' "$SOURCE_COMMIT" > "$output/SOURCE_REVISION"
       - uses: actions/upload-artifact@v7.0.2
         id: upload
         with:
@@ -462,16 +468,81 @@ jobs:
           path: |
             ${{ runner.temp }}/macos-helper/ShiftBox-Local-Helper.dmg
             ${{ runner.temp }}/macos-helper/SHA256SUMS
+            ${{ runner.temp }}/macos-helper/SOURCE_REVISION
+          compression-level: 0
+          if-no-files-found: error
+
+  candidate-helper-windows:
+    name: Sign the native Windows helpers
+    needs: [preflight, approve-release, candidate-setup]
+    if: >-
+      needs.approve-release.result == 'success' && needs.candidate-setup.result == 'success' &&
+      needs.preflight.outputs.channel == 'rc' && needs.candidate-setup.outputs.assets == ''
+    runs-on: [self-hosted, Windows, "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+    environment: aws-release-candidate
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      x64: ${{ steps.x64.outputs.artifact-id }}
+      arm64: ${{ steps.arm64.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Package and verify both signed installers
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
+          SHIFTBOX_WINDOWS_PUBLISHER: ${{ vars.SHIFTBOX_WINDOWS_PUBLISHER }}
+          SHIFTBOX_WINDOWS_CERT_THUMBPRINT: ${{ vars.SHIFTBOX_WINDOWS_CERT_THUMBPRINT }}
+          SHIFTBOX_WINDOWS_TIMESTAMP_URL: ${{ vars.SHIFTBOX_WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_TAG.TrimStart('v').Replace('-rc.', '.')
+          foreach ($arch in 'x64', 'arm64') {
+            $output = Join-Path $env:RUNNER_TEMP "windows-helper-$arch"
+            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:SOURCE_COMMIT
+            $filename = "ShiftBox-Local-Helper-windows-$arch.exe"
+            $hash = (Get-FileHash -LiteralPath (Join-Path $output $filename) -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS'), "$hash  $filename`n")
+            [IO.File]::WriteAllText((Join-Path $output 'SOURCE_REVISION'), "$env:SOURCE_COMMIT`n")
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: x64
+        with:
+          name: windows-helper-x64-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-helper-x64/ShiftBox-Local-Helper-windows-x64.exe
+            ${{ runner.temp }}/windows-helper-x64/SHA256SUMS
+            ${{ runner.temp }}/windows-helper-x64/SOURCE_REVISION
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: arm64
+        with:
+          name: windows-helper-arm64-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-helper-arm64/ShiftBox-Local-Helper-windows-arm64.exe
+            ${{ runner.temp }}/windows-helper-arm64/SHA256SUMS
+            ${{ runner.temp }}/windows-helper-arm64/SOURCE_REVISION
           compression-level: 0
           if-no-files-found: error
 
   candidate:
-    needs: [preflight, approve-release, candidate-setup, candidate-ami-share, candidate-helper]
+    needs: [preflight, approve-release, candidate-setup, candidate-ami-share, candidate-helper, candidate-helper-windows]
     if: >-
       !cancelled() && needs.approve-release.result == 'success' && needs.candidate-setup.result == 'success' &&
       (needs.candidate-setup.outputs.assets != '' || needs.candidate-setup.outputs.share != '' ||
        needs.candidate-ami-share.result == 'success') &&
-      (needs.candidate-setup.outputs.assets != '' || needs.candidate-helper.result == 'success')
+      (needs.candidate-setup.outputs.assets != '' ||
+       (needs.candidate-helper.result == 'success' && needs.candidate-helper-windows.result == 'success'))
     runs-on: ubuntu-latest
     environment: aws-release-candidate
     timeout-minutes: 55
@@ -485,6 +556,9 @@ jobs:
       SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
       GH_TOKEN: ${{ github.token }}
       SHARE_ARTIFACT: ${{ needs.candidate-setup.outputs.share || needs.candidate-ami-share.outputs.artifact }}
+      MACOS_ARTIFACT: ${{ needs.candidate-helper.outputs.artifact }}
+      X64_ARTIFACT: ${{ needs.candidate-helper-windows.outputs.x64 }}
+      ARM64_ARTIFACT: ${{ needs.candidate-helper-windows.outputs.arm64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -498,7 +572,9 @@ jobs:
             jq -er --arg tag "$RELEASE_TAG" -f platform/release/candidate-handoffs.jq)
           assets=$(sed -n 's/^assets=//p' <<< "$handoffs")
           if [[ -z "$assets" ]]; then
-            [[ "$SHARE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+            for id in "$SHARE_ARTIFACT" "$MACOS_ARTIFACT" "$X64_ARTIFACT" "$ARM64_ARTIFACT"; do
+              [[ "$id" =~ ^[1-9][0-9]*$ ]]
+            done
           fi
           printf 'assets=%s\n' "$assets" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8.0.2
@@ -543,7 +619,17 @@ jobs:
         if: steps.restore.outputs.assets == ''
         with:
           artifact-ids: ${{ needs.candidate-helper.outputs.artifact }}
-          path: ${{ runner.temp }}/candidate/helper
+          path: ${{ runner.temp }}/candidate/macos
+      - uses: actions/download-artifact@v8.0.2
+        if: steps.restore.outputs.assets == ''
+        with:
+          artifact-ids: ${{ needs.candidate-helper-windows.outputs.x64 }}
+          path: ${{ runner.temp }}/candidate/windows-x64
+      - uses: actions/download-artifact@v8.0.2
+        if: steps.restore.outputs.assets == ''
+        with:
+          artifact-ids: ${{ needs.candidate-helper-windows.outputs.arm64 }}
+          path: ${{ runner.temp }}/candidate/windows-arm64
       - name: Build the full controller and record its registry digest
         if: steps.restore.outputs.assets == ''
         env:
@@ -560,13 +646,30 @@ jobs:
             rm -rf -- "$registry_config"
           }
           trap cleanup EXIT
-          # Keep builder metadata and registry credentials in the same temporary Docker config.
-          (cd "$RUNNER_TEMP/candidate/helper" && shasum -a 256 -c SHA256SUMS)
+          helper_assets="$RUNNER_TEMP/candidate/helper-assets"
+          mkdir -p "$helper_assets"
+          printf '%s\n' "$SOURCE_COMMIT" > "$helper_assets/SOURCE_REVISION"
+          : > "$helper_assets/SHA256SUMS"
+          labels=()
+          stage_helper() {
+            local target=$1 filename=$2 id=$3
+            local input="$RUNNER_TEMP/candidate/$target" hash
+            cmp "$helper_assets/SOURCE_REVISION" "$input/SOURCE_REVISION"
+            hash=$(sha256sum --binary "$input/$filename" | cut -d' ' -f1)
+            printf '%s  %s\n' "$hash" "$filename" | cmp - "$input/SHA256SUMS"
+            cp "$input/$filename" "$helper_assets/$filename"
+            cat "$input/SHA256SUMS" >> "$helper_assets/SHA256SUMS"
+            labels+=(--label "io.shiftbox.helper.$target=$id:$hash")
+          }
+          stage_helper macos ShiftBox-Local-Helper.dmg "$MACOS_ARTIFACT"
+          stage_helper windows-x64 ShiftBox-Local-Helper-windows-x64.exe "$X64_ARTIFACT"
+          stage_helper windows-arm64 ShiftBox-Local-Helper-windows-arm64.exe "$ARM64_ARTIFACT"
           docker buildx create --name "$builder" --driver docker-container --bootstrap
           printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker buildx build --builder "$builder" --platform linux/amd64 \
             --file platform/container/Dockerfile --build-arg "RELEASE_CANDIDATE=$RELEASE_TAG" \
-            --build-context "macos-helper=$RUNNER_TEMP/candidate/helper" \
+            --build-context "helper-assets=$helper_assets" --build-arg "HELPER_SOURCE_REVISION=$SOURCE_COMMIT" \
+            "${labels[@]}" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$SOURCE_COMMIT" \
             --metadata-file "$RUNNER_TEMP/candidate/controller.json" \
@@ -617,6 +720,15 @@ jobs:
           trap 'rm -rf -- "$anonymous_config"' EXIT
           platform/release/manifest.sh verify-controller "$image" "$digest"
           docker --config "$anonymous_config" pull --platform linux/amd64 "$image@$digest"
+          # Recovery reads provenance from the exact frozen image without
+          # requiring a new signing run or a new distribution manifest.
+          docker image inspect --format '{{json .Config.Labels}}' "$image@$digest" |
+            jq -e --arg sha "$SOURCE_COMMIT" '
+              . as $labels |
+              .["org.opencontainers.image.revision"] == $sha and
+              all("macos", "windows-x64", "windows-arm64";
+                ($labels["io.shiftbox.helper." + .] // "") | test("^[1-9][0-9]*:[0-9a-f]{64}$"))
+            ' >/dev/null
 
   qualify-stable:
     if: needs.approve-release.result == 'success' && needs.preflight.outputs.channel == 'stable'

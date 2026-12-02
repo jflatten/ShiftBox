@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
-# A named build context supplies the native archive. The empty fallback makes
-# a missing context fail at COPY instead of resolving an external image.
-FROM scratch AS macos-helper
+# Protected build jobs supply the private native installers in a named context.
+FROM scratch AS helper-assets
 
 # The exported browser assets are platform independent.
 FROM --platform=$BUILDPLATFORM node:26.13.0-trixie-slim AS browser
@@ -15,6 +14,7 @@ FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS controller
 ARG TARGETOS
 ARG TARGETARCH
 ARG RELEASE_CANDIDATE=""
+ARG HELPER_SOURCE_REVISION
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -25,7 +25,12 @@ COPY LICENSE ./
 COPY scripts/stage-controller-licenses.sh ./scripts/
 COPY ui/export.go ./ui/
 COPY --from=browser /src/ui/out/ ./ui/out/
-COPY --from=macos-helper /ShiftBox-Local-Helper.dmg ./ui/out/_shiftbox/ShiftBox-Local-Helper.dmg
+COPY platform/container/verify-helper-assets.sh ./scripts/
+RUN --mount=from=helper-assets,target=/helper-assets,ro \
+    sh scripts/verify-helper-assets.sh /helper-assets "$HELPER_SOURCE_REVISION" && \
+    mkdir -p ui/out/_shiftbox && \
+    cp /helper-assets/ShiftBox-Local-Helper.dmg /helper-assets/ShiftBox-Local-Helper-windows-x64.exe \
+       /helper-assets/ShiftBox-Local-Helper-windows-arm64.exe ui/out/_shiftbox/
 # Go test links this package under its import path while go build links main.
 RUN set -eu; \
     if [ -n "$RELEASE_CANDIDATE" ]; then \
@@ -39,9 +44,9 @@ RUN set -eu; \
     fi; \
     controller_release=${RELEASE_CANDIDATE:-development}; \
     test_ldflags="-X github.com/jflatten/ShiftBox/cmd/shiftbox.controllerRelease=$controller_release"; \
-    SHIFTBOX_EXPECT_CONTROLLER_RELEASE="$controller_release" SHIFTBOX_REQUIRE_MACOS_HELPER=1 CGO_ENABLED=0 \
+    SHIFTBOX_EXPECT_CONTROLLER_RELEASE="$controller_release" SHIFTBOX_REQUIRE_HELPERS=1 CGO_ENABLED=0 \
         go test -tags shiftbox_ui -ldflags "$test_ldflags" ./cmd/shiftbox \
-        -run '^Test(EmbeddedBrowserAssets|EmbeddedMacOSHelper|ControllerReleaseMatchesBuild)$' -count=1; \
+        -run '^Test(EmbeddedBrowserAssets|EmbeddedHelperInstallers|ControllerReleaseMatchesBuild)$' -count=1; \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
         go build -trimpath -tags shiftbox_ui -ldflags "-X main.controllerRelease=$controller_release" -o /release/shiftbox ./cmd/shiftbox; \
     sh scripts/stage-controller-licenses.sh /release/shiftbox /release/licenses

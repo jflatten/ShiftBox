@@ -8,6 +8,9 @@ if [[ $# -lt 1 || $# -gt 2 || ! $1 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-
   printf 'Usage on macOS: %s <existing guest compatibility version> [management HTTPS origin]\n' "$0" >&2
   exit 2
 fi
+windows_helpers=${SHIFTBOX_WINDOWS_HELPER_DIR:?Set SHIFTBOX_WINDOWS_HELPER_DIR to the verified Windows installer handoff directory}
+revision=$(git -C "$root" rev-parse HEAD)
+sh "$root/platform/container/verify-helper-assets.sh" "$windows_helpers" "$revision" windows
 account=888293065132
 region=us-east-2
 repository=shiftbox-development
@@ -28,17 +31,25 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 go_binary="$root/.cache/toolchains/go/bin/go"
 if [[ ! -x $go_binary ]]; then go_binary=go; fi
-GO="$go_binary" sh "$root/platform/helper/macos/package.sh" "${2:---portable}" "$scratch/helper" >&2
+mkdir "$scratch/source" "$scratch/helper"
+# Isolate Mac packaging at the Windows producer's revision. The controller and
+# browser still build from the working tree for local development.
+git -C "$root" archive "$revision" | tar -x -C "$scratch/source"
+GO="$go_binary" sh "$scratch/source/platform/helper/macos/package.sh" "${2:---portable}" "$scratch/macos" >&2
+cp "$scratch/macos/ShiftBox-Local-Helper.dmg" "$windows_helpers/ShiftBox-Local-Helper-windows-x64.exe" \
+  "$windows_helpers/ShiftBox-Local-Helper-windows-arm64.exe" "$scratch/helper/"
+awk '1' "$windows_helpers/SHA256SUMS" > "$scratch/helper/SHA256SUMS"
+(cd "$scratch/helper" && shasum -a 256 ShiftBox-Local-Helper.dmg >> SHA256SUMS)
+printf '%s\n' "$revision" > "$scratch/helper/SOURCE_REVISION"
 mkdir "$scratch/cli-plugins"
 ln -s -- "$buildx" "$scratch/cli-plugins/docker-buildx"
 export DOCKER_CONFIG="$scratch" DOCKER_HOST="$endpoint"
 unset DOCKER_CONTEXT BUILDX_BUILDER
 docker buildx version >/dev/null
-revision=$(git -C "$root" rev-parse --short=12 HEAD)
-tag="dev-$(date -u +%Y%m%d%H%M%S)-$revision"
+tag="dev-$(date -u +%Y%m%d%H%M%S)-${revision:0:12}"
 testing_aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >&2
 docker buildx build --platform linux/amd64 --build-arg "RELEASE_CANDIDATE=$1" \
-  --build-context "macos-helper=$scratch/helper" \
+  --build-context "helper-assets=$scratch/helper" --build-arg "HELPER_SOURCE_REVISION=$revision" \
   --tag "$registry/$repository:$tag" --push --file "$root/platform/container/Dockerfile" "$root" >&2
 digest=$(testing_aws ecr describe-images --registry-id "$account" --repository-name "$repository" \
   --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)

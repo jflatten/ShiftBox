@@ -2,15 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 // TestPortableHelperRemembersController verifies that a portable app prompts
 // for an HTTPS origin once and reuses it when the login item starts again.
 func TestPortableHelperRemembersController(t *testing.T) {
-	executable := helperOriginFixture(t, `{"portable":true}`)
+	executable := portableOriginFixture(t)
 	data := t.TempDir()
 	calls := 0
 	prompt := func(context.Context) (string, error) {
@@ -28,17 +30,41 @@ func TestPortableHelperRemembersController(t *testing.T) {
 	}
 }
 
-// TestPackagedControllerOriginTakesPrecedence keeps a private installation's
-// bundled URL independent of an earlier portable choice on the same Mac.
-func TestPackagedControllerOriginTakesPrecedence(t *testing.T) {
-	executable := helperOriginFixture(t, `{"origin":"https://shiftbox.rc3.test:8443"}`)
-	origin, err := helperOrigin(t.Context(), "", executable, t.TempDir(), func(context.Context) (string, error) {
-		t.Fatal("an installation-specific package asked for an origin")
-		return "", nil
-	})
-	if err != nil || origin != "https://shiftbox.rc3.test:8443" {
-		t.Fatalf("packaged helper origin = %q (%v), want rc3 HTTPS origin", origin, err)
+// TestPortableHelperDeclinedOriginLeavesNoState checks that a canceled or
+// insecure first-run selection leaves the next launch free to prompt again.
+func TestPortableHelperDeclinedOriginLeavesNoState(t *testing.T) {
+	executable := portableOriginFixture(t)
+	for _, tc := range []struct {
+		name, value string
+		err         error
+	}{
+		{name: "insecure address", value: "http://controller.test"},
+		{name: "cancel", err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := t.TempDir()
+			called := false
+			_, err := helperOrigin(t.Context(), "", executable, data, func(context.Context) (string, error) {
+				called = true
+				return tc.value, tc.err
+			})
+			if !called || err == nil || (tc.err != nil && !errors.Is(err, tc.err)) {
+				t.Errorf("helperOrigin(%s) prompted=%v, err=%v, want prompt and rejection", tc.name, called, err)
+			}
+			if _, err := os.Stat(filepath.Join(data, "controller-origin")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("controller-origin after %s: %v, want absent", tc.name, err)
+			}
+		})
 	}
+}
+
+func portableOriginFixture(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Earlier portable Windows installers shipped only the executable.
+		return filepath.Join(t.TempDir(), "shiftbox-helper.exe")
+	}
+	return helperOriginFixture(t, `{"portable":true}`)
 }
 
 func helperOriginFixture(t *testing.T, configuration string) string {

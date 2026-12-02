@@ -1,3 +1,6 @@
+//go:build !windows
+
+// This fixture embeds a Unix controller and guest in the helper test process.
 package main
 
 import (

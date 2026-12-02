@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,8 @@ import (
 func TestSSHProxyPinsBeforeRelay(t *testing.T) {
 	const workspaceID = "bfa7840b-c317-4d68-bc74-b5f435370dd0"
 	const credential = "scoped-credential"
+	const clientData = "\x00\xff\x1a\r\nclient"
+	const serverData = "\xff\x00\n\rserver"
 	hostKey := testSSHHostKey(t)
 	pinDir := t.TempDir()
 	server := testSSHWebSocket(t, func(ctx context.Context, conn *websocket.Conn, r *http.Request) {
@@ -37,11 +41,11 @@ func TestSSHProxyPinsBeforeRelay(t *testing.T) {
 		writeSSHControl(t, ctx, conn, map[string]string{"type": "progress", "message": "Starting workspace"})
 		writeSSHControl(t, ctx, conn, map[string]string{"type": "ready", "workspaceId": workspaceID, "hostPublicKey": hostKey})
 		kind, data, err := conn.Read(ctx)
-		if err != nil || kind != websocket.MessageBinary || string(data) != "client SSH input" {
+		if err != nil || kind != websocket.MessageBinary || string(data) != clientData {
 			t.Errorf("SSH input = %q (%v, %v), want binary client input", data, kind, err)
 			return
 		}
-		if err := conn.Write(ctx, websocket.MessageBinary, []byte("server SSH output")); err != nil {
+		if err := conn.Write(ctx, websocket.MessageBinary, []byte(serverData)); err != nil {
 			t.Error(err)
 		}
 	})
@@ -59,10 +63,47 @@ func TestSSHProxyPinsBeforeRelay(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	input, peer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { input.Close(); peer.Close() })
+	if _, err := io.WriteString(peer, clientData); err != nil {
+		t.Fatal(err)
+	}
 	err = runSSHProxy(ctx, server.Client(), server.URL, workspaceID, credential, pinDir,
-		strings.NewReader("client SSH input"), checkOutput, &stderr)
-	if err != nil || stdout.String() != "server SSH output" || stderr.String() != "Starting workspace\n" {
+		input, checkOutput, &stderr)
+	if err != nil || stdout.String() != serverData || stderr.String() != "Starting workspace\n" {
 		t.Errorf("SSH relay output = %q, diagnostic = %q, error = %v", &stdout, &stderr, err)
+	}
+}
+
+// Two first connections presenting different keys must leave exactly the winning key on disk.
+func TestSSHProxySimultaneousFirstPins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workspace.known_hosts")
+	start := make(chan struct{})
+	type result struct {
+		key string
+		err error
+	}
+	results := make(chan result)
+	for range 2 {
+		key := testSSHHostKey(t)
+		go func() {
+			<-start
+			results <- result{key, pinSSHHost(path, "workspace", key)}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || second.err == nil || !strings.Contains(second.err.Error(), "host key changed") {
+		t.Fatalf("pinSSHHost(concurrent keys) errors = %v and %v, want one success and one changed key", first.err, second.err)
+	}
+	if err := checkSSHHostPin(path, "workspace "+first.key+"\n"); err != nil {
+		t.Fatalf("checkSSHHostPin(winning key) = %v, want nil", err)
 	}
 }
 
@@ -150,12 +191,33 @@ func TestSSHProxyStopsOnRemoteClose(t *testing.T) {
 	if _, err := peer.Write([]byte("unused")); err != nil {
 		t.Errorf("write to input pipe after remote close = %v, want descriptor intact", err)
 	}
-	if err := input.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+	// A synchronous Windows pipe has no deadline support. The bytes are
+	// already present and the relay has joined its reader.
+	if err := input.SetReadDeadline(time.Now().Add(time.Second)); err != nil && !errors.Is(err, os.ErrNoDeadline) {
 		t.Fatal(err)
 	}
 	got := make([]byte, len("unused"))
 	if _, err := io.ReadFull(input, got); err != nil || string(got) != "unused" {
 		t.Errorf("unconsumed input after runSSHProxy = %q (%v), want unused", got, err)
+	}
+}
+
+// An orderly close of the OpenSSH input pipe signals EOF after all bytes are consumed.
+func TestSSHProxyInputEOF(t *testing.T) {
+	input, peer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := proxyInput(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := reader.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Errorf("read closed OpenSSH pipe = %d, %v, want 0, EOF", n, err)
 	}
 }
 

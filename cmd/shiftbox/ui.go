@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"io/fs"
 	"net/http"
 
@@ -27,16 +26,11 @@ func browserAssets() (http.Handler, error) {
 	return web.NewStaticHandler(files)
 }
 
-func helperDiskImage() ([]byte, error) {
+// Only the authenticated download operation receives the private attachment directory.
+func helperInstallerFiles() (fs.FS, error) {
 	files, err := ui.Assets()
 	if err != nil {
 		return nil, err
 	}
-	// The browser static handler excludes _shiftbox. Only the authenticated
-	// download route serves this optional private MVP artifact.
-	image, err := fs.ReadFile(files, "_shiftbox/ShiftBox-Local-Helper.dmg")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	return image, err
+	return fs.Sub(files, "_shiftbox")
 }

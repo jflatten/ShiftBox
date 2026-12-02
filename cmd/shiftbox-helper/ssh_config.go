@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -57,7 +55,7 @@ func reconcileSSHConfig(paths sshConfigPaths, origin, accountID string, eligible
 		return err
 	}
 	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+	if err := lockAliases(lock); err != nil {
 		return err
 	}
 
@@ -82,7 +80,7 @@ func reconcileSSHConfig(paths sshConfigPaths, origin, accountID string, eligible
 	if accountID == "" {
 		// An unpaired helper still owns its previous block. Clear that block
 		// without depending on which account installed it or rewriting history.
-		return replaceSSHFile(configPath, config, userConfig, mode)
+		return writeSSHFile(configPath, config, userConfig, mode, &paths)
 	}
 	previous, err := os.ReadFile(paths.AliasStateFile)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -127,7 +125,10 @@ func reconcileSSHConfig(paths sshConfigPaths, origin, accountID string, eligible
 	if err := replaceSSHFile(paths.AliasStateFile, previous, append(state, '\n'), 0600); err != nil {
 		return err
 	}
-	return replaceSSHFile(configPath, config, append(managed, userConfig...), mode)
+	if bytes.Contains(config, []byte("\r\n")) {
+		managed = bytes.ReplaceAll(managed, []byte("\n"), []byte("\r\n"))
+	}
+	return writeSSHFile(configPath, config, append(managed, userConfig...), mode, &paths)
 }
 
 func renderSSHManagedBlock(paths sshConfigPaths, origin, accountID string, eligible []sshAliasWorkspace,
@@ -167,19 +168,22 @@ func renderSSHManagedBlock(paths sshConfigPaths, origin, accountID string, eligi
 			history[workspace.ID] = host
 			used[host] = true
 		}
-		fmt.Fprintf(&block, "\nHost %s\n", host)
-		fmt.Fprintf(&block, "    HostName %s\n", host)
-		fmt.Fprintln(&block, "    "+paths.sshProxyDirective(origin, accountID, workspace.ID))
-		fmt.Fprintf(&block, "    HostKeyAlias %s\n", hostKeyAlias)
-		fmt.Fprintf(&block, "    UserKnownHostsFile %s\n", strconv.Quote(strings.ReplaceAll(knownHosts, "%", "%%")))
-		block.WriteString("    GlobalKnownHostsFile none\n    KnownHostsCommand none\n    StrictHostKeyChecking yes\n" +
-			"    UpdateHostKeys no\n    VerifyHostKeyDNS no\n    CheckHostIP no\n    HostKeyAlgorithms ssh-ed25519\n" +
-			"    ProxyUseFdpass no\n    ControlMaster no\n    ControlPath none\n" +
-			"    CanonicalizeHostname no\n    ConnectTimeout 270\n")
+		block.WriteString(paths.sshStanza(host, origin, accountID, workspace.ID, hostKeyAlias, knownHosts))
 	}
 	// Reopen the top-level user scope after our literal Host stanzas.
 	fmt.Fprintf(&block, "\nHost *\n%s\n", sshConfigEnd)
 	return block.Bytes(), nil
+}
+
+// Browser handoff verifies the same complete stanza that discovery publishes.
+func (paths sshConfigPaths) sshStanza(alias, origin, account, workspace, hostKeyAlias, knownHosts string) string {
+	pin := strconv.Quote(strings.ReplaceAll(filepath.ToSlash(knownHosts), "%", "%%"))
+	return fmt.Sprintf("\nHost %s\n    HostName %s\n    %s\n    HostKeyAlias %s\n    UserKnownHostsFile %s\n",
+		alias, alias, paths.sshProxyDirective(origin, account, workspace), hostKeyAlias, pin) +
+		"    GlobalKnownHostsFile none\n    KnownHostsCommand none\n    StrictHostKeyChecking yes\n" +
+		"    UpdateHostKeys no\n    VerifyHostKeyDNS no\n    CheckHostIP no\n    HostKeyAlgorithms ssh-ed25519\n" +
+		"    ProxyUseFdpass no\n    ControlMaster no\n    ControlPath none\n" +
+		"    CanonicalizeHostname no\n    ConnectTimeout 270\n"
 }
 
 func withoutSSHManagedBlock(config []byte) ([]byte, error) {
@@ -287,17 +291,6 @@ func validManagedAlias(alias string) bool {
 		}) < 0
 }
 
-func sshShellArgument(value string) string {
-	value = strings.ReplaceAll(value, "%", "%%")
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
-func (paths sshConfigPaths) sshProxyDirective(origin, account, workspace string) string {
-	return fmt.Sprintf("ProxyCommand exec %s proxy --origin %s --account %s --workspace %s --pin-dir %s",
-		sshShellArgument(paths.HelperExecutable), sshShellArgument(origin), sshShellArgument(account),
-		sshShellArgument(workspace), sshShellArgument(paths.PinDir))
-}
-
 func readSSHUserConfig(path string) ([]byte, os.FileMode, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -314,6 +307,10 @@ func readSSHUserConfig(path string) ([]byte, os.FileMode, error) {
 }
 
 func replaceSSHFile(path string, previous, next []byte, mode os.FileMode) error {
+	return writeSSHFile(path, previous, next, mode, nil)
+}
+
+func writeSSHFile(path string, previous, next []byte, mode os.FileMode, config *sshConfigPaths) error {
 	if bytes.Equal(previous, next) {
 		return nil
 	}
@@ -331,12 +328,5 @@ func replaceSSHFile(path string, previous, next []byte, mode os.FileMode) error 
 	if err := errors.Join(writeErr, modeErr, file.Close()); err != nil {
 		return err
 	}
-	current, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if !bytes.Equal(current, previous) {
-		return errors.New("workspace SSH config changed during reconciliation; retry")
-	}
-	return os.Rename(file.Name(), path)
+	return publishSSHFile(path, file.Name(), previous, config)
 }
