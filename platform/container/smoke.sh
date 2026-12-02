@@ -4,18 +4,19 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 image=${1:-shiftbox-controller:smoke}
 dockerfile="$root/platform/container/Dockerfile"
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-helper=${2:-"$scratch/helper"}
-if [ "$#" -lt 2 ]; then
-    sh "$root/platform/helper/macos/package.sh" --portable "$helper"
+helper=${2:-${SHIFTBOX_HELPER_ASSETS:-}}
+if [ -z "$helper" ] || [ "$#" -gt 2 ]; then
+    echo 'Usage: smoke.sh [image-tag] <verified-helper-directory>' >&2
+    exit 2
 fi
+revision=$(git -C "$root" rev-parse HEAD)
+sh "$root/platform/container/verify-helper-assets.sh" "$helper" "$revision"
 
 # Exercise the release image from a clean context and check that the runtime can
 # invoke its managed identity helper and PostgreSQL backup tools as a non-root user.
 test -f "$dockerfile"
 docker buildx build --load --platform linux/amd64 --file "$dockerfile" \
-    --build-context "macos-helper=$helper" --tag "$image" "$root"
+    --build-context "helper-assets=$helper" --build-arg "HELPER_SOURCE_REVISION=$revision" --tag "$image" "$root"
 docker run --rm --platform linux/amd64 --entrypoint /bin/sh "$image" -ec '
     test "$(uname -m)" = x86_64
     test "$(id -u):$(id -g)" = 10001:10001

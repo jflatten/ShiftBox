@@ -71,7 +71,11 @@ locals {
     Action   = ["s3:GetBucketLocation", "s3:GetBucketPublicAccessBlock", "s3:GetBucketVersioning"]
     Resource = aws_s3_bucket.artifacts.arn
   }
-  helper_object   = "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper.dmg"
+  helper_objects = [
+    "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper.dmg",
+    "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper-windows-x64.exe",
+    "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper-windows-arm64.exe",
+  ]
   template_object = "${aws_s3_bucket.artifacts.arn}/main-test/*/*/template.yaml"
   template_url    = "https://${aws_s3_bucket.artifacts.bucket}.s3.${local.region}.amazonaws.com/main-test/*/*/template.yaml?versionId=*"
   subnets         = "${local.owned}:subnet/${var.build_network.private_subnet_id}"
@@ -144,7 +148,7 @@ resource "aws_iam_role_policy" "stage" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [local.bucket_read, {
-      Effect    = "Allow", Action = "s3:PutObject", Resource = local.helper_object
+      Effect    = "Allow", Action = "s3:PutObject", Resource = local.helper_objects
       Condition = { StringEquals = { "s3:x-amz-server-side-encryption" = "AES256" } }
     }]
   })
@@ -187,7 +191,8 @@ resource "aws_iam_role_policy" "deploy" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [local.bucket_read,
-      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = [local.helper_object, local.template_object] },
+      { Effect = "Allow", Action = "s3:GetObjectVersion", Resource = local.helper_objects },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = local.template_object },
       {
         Effect    = "Allow", Action = "s3:PutObject", Resource = local.template_object
         Condition = { StringEquals = { "s3:x-amz-server-side-encryption" = "AES256" } }

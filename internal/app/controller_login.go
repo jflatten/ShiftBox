@@ -17,7 +17,25 @@ import (
 	"github.com/jflatten/ShiftBox/internal/web"
 )
 
-const projectsHome = "/templates/"
+const (
+	projectsHome = "/templates/"
+	helperResume = "/account/helper/?resume=1"
+)
+
+// These entry points accept only one named destination. Each login attempt
+// records its choice before leaving ShiftBox for the identity provider.
+func normalLoginDestination(r *http.Request) string {
+	values := r.URL.Query()["return"]
+	if len(values) == 1 {
+		switch values[0] {
+		case "helper":
+			return helperResume
+		case "local-mfa":
+			return localMFASettings
+		}
+	}
+	return projectsHome
+}
 
 // NewActiveLoginHandler serves local Dex sign-in for the active installation.
 // It requires direct HTTPS on the configured management callback host.

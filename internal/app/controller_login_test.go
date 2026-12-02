@@ -27,10 +27,10 @@ func TestActiveLoginKeepsAttemptsIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func() (*http.Cookie, string) {
+	start := func(query string) (*http.Cookie, string) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://manage.test/auth/login", nil))
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://manage.test/auth/login"+query, nil))
 		response := w.Result()
 		defer response.Body.Close()
 		cookies := response.Cookies()
@@ -43,10 +43,17 @@ func TestActiveLoginKeepsAttemptsIndependent(t *testing.T) {
 		}
 		return cookies[0], location.Query().Get("state")
 	}
-	first, firstState := start()
-	second, secondState := start()
+	first, firstState := start("?return=helper")
+	second, secondState := start("?return=https://untrusted.test")
 	if first.Name == second.Name || firstState == secondState {
 		t.Error("two local sign-in attempts share a browser cookie or state")
+	}
+	// Each attempt owns a fixed destination; a free-form address is ignored.
+	for state, want := range map[string]string{firstState: "/account/helper/?resume=1", secondState: "/templates/"} {
+		attempt, ok := login.localMFA.attempt(state)
+		if !ok || attempt.normalRedirect != want {
+			t.Errorf("local login attempt destination = %q (found %v), want %q", attempt.normalRedirect, ok, want)
+		}
 	}
 	if first.MaxAge != int((24*time.Hour)/time.Second) {
 		t.Errorf("login cookie lifetime = %d seconds, want the 24-hour Dex authorization window", first.MaxAge)
@@ -66,6 +73,17 @@ func TestActiveLoginKeepsAttemptsIndependent(t *testing.T) {
 	}
 	if cookies := w.Header().Values("Set-Cookie"); len(cookies) != 0 {
 		t.Errorf("callback with a missing attempt cookie set %d cookies, want zero", len(cookies))
+	}
+}
+
+// TestHelperReturnRespectsSessionMode keeps restricted users in the mandatory
+// password change or recovery flow even when this login started at the helper.
+func TestHelperReturnRespectsSessionMode(t *testing.T) {
+	flow := loginFlow{normalRedirect: "/account/helper/?resume=1", redirect: "/"}
+	for mode, want := range map[string]string{"normal": "/account/helper/?resume=1", "password_change": "/", "recovery_review": "/recovery/"} {
+		if got := flow.destination(mode); got != want {
+			t.Errorf("login destination for mode %q = %q, want %q", mode, got, want)
+		}
 	}
 }
 

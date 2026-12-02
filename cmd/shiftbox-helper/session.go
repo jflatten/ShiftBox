@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -148,7 +149,7 @@ func pairWithController(
 	redirectURI := "http://" + host + helperCallbackPath
 	codes := make(chan string, 1)
 	server := &http.Server{
-		Handler:           handleHelperCallback(host, state, codes),
+		Handler:           handleHelperCallback(ctx, host, state, codes),
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      5 * time.Second,
 		IdleTimeout:       10 * time.Second,
@@ -164,38 +165,49 @@ func pairWithController(
 		_ = server.Close()
 		<-done
 	}()
+	deadline, _ := ctx.Deadline() // WithTimeout also respects a shorter caller deadline.
 	approval := origin + "/account/helper/?" + url.Values{
 		"state": {state}, "challenge": {challenge}, "redirectUri": {redirectURI},
+		"pairingVersion": {"2"}, "expiresAt": {strconv.FormatInt(deadline.Unix(), 10)},
 	}.Encode()
 	if err := openBrowser(ctx, approval); err != nil {
 		return helperSession{}, fmt.Errorf("open ShiftBox sign-in in the browser: %w", err)
 	}
 	select {
 	case code := <-codes:
+		if code == "" { // The browser returned a state-bound cancellation.
+			return helperSession{}, context.Canceled
+		}
 		return exchangeHelperCode(ctx, client, origin, code, state, verifier, redirectURI, now)
 	case <-done:
 		return helperSession{}, fmt.Errorf("serve the local ShiftBox sign-in callback: %w", serveErr)
 	case <-ctx.Done():
-		return helperSession{}, fmt.Errorf("wait for ShiftBox browser sign-in: %w", ctx.Err())
+		return helperSession{}, fmt.Errorf("reopen ShiftBox Local Helper to restart browser sign-in: %w", ctx.Err())
 	}
 }
 
-func handleHelperCallback(host, state string, codes chan<- string) http.Handler {
+func handleHelperCallback(ctx context.Context, host, state string, codes chan<- string) http.Handler {
 	var consumed atomic.Bool
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		code := query.Get("code")
-		if r.Method != http.MethodGet || r.Host != host || r.URL.IsAbs() || r.URL.EscapedPath() != helperCallbackPath ||
-			err != nil || len(query) != 2 || len(query["code"]) != 1 || len(query["state"]) != 1 ||
-			!helperOpaque(code) || subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state)) != 1 ||
+		approved := len(query["code"]) == 1 && helperOpaque(code)
+		denied := len(query["error"]) == 1 && query.Get("error") == "access_denied"
+		if ctx.Err() != nil || r.Method != http.MethodGet || r.Host != host || r.URL.IsAbs() || r.URL.EscapedPath() != helperCallbackPath ||
+			err != nil || len(query) != 2 || len(query["state"]) != 1 || (!approved && !denied) ||
+			subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state)) != 1 ||
 			!consumed.CompareAndSwap(false, true) {
 			http.Error(w, "Invalid local ShiftBox sign-in callback", http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = io.WriteString(w, "Approval received. You can close this tab and return to ShiftBox Local Helper.\n")
+		if denied {
+			_, _ = io.WriteString(w, "Pairing canceled. You can close this tab.\n")
+		} else {
+			_, _ = io.WriteString(w, "Approval received. You can close this tab and return to ShiftBox Local Helper.\n")
+		}
 		_ = http.NewResponseController(w).Flush()
 		codes <- code
 	})

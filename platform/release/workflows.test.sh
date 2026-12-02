@@ -524,8 +524,58 @@ assert any("macos-helper/ShiftBox-Local-Helper.dmg" in step.get("with", {}).get(
 assert "candidate-helper" in jobs["candidate"]["needs"]
 assert "needs.candidate-helper.result == 'success'" in jobs["candidate"]["if"]
 assert any(step.get("with", {}).get("artifact-ids") == "${{ needs.candidate-helper.outputs.artifact }}" for step in candidate_steps)
-assert '--build-context "macos-helper=$RUNNER_TEMP/candidate/helper"' in controller_commands
-assert 'shasum -a 256 -c SHA256SUMS' in controller_commands
+# A fresh controller requires both signed Windows packages. A recovered
+# controller keeps its digest and never needs to invoke the signer again.
+windows = jobs["candidate-helper-windows"]
+assert windows["runs-on"] == ["self-hosted", "Windows", "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+assert windows["environment"] == "aws-release-candidate"
+assert windows["permissions"] == {"contents": "read"}
+assert "needs.candidate-setup.outputs.assets == ''" in windows["if"]
+assert "candidate-helper-windows" in jobs["candidate"]["needs"]
+assert "needs.candidate-helper-windows.result == 'success'" in jobs["candidate"]["if"]
+for arch in ("x64", "arm64"):
+    artifact = "${{ needs.candidate-helper-windows.outputs." + arch + " }}"
+    download, = [step for step in candidate_steps if step.get("with", {}).get("artifact-ids") == artifact]
+    assert download["if"] == "steps.restore.outputs.assets == ''"
+    assert arch in download["with"]["path"]
+assert '--build-context "helper-assets=$helper_assets"' in controller_commands
+assert '--build-arg "HELPER_SOURCE_REVISION=$SOURCE_COMMIT"' in controller_commands
+assert "SOURCE_REVISION" in controller_commands and "SHA256SUMS" in controller_commands
+assert "io.shiftbox.helper." in controller_commands
+# Run the controller's staging commands on three tiny files. Even a
+# correctly hashed Windows installer is unusable if it came from another commit.
+import hashlib
+import os
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as temp:
+    candidate_dir = Path(temp) / "candidate"
+    source = "a" * 40
+    for target, filename in [("macos", "ShiftBox-Local-Helper.dmg"),
+                             ("windows-x64", "ShiftBox-Local-Helper-windows-x64.exe"),
+                             ("windows-arm64", "ShiftBox-Local-Helper-windows-arm64.exe")]:
+        handoff = candidate_dir / target
+        handoff.mkdir(parents=True)
+        payload = target.encode()
+        (handoff / filename).write_bytes(payload)
+        (handoff / "SHA256SUMS").write_bytes(f"{hashlib.sha256(payload).hexdigest()}  {filename}\n".encode())
+        (handoff / "SOURCE_REVISION").write_bytes((source + "\n").encode())
+    commands = controller_commands[controller_commands.index("helper_assets="):controller_commands.index("docker buildx create")]
+    env = {**os.environ, "RUNNER_TEMP": Path(temp).as_posix(), "SOURCE_COMMIT": source,
+           "MACOS_ARTIFACT": "101", "X64_ARTIFACT": "102", "ARM64_ARTIFACT": "103"}
+    def stage():
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", commands], env=env, capture_output=True)
+    valid = stage()
+    assert valid.returncode == 0, valid.stderr
+    assert len((candidate_dir / "helper-assets" / "SHA256SUMS").read_text().splitlines()) == 3
+    (handoff / "SOURCE_REVISION").write_bytes(b"b" * 40 + b"\n")
+    assert stage().returncode != 0, "accepted a different Windows source revision"
+    (handoff / "SOURCE_REVISION").write_bytes((source + "\n").encode())
+    (handoff / filename).write_bytes(b"modified")
+    assert stage().returncode != 0, "accepted tampered Windows installer bytes"
+verify, = [step for step in candidate_steps if "manifest.sh verify-controller" in step.get("run", "")]
+assert "if" not in verify and "io.shiftbox.helper." in verify["run"]
 assert controller["if"] == "steps.restore.outputs.assets == ''"
 assert 'export DOCKER_CONFIG="$registry_config" BUILDX_CONFIG="$registry_config/buildx"' in controller_commands
 create_builder = 'docker buildx create --name "$builder" --driver docker-container --bootstrap'

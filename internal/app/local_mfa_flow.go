@@ -24,10 +24,11 @@ const (
 // Attempts remember the issuer client chosen at start. Only Dex handles the
 // password, TOTP seed and verification code.
 type localMFAAttempt struct {
-	state, nativeID, email     string
-	started, expires           time.Time
-	required, returnToSettings bool
-	submissions                int
+	state, nativeID, email string
+	started, expires       time.Time
+	required               bool
+	normalRedirect         string
+	submissions            int
 	// A policy change additionally binds the requested transition to one session.
 	actor, session, tokenDigest, target, verifier string
 	version                                       int64
@@ -103,7 +104,8 @@ func (m *localMFA) startLogin(w http.ResponseWriter, r *http.Request, f loginFlo
 	}
 	verifier := oauth2.GenerateVerifier()
 	now := m.now()
-	a := localMFAAttempt{state: loginBinding("state", verifier), started: now, expires: now.Add(f.attemptLifetime), required: mode == "required", returnToSettings: r.URL.Query().Get("return") == "local-mfa"}
+	a := localMFAAttempt{state: loginBinding("state", verifier), started: now, expires: now.Add(f.attemptLifetime),
+		required: mode == "required", normalRedirect: normalLoginDestination(r)}
 	if !m.remember(a) {
 		f.deny(w, r)
 		return
@@ -125,9 +127,7 @@ func (m *localMFA) finishLogin(w http.ResponseWriter, r *http.Request, f loginFl
 	if a.required {
 		f.login = m.login.TOTP
 	}
-	if a.returnToSettings {
-		f.normalRedirect = localMFASettings
-	}
+	f.normalRedirect = a.normalRedirect
 	f.issue = func(ctx context.Context, user identity.VerifiedIdentity) (auth.Session, string, error) {
 		session, token, err := issueControllerSession(ctx, m.db, m.installation, user.Subject, m.now(), newID, localLoginProof{totp: a.required, started: a.started})
 		m.mu.Lock()

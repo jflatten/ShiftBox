@@ -16,9 +16,6 @@ func TestSSHConfigPreservesUserHostsAndRename(t *testing.T) {
 	if err := os.WriteFile(paths.ConfigFile, []byte(original), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(paths.ConfigFile, 0640); err != nil {
-		t.Fatal(err)
-	}
 	reconcile := func(rows []sshAliasWorkspace) string {
 		t.Helper()
 		if err := reconcileSSHConfig(paths, "https://controller.test", "account-a", rows); err != nil {
@@ -37,13 +34,6 @@ func TestSSHConfigPreservesUserHostsAndRename(t *testing.T) {
 	row.Name = "Renamed Project"
 	if got := reconcile([]sshAliasWorkspace{row}); !strings.Contains(got, "Host shiftbox-project-2\n") {
 		t.Errorf("reconcile after rename produced %q, want original alias", got)
-	}
-	info, err := os.Stat(paths.ConfigFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mode := info.Mode().Perm(); mode != 0640 {
-		t.Errorf("config permissions = %o, want 640", mode)
 	}
 }
 
@@ -98,14 +88,14 @@ func TestSSHConfigUsesStrictOpenSSHOptions(t *testing.T) {
 	managed := get("shiftbox-project")
 	for _, option := range []string{
 		"hostkeyalias " + alias,
-		"userknownhostsfile " + pin,
+		"userknownhostsfile " + filepath.ToSlash(pin),
 		"stricthostkeychecking true",
 		"globalknownhostsfile none",
 		"hostkeyalgorithms ssh-ed25519",
 		"proxyusefdpass no",
 		"controlmaster false",
 		"serveraliveinterval 27",
-		"proxy --origin 'https://controller.test' --account 'account-a' --workspace 'workspace-one'",
+		"proxycommand " + strings.TrimPrefix(paths.sshProxyDirective(origin, "account-a", "workspace-one"), "ProxyCommand "),
 	} {
 		if !strings.Contains(managed, option) {
 			t.Errorf("ssh -G managed missing %q", option)

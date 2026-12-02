@@ -1,8 +1,15 @@
-//go:build !darwin || !cgo
+//go:build !windows && (!darwin || !cgo)
 
 package main
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
-func installedClaudeDesktop() (string, string, error)         { return "", "", errNativeHelper }
-func openClaudeDesktop(context.Context, string, string) error { return errNativeHelper }
+var errUnsupportedClaude = errors.New("Claude Desktop is unavailable on this platform")
+
+func installedClaudeDesktop(context.Context) (string, string, error) {
+	return "", "", errUnsupportedClaude
+}
+func openClaudeDesktop(context.Context, string, string) error { return errUnsupportedClaude }

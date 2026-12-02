@@ -113,17 +113,21 @@ func (f loginFlow) finish(w http.ResponseWriter, r *http.Request) {
 		web.WriteProblem(w, web.RequestID(r.Context()), err)
 		return
 	}
-	redirect := f.redirect
-	switch session.Mode {
+	http.Redirect(w, r, f.destination(session.Mode), http.StatusSeeOther)
+}
+
+func (f loginFlow) destination(mode string) string {
+	switch mode {
 	case "normal":
-		redirect = projectsHome
 		if f.normalRedirect != "" {
-			redirect = f.normalRedirect
+			return f.normalRedirect
 		}
+		return projectsHome
 	case "recovery_review":
-		redirect = "/recovery/"
+		return "/recovery/"
+	default:
+		return f.redirect
 	}
-	http.Redirect(w, r, redirect, http.StatusSeeOther)
 }
 
 func (s SetupHTTP) issueBootstrapSession(ctx context.Context, verified identity.VerifiedIdentity) (auth.Session, string, error) {

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Providers } from '../../providers';
 import { LocalHelper } from './helper';
@@ -17,7 +17,22 @@ const current = {
 };
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+function browserProperty(name: string, value: unknown) {
+  const original = Object.getOwnPropertyDescriptor(navigator, name);
+  Object.defineProperty(navigator, name, { configurable: true, value });
+  return () => {
+    if (original) Object.defineProperty(navigator, name, original);
+    else Reflect.deleteProperty(navigator, name);
+  };
+}
+const restoreBrowser: (() => void)[] = [];
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
+  for (const restore of restoreBrowser.splice(0).reverse()) restore();
+  jest.restoreAllMocks();
+});
 
 function renderHelper(search = '', onReturn = jest.fn()) {
   render(<Providers><LocalHelper query={search} onReturn={onReturn} /></Providers>);
@@ -30,13 +45,74 @@ function json(body: unknown, status = 200) {
 
 // The installer links to the authenticated macOS download and explains drag-to-Applications.
 test('offers the internal macOS artifact to the signed-in account', async () => {
+  restoreBrowser.push(browserProperty('platform', 'MacIntel'));
   globalThis.fetch = jest.fn().mockResolvedValue(json(current));
   renderHelper();
   expect(await screen.findByRole('heading', { name: 'Install Local Helper' })).toBeVisible();
   const download = await screen.findByRole('link', { name: 'Download for macOS' });
   expect(download).toHaveAttribute('href', '/api/v1/ssh/helper/download');
   expect(screen.getByText(/drag ShiftBox Local Helper to Applications/i)).toBeVisible();
-  expect(screen.getByText(/internal build/i)).toBeVisible();
+});
+
+// Windows receives a specific installer only when both architecture and bitness are known.
+test.each([['arm', 'arm64'], ['x86', 'x64']])('selects the Windows download from %s 64-bit hints', async (architecture, suffix) => {
+  restoreBrowser.push(browserProperty('userAgentData', { platform: 'Windows',
+    getHighEntropyValues: async () => ({ architecture, bitness: '64' }) }));
+  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  renderHelper();
+  const link = await screen.findByRole('link', { name: /Download for Windows 11/ });
+  expect(link).toHaveAttribute('href', '/api/v1/ssh/helper/download?target=windows-' + suffix);
+  // A successful installation starts the runner without a manual launch.
+  expect(screen.getByText(/Setup starts ShiftBox Local Helper automatically/)).toBeVisible();
+});
+
+// Withheld architecture requires an explicit choice, and a late hint cannot undo a keyboard selection.
+test('retains the manually selected download when Windows hints arrive late', async () => {
+  let resolve!: (value: { architecture: string; bitness: string }) => void;
+  const hints = new Promise(r => { resolve = r; });
+  restoreBrowser.push(browserProperty('userAgentData', { platform: 'Windows', getHighEntropyValues: () => hints }));
+  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  const user = userEvent.setup();
+  renderHelper();
+  expect(await screen.findByRole('combobox', { name: 'Windows architecture' })).toHaveValue('');
+  expect(screen.getByText(/Settings → System → About → System type/)).toBeVisible();
+  expect(screen.queryByRole('link', { name: /Download for/ })).toBeNull();
+  const more = screen.getByRole('button', { name: 'Other downloads' });
+  more.focus();
+  await user.keyboard('{Enter}');
+  expect(more).toHaveAttribute('aria-expanded', 'true');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Download platform' }), 'macos');
+  await act(async () => resolve({ architecture: 'arm', bitness: '64' }));
+  expect(screen.getByRole('link', { name: 'Download for macOS' })).toBeVisible();
+  expect(screen.getByText(/drag ShiftBox Local Helper to Applications/i)).toBeVisible();
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/helper/download'), expect.anything());
+  expect(screen.getByRole('combobox', { name: 'Download platform' })).toHaveValue('macos');
+});
+
+// iPad desktop mode may report MacIntel, but must offer all platforms and a manual copy fallback.
+test('offers all downloads on mobile and keeps the URL visible when copying fails', async () => {
+  restoreBrowser.push(browserProperty('platform', 'MacIntel'), browserProperty('maxTouchPoints', 5));
+  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  const user = userEvent.setup();
+  jest.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard unavailable'));
+  renderHelper();
+  const selector = await screen.findByRole('combobox', { name: 'Download platform' });
+  expect(selector).toHaveValue('');
+  for (const name of ['Windows 11 (x64)', 'Windows 11 (ARM64)', 'macOS']) {
+    expect(within(selector).getByRole('option', { name })).toBeInTheDocument();
+  }
+  await user.click(screen.getByRole('button', { name: 'Copy URL' }));
+  expect(screen.getByText(/copy the address manually/i)).toBeVisible();
+  expect(screen.getByText(window.location.origin)).toBeVisible();
+});
+
+// An asset-free controller returns a recoverable inline error only after the user requests the file.
+test('shows a missing download after an explicit click', async () => {
+  restoreBrowser.push(browserProperty('platform', 'MacIntel'));
+  globalThis.fetch = jest.fn(async url => url === '/api/v1/session' ? json(current) : json({}, 404));
+  renderHelper();
+  await userEvent.setup().click(await screen.findByRole('link', { name: 'Download for macOS' }));
+  expect(await screen.findByText(/macOS download is unavailable/i)).toBeVisible();
 });
 
 // Pairing presents the account and installation before the keyboard submits the bound request.
@@ -47,7 +123,7 @@ test('approves the exact loopback request with the signed-in account and redirec
   expect(within(details).getByText('alex@example.test')).toBeVisible();
   expect(within(details).getByText(window.location.origin)).toBeVisible();
 
-  const approve = screen.getByRole('button', { name: 'Approve pairing' });
+  const approve = screen.getByRole('button', { name: 'Pair helper' });
   approve.focus();
   await userEvent.setup().keyboard('{Enter}');
   expect(fetch).toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.objectContaining({
@@ -59,13 +135,23 @@ test('approves the exact loopback request with the signed-in account and redirec
   expect(redirect).toHaveBeenCalledWith(callback);
 });
 
+// The controller can encode the same fields differently. Only the verified code and state go back to the helper.
+test('constructs the helper return from the verified approval fields', async () => {
+  const responseURL = request.redirectUri + '?state=' + request.state + '&code=' + '%41'.repeat(43);
+  globalThis.fetch = jest.fn(async url => url === '/api/v1/session' ? json(current) : json({ callbackUrl: responseURL }));
+  const redirect = renderHelper(query);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Pair helper' }));
+  expect(await screen.findByText('Approval sent')).toBeVisible();
+  expect(redirect).toHaveBeenCalledWith(callback);
+});
+
 // A substituted callback leaves the browser on ShiftBox with an actionable error.
 test('refuses a returned callback at a different local port', async () => {
   globalThis.fetch = jest.fn(async (url) => url === '/api/v1/session' ? json(current) :
     json({ callbackUrl: callback.replace('43210', '43211') }));
   const redirect = renderHelper(query);
-  await userEvent.setup().click(await screen.findByRole('button', { name: 'Approve pairing' }));
-  expect(await screen.findByText('Restart pairing from the macOS helper.')).toBeVisible();
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Pair helper' }));
+  expect(await screen.findByText('Reopen ShiftBox Local Helper on this computer to restart pairing.')).toBeVisible();
   expect(redirect).not.toHaveBeenCalled();
 });
 
@@ -73,6 +159,18 @@ test('refuses a returned callback at a different local port', async () => {
 test('rejects a non-loopback request before approval', async () => {
   globalThis.fetch = jest.fn().mockResolvedValue(json(current));
   renderHelper(new URLSearchParams({ ...request, redirectUri: 'https://external.example.test/callback' }).toString());
-  expect(await screen.findByText('Restart pairing from the macOS helper.')).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Approve pairing' })).not.toBeInTheDocument();
+  expect(await screen.findByText('Reopen ShiftBox Local Helper on this computer to restart pairing.')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Pair helper' })).not.toBeInTheDocument();
+});
+
+// A declined native request returns only its state. Legacy helpers time out locally.
+test.each([1, 2])('cancels version %i without granting approval', async version => {
+  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  const suffix = version === 2 ? '&pairingVersion=2&expiresAt=' + (Math.floor(Date.now() / 1000) + 240) : '';
+  const redirect = renderHelper(query + suffix);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByText('Pairing canceled')).toBeVisible();
+  expect(fetch).not.toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.anything());
+  if (version === 2) expect(redirect).toHaveBeenCalledWith(request.redirectUri + '?state=' + request.state + '&error=access_denied');
+  else expect(redirect).not.toHaveBeenCalled();
 });

@@ -7,6 +7,9 @@ account=888293065132
 region=us-east-2
 stack=sbtest-main
 registry=ghcr.io/jflatten/shiftbox-main-test
+macos_helper=ShiftBox-Local-Helper.dmg
+x64_helper=ShiftBox-Local-Helper-windows-x64.exe
+arm64_helper=ShiftBox-Local-Helper-windows-arm64.exe
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 
@@ -40,8 +43,32 @@ private_bucket() {
 
 stage_file() {
   cloud s3api put-object --bucket "$TEST_BUCKET" --expected-bucket-owner "$account" \
-    --key "$prefix/$1" --body "$2" --server-side-encryption AES256 --if-none-match '*' |
-    jq -er '.VersionId | strings | select(length > 0 and . != "null")'
+    --key "$prefix/$1" --body "$2" --server-side-encryption AES256 --if-none-match '*' \
+    --metadata "source-revision=$GITHUB_SHA" |
+    jq -ber '.VersionId | strings | select(length > 0 and . != "null")'
+}
+
+fetch_helper() {
+  local dir=$1 name=$2 version=$3 digest=$4
+  [[ -n $version && $version != null && $version != None ]] || fail "missing private object version for $name"
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "missing or invalid SHA-256 for $name"
+  cloud s3api get-object --bucket "$TEST_BUCKET" --expected-bucket-owner "$account" \
+    --key "$prefix/$name" --version-id "$version" "$dir/$name" |
+    jq -e --arg version "$version" --arg source "$GITHUB_SHA" \
+      '.VersionId == $version and .Metadata["source-revision"] == $source' >/dev/null ||
+    fail "private object version or source revision mismatch for $name"
+  [[ -s $dir/$name ]] || fail "empty private package: $name"
+  printf '%s  %s\n' "$digest" "$name" >> "$dir/SHA256SUMS"
+}
+
+fetch_helpers() {
+  local dir=$1
+  mkdir "$dir"
+  fetch_helper "$dir" "$macos_helper" "${TEST_MACOS_VERSION:-}" "${TEST_MACOS_SHA256:-}"
+  fetch_helper "$dir" "$x64_helper" "${TEST_WINDOWS_X64_VERSION:-}" "${TEST_WINDOWS_X64_SHA256:-}"
+  fetch_helper "$dir" "$arm64_helper" "${TEST_WINDOWS_ARM64_VERSION:-}" "${TEST_WINDOWS_ARM64_SHA256:-}"
+  (cd "$dir" && sha256sum --check SHA256SUMS) || fail 'private helper package checksum mismatch'
+  printf '%s\n' "$GITHUB_SHA" > "$dir/SOURCE_REVISION"
 }
 
 private_package() {
@@ -64,13 +91,22 @@ operation=${1:-}
 private_bucket
 prefix="main-test/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
 if [[ $operation == stage-helper ]]; then
-  [[ -f ${2:-} && -s $2 ]] || fail 'the macOS helper package is missing'
-  helper_version=$(stage_file ShiftBox-Local-Helper.dmg "$2")
-  helper_sha=$(shasum -a 256 < "$2")
+  [[ -f ${2:-} && -s $2 ]] || fail 'the helper package is missing'
+  name=${2##*/}
+  case "$name" in
+    "$macos_helper"|"$x64_helper"|"$arm64_helper") ;;
+    *) fail 'unexpected helper package filename' ;;
+  esac
+  helper_version=$(stage_file "$name" "$2")
+  helper_sha=$(openssl dgst -sha256 -r < "$2")
   printf 'version=%s\nsha256=%s\n' "$helper_version" "${helper_sha%% *}" >> "$GITHUB_OUTPUT"
   exit 0
 fi
-[[ $operation == deploy ]] || fail 'use source, stage-helper, or deploy'
+if [[ $operation == fetch-helpers ]]; then
+  fetch_helpers "${2:?supply a new helper build-context directory}"
+  exit 0
+fi
+[[ $operation == deploy ]] || fail 'use source, stage-helper, fetch-helpers, or deploy'
 verify_destination
 private_package
 cloud secretsmanager describe-secret --secret-id shiftbox-main-test-ghcr |
@@ -106,8 +142,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 runtime="v0.0.0-rc.${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
-[[ ${TEST_HELPER_SHA256:-} =~ ^[0-9a-f]{64}$ && -n ${TEST_HELPER_VERSION:-} &&
-   ${TEST_GUEST_UPDATE_PUBLIC_KEY:-} =~ ^[A-Za-z0-9+/]{43}=$ &&
+[[ ${TEST_GUEST_UPDATE_PUBLIC_KEY:-} =~ ^[A-Za-z0-9+/]{43}=$ &&
    ${TEST_HOST_AMI:-} =~ ^ami-[0-9a-f]{17}$ &&
    ${TEST_POSTGRES_IMAGE:-} =~ ^docker\.io/library/postgres:17-(bookworm|bullseye|trixie)@sha256:[0-9a-f]{64}$ ]] ||
   fail 'configure the pinned ECS host, PostgreSQL, and guest-update key inputs'
@@ -129,11 +164,8 @@ jq -ce '
   select(.BrowserAccess == "Private" or (.BrowserAccess == "Public" and (.PublicIngressCidr | length > 0)))
 ' <<< "${TEST_STACK_PARAMETERS:-}" > "$scratch/stack.json" || fail 'configure the Ohio test stack parameters'
 
-mkdir "$scratch/helper" "$scratch/docker"
-cloud s3api get-object --bucket "$TEST_BUCKET" --expected-bucket-owner "$account" \
-  --key "$prefix/ShiftBox-Local-Helper.dmg" --version-id "$TEST_HELPER_VERSION" \
-  "$scratch/helper/ShiftBox-Local-Helper.dmg" >/dev/null
-printf '%s  %s\n' "$TEST_HELPER_SHA256" "$scratch/helper/ShiftBox-Local-Helper.dmg" | sha256sum --check
+mkdir "$scratch/docker"
+fetch_helpers "$scratch/helper"
 
 printf '%s' "$TEST_GUEST_UPDATE_PUBLIC_KEY" | openssl base64 -A -d > "$scratch/guest-update.pub"
 [[ $(wc -c < "$scratch/guest-update.pub") -eq 32 ]] || fail 'the guest-update key must be 32 raw bytes'
@@ -196,7 +228,8 @@ printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --pa
 docker_builder="$stack-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 docker buildx create --name "$docker_builder" --driver docker-container --bootstrap >/dev/null
 docker buildx build --builder "$docker_builder" --platform linux/amd64 --file platform/container/Dockerfile \
-  --build-arg "RELEASE_CANDIDATE=$runtime" --build-context "macos-helper=$scratch/helper" \
+  --build-arg "RELEASE_CANDIDATE=$runtime" --build-arg "HELPER_SOURCE_REVISION=$GITHUB_SHA" \
+  --build-context "helper-assets=$scratch/helper" \
   --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" \
   --metadata-file "$scratch/controller.json" --tag "$registry:main-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --push .

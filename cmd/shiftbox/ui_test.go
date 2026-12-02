@@ -3,7 +3,10 @@
 package main
 
 import (
+	"bytes"
+	"debug/pe"
 	"encoding/binary"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,14 +14,17 @@ import (
 	"testing"
 )
 
-// TestEmbeddedMacOSHelper makes the container build reject an absent or
-// malformed disk image before the controller image is published. The native
-// packaging test mounts the installer to verify its contents and signature.
-func TestEmbeddedMacOSHelper(t *testing.T) {
-	if os.Getenv("SHIFTBOX_REQUIRE_MACOS_HELPER") != "1" {
-		t.Skip("the container build supplies the native macOS helper disk image")
+// TestEmbeddedHelperInstallers checks the private assets in the actual compiled
+// export. Native package producers verify publisher identity before handoff.
+func TestEmbeddedHelperInstallers(t *testing.T) {
+	if os.Getenv("SHIFTBOX_REQUIRE_HELPERS") != "1" {
+		t.Skip("the container build supplies the three native helper installers")
 	}
-	data, err := helperDiskImage()
+	files, err := helperInstallerFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := fs.ReadFile(files, "ShiftBox-Local-Helper.dmg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,6 +35,26 @@ func TestEmbeddedMacOSHelper(t *testing.T) {
 	trailer := data[len(data)-trailerSize:]
 	if string(trailer[:4]) != "koly" || binary.BigEndian.Uint32(trailer[8:12]) != trailerSize {
 		t.Fatal("embedded macOS helper has no valid UDIF disk image trailer")
+	}
+	for _, arch := range []string{"x64", "arm64"} {
+		name := "ShiftBox-Local-Helper-windows-" + arch + ".exe"
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exe, err := pe.NewFile(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s is not a PE installer: %v", name, err)
+		}
+		// Both packages use Inno's x64 setup host with different native payloads.
+		header, ok := exe.OptionalHeader.(*pe.OptionalHeader64)
+		if !ok || exe.Machine != pe.IMAGE_FILE_MACHINE_AMD64 {
+			t.Fatalf("%s has an invalid Inno setup host", name)
+		}
+		signature := header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY]
+		if signature.Size == 0 || uint64(signature.VirtualAddress)+uint64(signature.Size) > uint64(len(data)) {
+			t.Errorf("%s lacks the packaged Authenticode certificate table", name)
+		}
 	}
 }
 

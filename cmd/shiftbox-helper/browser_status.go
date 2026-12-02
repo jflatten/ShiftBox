@@ -23,7 +23,7 @@ type helperBrowserStatus struct {
 	client      *http.Client
 	now         func() time.Time
 	launches    *claudeLaunches
-	desktop     func() (string, string, error)
+	desktop     func(context.Context) (string, string, error)
 	openDesktop func(context.Context, string, string) error
 }
 
@@ -97,6 +97,14 @@ func (s helperBrowserStatus) workspaceReady(ctx context.Context, workspace strin
 }
 
 func (paths sshConfigPaths) activeAlias(origin, account, workspace string) string {
+	lock, err := os.Open(paths.AliasStateFile + ".lock")
+	if err != nil {
+		return ""
+	}
+	defer lock.Close()
+	if tryReadAliases(lock) != nil {
+		return ""
+	}
 	file, err := os.Open(paths.AliasStateFile)
 	if err != nil {
 		return ""
@@ -116,10 +124,10 @@ func (paths sshConfigPaths) activeAlias(origin, account, workspace string) strin
 	}
 	// The history also includes inactive aliases. Verify the current managed
 	// stanza points to the same account, workspace, and installed helper.
-	prefix, managed := strings.CutPrefix(string(config), sshConfigStart+"\n")
+	prefix, managed := strings.CutPrefix(strings.ReplaceAll(string(config), "\r\n", "\n"), sshConfigStart+"\n")
 	block, _, complete := strings.Cut(prefix, "\n"+sshConfigEnd+"\n")
-	stanza := "\nHost " + alias + "\n    HostName " + alias + "\n    " + paths.sshProxyDirective(origin, account, workspace) + "\n"
-	if !managed || !complete || !strings.Contains(block, stanza) {
+	hostKeyAlias, pin, err := sshHostPin(origin, workspace, paths.PinDir)
+	if err != nil || !managed || !complete || !strings.Contains(block, paths.sshStanza(alias, origin, account, workspace, hostKeyAlias, pin)+"\nHost ") {
 		return ""
 	}
 	return alias

@@ -1,0 +1,42 @@
+import { clearHelperPairing, resolveHelperPairing, resumeHelperPairing } from './helper-pairing';
+
+const now = 1800000000000;
+const request = { state: 's'.repeat(30), challenge: 'A'.repeat(43), redirectUri: 'http://127.0.0.1:43210/callback' };
+const legacy = new URLSearchParams(request).toString();
+const version2 = legacy + '&pairingVersion=2&expiresAt=' + (now / 1000 + 90);
+
+afterEach(() => { sessionStorage.clear(); jest.restoreAllMocks(); });
+
+// Reload and sign-in must preserve the first local deadline or the earlier native expiry.
+test.each([[legacy, 1, 300], [version2, 2, 90]] as const)('bounds version %s on reload and resume', (query, version, seconds) => {
+  const expected = { request, version, deadline: now + seconds * 1000 };
+  expect(resolveHelperPairing(query, now)).toEqual(expected);
+  expect(resolveHelperPairing(query, now + 20000)).toEqual(expected);
+  expect(resolveHelperPairing('resume=1', now + 30000)).toEqual(expected);
+  expect(resumeHelperPairing(expected.deadline)).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+});
+
+// Partial or duplicated metadata, expired helpers and alternate callback destinations cannot create intent.
+test.each([
+  legacy + '&pairingVersion=2', version2 + '&expiresAt=100', version2.replace('Version=2', 'Version=3'),
+  legacy + '&challenge=x', legacy.replace('127.0.0.1', 'localhost'), legacy.replace('43210', '65536'),
+  version2.replace(String(now / 1000 + 90), String(now / 1000)),
+])('rejects malformed or expired pairing link %s', query => {
+  expect(resolveHelperPairing(query, now)).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+});
+
+// Revalidate the stored tuple rather than trusting session storage at submit time.
+test('rejects altered, consumed and unavailable tab state', () => {
+  expect(resolveHelperPairing('resume=1', now)).toBeNull();
+  resolveHelperPairing(version2, now);
+  const key = sessionStorage.key(0)!;
+  sessionStorage.setItem(key, sessionStorage.getItem(key)!.replace('127.0.0.1', 'localhost'));
+  expect(resumeHelperPairing(now)).toBeNull();
+  resolveHelperPairing(version2, now);
+  clearHelperPairing();
+  expect(resumeHelperPairing(now)).toBeNull();
+  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage disabled'); });
+  expect(resolveHelperPairing(version2, now)).toBeNull();
+});

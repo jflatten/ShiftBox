@@ -20,7 +20,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -156,17 +155,9 @@ func relaySSH(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout
 	defer cancel()
 	stream := websocket.NetConn(ctx, conn, websocket.MessageBinary)
 	conn.SetReadLimit(1 << 20)
-	input := stdin
-	if file, ok := stdin.(*os.File); ok {
-		raw, err := file.SyscallConn()
-		if err != nil {
-			return fmt.Errorf("access OpenSSH input: %w", err)
-		}
-		pipe := sshProxyInput{ctx: ctx, file: file}
-		if err := raw.Control(func(fd uintptr) { pipe.descriptor = int32(fd) }); err != nil {
-			return fmt.Errorf("access OpenSSH input descriptor: %w", err)
-		}
-		input = pipe
+	input, err := proxyInput(ctx, stdin)
+	if err != nil {
+		return err
 	}
 	sent := make(chan error, 1)
 	go func() {
@@ -176,7 +167,7 @@ func relaySSH(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout
 			cancel()
 		}
 	}()
-	_, err := io.Copy(stdout, stream)
+	_, err = io.Copy(stdout, stream)
 	cancel()
 	sendErr := <-sent
 	if err != nil {
@@ -186,32 +177,6 @@ func relaySSH(ctx context.Context, conn *websocket.Conn, stdin io.Reader, stdout
 		return fmt.Errorf("receive workspace SSH data: %w", err)
 	}
 	return nil
-}
-
-// sshProxyInput waits for OpenSSH's inherited pipe without changing its file
-// flags. Periodic cancellation checks let the relay join an idle reader when the
-// controller ends the connection.
-type sshProxyInput struct {
-	ctx        context.Context
-	file       *os.File
-	descriptor int32
-}
-
-func (p sshProxyInput) Read(b []byte) (int, error) {
-	descriptors := []unix.PollFd{{Fd: p.descriptor, Events: unix.POLLIN}}
-	for p.ctx.Err() == nil {
-		ready, err := unix.Poll(descriptors, 100)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		if ready > 0 && p.ctx.Err() == nil {
-			return p.file.Read(b)
-		}
-	}
-	return 0, p.ctx.Err()
 }
 
 // sshHostPin returns a stable HostKeyAlias and a private known_hosts file. The
@@ -269,7 +234,7 @@ func pinSSHHost(path, alias, hostKey string) error {
 	}
 	// Publish atomically without replacing a pin that another SSH attempt has
 	// just installed. Simultaneous first connections must agree on the key.
-	err = os.Link(temp.Name(), path)
+	err = publishSSHPin(temp.Name(), path)
 	if errors.Is(err, os.ErrExist) {
 		return checkSSHHostPin(path, entry)
 	}
