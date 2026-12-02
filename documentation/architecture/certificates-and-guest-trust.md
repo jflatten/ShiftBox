@@ -1,6 +1,6 @@
 # Certificates and guest trust
 
-Status: confirmed final design; not implemented or operationally validated. The accepted policy separates uploaded browser HTTPS certificates from installation-issued internal mTLS certificates. The protocol details below are engineering proposals under the delegated implementation responsibility; their release gates remain mandatory.
+Browser trust, guest identity and database TLS have separate issuers or trust configuration and separate validation paths.
 
 Read this alongside the [design readback](design-readback.md), [architecture and communication](architecture-and-communication.md), [operations and recovery](operations-state-and-recovery.md), and [validation and engineering defaults](validation-and-engineering-defaults.md).
 
@@ -8,14 +8,18 @@ Read this alongside the [design readback](design-readback.md), [architecture and
 
 | Purpose | Certificate authority and custody | Replacement policy |
 | --- | --- | --- |
-| Management, IDE and authenticated preview HTTPS | Administrator-uploaded certificate chain and matching private key; validated for configured service hostnames. | Administrator replaces through the UI; notify administrators when 30 days remain. |
+| Management, IDE, preview and repair HTTPS | The managed AWS deployment obtains a certificate covering its browser hostnames using Certbot and Route 53 DNS validation. | The controller renews the managed certificate. Administrator-supplied certificates require replacement and expiry monitoring. |
 | Controller–guest internal mTLS | Installation CA generated at setup; each guest generates its own private key. | Replace client/server leaves and their private keys every four hours; eight-hour leaf validity provides bounded overlap and retry time. |
 
 The installation CA remains stable across ordinary internal leaf rotations. It is not replaced every four hours. Eight-hour validity is a selected product policy, not an X.509 requirement. Browser certificates do not inherit this internal rotation schedule.
 
-First launch without supplied HTTPS material exposes only a loopback HTTPS setup UI using a temporary generated certificate that the operator explicitly trusts. Normal network access begins only after validating the uploaded certificate/key pair and hostname coverage. Initial certificate/key file inputs provide an optional operator path. There is no silent HTTP or temporary production-certificate fallback after expiry. HTTPS needs a usable certificate before the browser can reach an upload page. [Go HTTPS](https://pkg.go.dev/net/http#Server.ListenAndServeTLS), [certificate/key validation](https://pkg.go.dev/crypto/tls#LoadX509KeyPair).
+Private and public managed deployments obtain the browser certificate during the initial stack deployment. First login and normal access use the same HTTPS management origin. Setup validates service hostname coverage before activation. The claim authorizes creation of the first administrator. [Installation and browser trust](../../docs/site/install.md)
 
 The internal endpoint uses certificate selection separate from browser HTTPS. TLS selects a server certificate before routing an HTTP path; assigning different URL paths alone does not implement these two lifecycles. Exact listeners, names and routing are delegated engineering choices. [Go TLS configuration](https://pkg.go.dev/crypto/tls#Config).
+
+## EC2 first-boot enrollment
+
+The controller records the launch operation and expected EC2 instance. First-boot user data carries the public launch reference, endpoints and CA trust. The new agent requests a challenge and proves the instance identity using EC2's built-in instance identity credentials. The controller checks the challenge against the expected regional STS identity and consumes it once before issuing enrollment material. The workspace needs no attached IAM instance profile. The resulting per-workspace certificate authenticates subsequent polls and the reverse tunnel. [Single-boot evidence](../validation/ec2-single-boot.md)
 
 ## Connected operation and expiration
 
@@ -43,21 +47,21 @@ A stopped or suspended VM cannot rotate credentials. Expiration follows wall-clo
 
 A failed recovery preserves workspace data and exposes the reason. Expiry alone neither authorizes deletion nor overrides maintenance, retention or user-access policy.
 
-## Proposed re-enrollment protocol
+## Recovering a stopped EC2 workspace
 
 1. **Authorize the operation.** Reconcile installation, workspace, provider instance, ownership and resource generation. Confirm the registration remains eligible (not deleted or revoked) and enrollment is permitted; the VM itself may be stopped. Check revocation and deletion state before preparing delivery.
-2. **Prepare fresh material.** Create a short-lived, single-use grant bound to that operation and identity generation. Deliver it with the controller endpoint and current trust bundle through the verified host/provider path, separately from the reusable image.
+2. **Prepare fresh material.** Create a short-lived, single-use grant bound to that operation and identity generation. Deliver it with the controller endpoint and current trust bundle through the verified host/provider path, separately from the reusable image. The EC2 adapter writes the seed to the verified stopped instance’s user-data attribute and checks its digest by reading it back before start. [EC2 delivery](../../internal/provider/ec2/enrollment.go)
 3. **Generate the guest key.** The guest creates a new private key and proves possession when submitting its request. The controller consumes the grant atomically and issues only the recorded workspace identity.
 4. **Finish durably.** Record issuance and the active identity generation, invalidate superseded grants, and remove temporary delivery material when safe. Keep token values out of logs and reusable artifacts.
 5. **Handle interrupted exchanges.** A retry can recover the same result only with the same transaction/key proof; otherwise obtain a new provider-authorized grant. A lost response must not permit reuse with another key.
 
-An initial **15-minute grant lifetime** is an engineering default subject to measured amd64-emulation boot validation, not an independently accepted hard requirement. Mint immediately before a start attempt, not when shutting down for an indefinite period. Timeout requires a newly authorized attempt; it does not extend the old grant.
+An initial **15-minute grant lifetime** is an engineering default subject to provider-specific validation, not an independently accepted hard requirement. Mint immediately before a start attempt, not when shutting down for an indefinite period. Timeout requires a newly authorized attempt; it does not extend the old grant.
 
 This follows established separation between enrollment and renewal. SPIRE's join-token attestor uses server-generated one-use tokens, while its server independently configures agent certificate TTL. Its trust rebootstrapping requires suitable attestor/server support and trusted bootstrap material. These are precedents, not a decision to install SPIRE. [Join-token attestor](https://github.com/spiffe/spire/blob/main/doc/plugin_server_nodeattestor_jointoken.md), [server configuration](https://spiffe.io/docs/latest/deploying/spire_server/), [agent rebootstrapping](https://spiffe.io/docs/latest/deploying/spire_agent/#rebootstrapping).
 
 Similarly, Vault certificate authentication calls normal X.509 verification. Smallstep disables renewal after expiry by default; its CLI's “offline” renewal requires local CA configuration and signing keys. Neither supplies a reason to place CA signing material in ShiftBox guests or accept expired guest certificates. [Vault implementation](https://github.com/hashicorp/vault/blob/main/builtin/credential/cert/path_login.go#L896), [step-ca configuration](https://smallstep.com/docs/step-ca/configuration/#configuration-options), [offline renewal requirements](https://smallstep.com/docs/step-cli/reference/ca/renew/).
 
-## UTM delivery: supported capability, unvalidated integration
+## Legacy UTM delivery research
 
 The stopped-VM candidate is fresh enrollment media delivered through UTM's AppleScript configuration interface. Public documentation allows configuration updates while stopped. Pinned UTM 5.0.8 source assigns a supplied source URL to an existing QEMU drive and saves the configuration. This establishes a plausible integration route, not proof that ShiftBox delivery already works. [UTM reference](https://docs.getutm.app/scripting/reference/), [pinned configuration implementation](https://github.com/utmapp/UTM/blob/v5.0.8/Scripting/UTMScriptingConfigImpl.swift).
 
@@ -81,4 +85,4 @@ After a normal controller restart, its retained valid CA can issue a fresh inter
 
 The controller supports current and immediately previous published agent releases, N/N−1. Every retained workspace, including stopped or unreachable workspaces, must reach N before the next controller upgrade. Recovery must therefore work on N−1 before ordinary self-update: start, re-enroll if necessary, authenticate, upgrade, verify, then restore the prior stopped state when maintenance requires it. Bypassing the upgrade gate does not create an arbitrary-version recovery guarantee.
 
-Release acceptance must demonstrate fresh/replacement media delivery without workspace-disk changes; short and prolonged stops; controller/host restart; suspension and clock skew; stale trust; N−1 recovery; replay and lost responses; revoked/deleted identities; cloned media; and concurrent start/delete/recovery. Until these pass, automatic long-stop recovery is a design commitment with an implementation gate, not a proven capability. Failure must return an explicit recovery error rather than weaken authentication.
+For an AWS candidate, verify first-boot identity and replay rejection, expired-leaf recovery on the same stopped instance, retained data, current and previous guest compatibility, restart, clock errors and revocation. Record the exact image and controller identities. The November EC2 first-boot evidence covers its recorded configuration. Long-stop recovery and release qualification require their own evidence. [Release gates](validation-and-engineering-defaults.md#mandatory-release-validation)

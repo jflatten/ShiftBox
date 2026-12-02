@@ -1,11 +1,12 @@
-flowchart TD
- A[Connected: rotate every 4h, valid 8h] --> B[Stopped: no rotation]
- B --> C[Authorized start and provider reconciliation]
- C -->|Valid and eligible| D[Authenticate and renew when due]
- C -->|Expired, known and eligible| E[Fresh provider-delivered one-use enrollment]
- C -->|Revoked / unknown / mismatched| X[Deny automatic recovery]
- E --> F[Generate new key; prove possession]
- F --> G[Consume grant; issue recorded identity]
- G --> D
- R[Running but expired] --> S[Validated host channel or authorized restart]
- S --> E
+flowchart TB
+    accTitle: First enrollment and recovery of a workspace identity
+    accDescr: First boot uses a challenge bound to EC2 identity. Returning guests renew valid leaves or obtain a new grant after provider verification.
+    Boot["New EC2 launch · public reference and trust"] --> Challenge["Verify instance-bound challenge"]
+    Challenge --> Issue["Consume one-use grant and issue guest leaf"]
+    Issue --> Online["Connected · rotate every 4 h, validity 8 h"]
+    Online --> Stopped["Stopped · credentials continue to age"]
+    Stopped --> Check{"Authorized start and current registration?"}
+    Check -->|Mismatch or revocation| Deny["Block automatic recovery"]
+    Check -->|Valid leaf| Online
+    Check -->|Expired leaf| Seed["Verify stopped instance, write seed and confirm readback"]
+    Seed --> Issue

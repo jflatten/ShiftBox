@@ -1,15 +1,21 @@
 stateDiagram-v2
- [*] --> Provisioning
- Provisioning --> Enrolling
- Enrolling --> Configuring
- Configuring --> Ready
- Configuring --> RepairNeeded
- RepairNeeded --> Configuring
- Ready --> Stopped
- Stopped --> Enrolling
- Ready --> Deleting
- Stopped --> Deleting
- Deleting --> CleanupFailed
- CleanupFailed --> Deleting
- Deleting --> Deleted: verified owned-resource removal
- Deleted --> [*]
+    accTitle: Workspace launch, stop and deletion
+    accDescr: Inactivity permits authorized automatic wake. Manual stop blocks automatic wake until a deliberate start. Deletion releases disk only after provider confirmation.
+    [*] --> Provisioning
+    Provisioning --> Enrolling
+    Enrolling --> Configuring
+    Configuring --> Ready
+    Configuring --> RepairNeeded
+    RepairNeeded --> Configuring
+    Ready --> IdleStopped: Inactivity shutdown
+    Ready --> ManuallyStopped: Explicit stop
+    IdleStopped --> Starting: Authorized wake or deliberate start
+    ManuallyStopped --> Starting: Deliberate start or service selection
+    Starting --> Ready: Guest and service ready
+    Ready --> Deleting
+    IdleStopped --> Deleting
+    ManuallyStopped --> Deleting
+    Deleting --> CleanupFailed
+    CleanupFailed --> Deleting
+    Deleting --> Deleted: Provider confirms removal
+    Deleted --> [*]

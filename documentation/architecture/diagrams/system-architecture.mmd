@@ -1,10 +1,21 @@
 flowchart TB
- Browser[Administrator or member] -->|HTTPS| Controller[Go controller: UI API proxy Dex]
- Controller -->|Scoped SQL over TLS| DB[(PG: application and Dex schemas)]
- Controller -->|Native host lifecycle| UTM[UTM adapter]
- UTM -->|Create start stop delete| VM[One Ubuntu amd64 VM per workspace]
- VM -->|Guest initiated mTLS polling and tunnel| Controller
- VM --> Devcontainer[Developer project container]
- Devcontainer -->|User OAuth access token over HTTPS| GitHub[GitHub]
- Packer[Packer release pipeline] --> Catalog[Approved local artifacts]
- Catalog --> UTM
+    accTitle: ShiftBox system architecture
+    accDescr: Developer clients connect to one controller. The controller manages private workspace instances and stores management state on a shared ECS host.
+    Browser["Browser · management, IDE and previews"]
+    Mac["Paired macOS helper · SSH and Claude Desktop"]
+    subgraph Host["Shared EC2 service host"]
+        Controller["Go controller ECS service<br/>Static UI, Dex, API and reverse proxy"]
+        DB[("PostgreSQL ECS service<br/>Application and Dex schemas")]
+        Controller -->|Verified SQL over TLS| DB
+    end
+    Browser -->|HTTPS| Controller
+    Mac -->|Authorized WebSocket| Controller
+    subgraph VM["Private workspace EC2 instance"]
+        Agent["Guest agent"]
+        Container["Primary devcontainer · code-server and developer tools"]
+        Disk[("Encrypted workspace EBS")]
+        Agent --> Container --> Disk
+    end
+    Controller -->|Scoped EC2 lifecycle| VM
+    Agent -->|Outbound mTLS and reverse tunnel| Controller
+    Container -->|Owner-authorized Git HTTPS| Git["GitHub or Bitbucket Cloud"]
