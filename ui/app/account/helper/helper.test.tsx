@@ -135,6 +135,16 @@ test('approves the exact loopback request with the signed-in account and redirec
   expect(redirect).toHaveBeenCalledWith(callback);
 });
 
+// The controller can encode the same fields differently. Only the verified code and state go back to the helper.
+test('constructs the helper return from the verified approval fields', async () => {
+  const responseURL = request.redirectUri + '?state=' + request.state + '&code=' + '%41'.repeat(43);
+  globalThis.fetch = jest.fn(async url => url === '/api/v1/session' ? json(current) : json({ callbackUrl: responseURL }));
+  const redirect = renderHelper(query);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Pair helper' }));
+  expect(await screen.findByText('Approval sent')).toBeVisible();
+  expect(redirect).toHaveBeenCalledWith(callback);
+});
+
 // A substituted callback leaves the browser on ShiftBox with an actionable error.
 test('refuses a returned callback at a different local port', async () => {
   globalThis.fetch = jest.fn(async (url) => url === '/api/v1/session' ? json(current) :

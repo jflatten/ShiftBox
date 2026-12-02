@@ -62,7 +62,7 @@ Windows starts the helper when you sign in. While it runs, look for **ShiftBox L
 
 To update, open **Install Local Helper** and run the newer installer for your Windows architecture using the same account. The helper restarts with your saved controller, valid pairing and workspace aliases. It resumes syncing when you next sign in to Windows.
 
-To uninstall, open **Settings → Apps → Installed apps**, find **ShiftBox Local Helper**, and select **Uninstall**. You can do this while disconnected from the controller. Uninstall removes the helper, its saved pairing, its startup entry and its managed SSH entries. Your personal SSH entries stay available. If Windows reports that the helper is busy, close the active connection and retry. Reinstalling starts with controller entry and a fresh pairing request. Pilot participants can record their results in the [Feature 014 acceptance guide](https://github.com/jflatten/ShiftBox/blob/main/specs/014-windows-helper/quickstart.md).
+To uninstall, open **Settings → Apps → Installed apps**, find **ShiftBox Local Helper**, and select **Uninstall**. You can do this while disconnected from the controller. Uninstall removes the helper, its saved pairing, its startup entry and its managed SSH entries. Your personal SSH entries stay available. If Windows reports that the helper is busy, close the active connection and retry. Reinstalling starts with controller entry and a fresh pairing request.
 
 ### Running a Claude task while your computer is offline
 

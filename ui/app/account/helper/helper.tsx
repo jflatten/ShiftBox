@@ -18,13 +18,21 @@ type ApprovalResponse = operations['approveWorkspaceSSHHelper']['responses'][200
 const proofPattern = /^[A-Za-z0-9_-]{43}$/;
 class InvalidCallback extends Error {}
 
+function helperCallback(redirectUri: string, fields: Record<string, string>) {
+  // Only the listener port varies between helpers.
+  const callback = new URL('http://127.0.0.1/callback');
+  callback.port = new URL(redirectUri).port;
+  callback.search = new URLSearchParams(fields).toString();
+  return callback.href;
+}
+
 function verifyCallback(value: string, request: Approval) {
   if (typeof value !== 'string' || !value.startsWith(request.redirectUri + '?')) throw new InvalidCallback();
-  const callback = new URL(value);
-  const params = callback.searchParams;
+  const params = new URL(value).searchParams;
+  const code = params.get('code');
   if (value.includes('#') || params.size !== 2 || params.get('state') !== request.state ||
-      !proofPattern.test(params.get('code') ?? '')) throw new InvalidCallback();
-  return callback.href;
+      code === null || !proofPattern.test(code)) throw new InvalidCallback();
+  return helperCallback(request.redirectUri, { code, state: request.state });
 }
 
 function openCallback(url: string) {
@@ -88,7 +96,7 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
     clearHelperPairing();
     setCanceled(true);
     if (stored.version === 2) {
-      onReturn(stored.request.redirectUri + '?' + new URLSearchParams({ state: stored.request.state, error: 'access_denied' }));
+      onReturn(helperCallback(stored.request.redirectUri, { state: stored.request.state, error: 'access_denied' }));
     }
   }
 

@@ -28,3 +28,5 @@ To test a published release, use its regional CloudFormation link. The same temp
 For a public release candidate, the protected tag identifies a reviewed commit on `main`. Packer verifies that exact checkout before building the standard workspace guest. Qualify both Git providers using the published candidate image and its seeded profiles. [Public AWS release procedure](https://github.com/jflatten/ShiftBox/blob/main/platform/release/README.md#run-a-protected-release)
 
 Branches and pull requests use normal CI. [ShiftBox architecture on main](https://github.com/jflatten/ShiftBox/blob/main/documentation/architecture/design-readback.md)
+
+Windows helper pilot participants can record their installation, pairing and uninstall results in the [acceptance guide](https://github.com/jflatten/ShiftBox/blob/main/specs/014-windows-helper/quickstart.md).
