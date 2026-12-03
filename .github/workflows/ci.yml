@@ -85,6 +85,19 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sh platform/helper/macos/package.test.sh
+  windows-helper:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify unsigned helper packaging on both architectures
+        shell: pwsh
+        run: ./platform/helper/windows/package.test.ps1 -BuildInstallers
   aws-release-fixtures:
     runs-on: ubuntu-latest
     steps:

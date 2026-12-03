@@ -128,9 +128,7 @@ jobs:
           SOURCE_AMI: ${{ vars.SHIFTBOX_RELEASE_SOURCE_AMI }}
           CLEANUP_ENABLED: ${{ vars.SHIFTBOX_RELEASE_CLEANUP_ENABLED }}
           TEMPLATE_ROLE: ${{ vars.SHIFTBOX_RELEASE_TEMPLATE_ROLE_ARN }}
-          SIGNING_RUNNER: ${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}
         run: |
-          test -n "$SIGNING_RUNNER" || { echo 'Configure SHIFTBOX_WINDOWS_SIGNING_RUNNER for protected candidate signing.' >&2; exit 1; }
           [[ "$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
           role_prefix="arn:aws:iam::$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID:role/"
           if [[ -z "$SHARE_HANDOFF" ]]; then
@@ -475,12 +473,12 @@ jobs:
           if-no-files-found: error
 
   candidate-helper-windows:
-    name: Sign the native Windows helpers
+    name: Package the native Windows helpers
     needs: [preflight, approve-release, candidate-setup]
     if: >-
       needs.approve-release.result == 'success' && needs.candidate-setup.result == 'success' &&
       needs.preflight.outputs.channel == 'rc' && needs.candidate-setup.outputs.assets == ''
-    runs-on: [self-hosted, Windows, "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+    runs-on: windows-2022
     environment: aws-release-candidate
     timeout-minutes: 40
     permissions:
@@ -497,20 +495,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Package and verify both signed installers
+      - name: Build both unsigned Windows installers
         shell: pwsh
         env:
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
-          SHIFTBOX_WINDOWS_PUBLISHER: ${{ vars.SHIFTBOX_WINDOWS_PUBLISHER }}
-          SHIFTBOX_WINDOWS_CERT_THUMBPRINT: ${{ vars.SHIFTBOX_WINDOWS_CERT_THUMBPRINT }}
-          SHIFTBOX_WINDOWS_TIMESTAMP_URL: ${{ vars.SHIFTBOX_WINDOWS_TIMESTAMP_URL }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:RELEASE_TAG.TrimStart('v').Replace('-rc.', '.')
           foreach ($arch in 'x64', 'arm64') {
             $output = Join-Path $env:RUNNER_TEMP "windows-helper-$arch"
-            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:SOURCE_COMMIT
+            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:SOURCE_COMMIT -Unsigned
             $filename = "ShiftBox-Local-Helper-windows-$arch.exe"
             $hash = (Get-FileHash -LiteralPath (Join-Path $output $filename) -Algorithm SHA256).Hash.ToLowerInvariant()
             [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS'), "$hash  $filename`n")

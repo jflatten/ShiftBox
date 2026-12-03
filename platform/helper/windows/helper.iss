@@ -12,8 +12,10 @@ DisableDirPage=yes
 UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+#ifdef SignHelper
 SignTool=shiftbox
 SignedUninstaller=yes
+#endif
 MinVersion=10.0.22000
 ; Inno's x64 setup host can run on Windows ARM64. Gate the native Go payload
 ; on the actual OS architecture before Setup installs anything.

@@ -9,6 +9,8 @@
 
 Use fixed asset names under each immutable release tag. In v3, add a required `customAmi` object with exactly `template` and `guestBundle` descriptors, each containing the fixed name and lowercase SHA-256. Use the candidate-tag GitHub download URL for the bundle inside HCL. Preserve that URL and the corresponding immutable RC release for the lifetime of the stable download. Record all six asset identities in release verification and qualification, including the independently computed hash of the distribution manifest.
 
+For this release, the December 2, 2026 operator decision permits both desktop helpers to ship without publisher signing. The controller embeds the macOS disk image and both Windows installers from the same source revision and verifies their SHA-256 handoffs. Publisher verification in the Windows pilot remains deferred. Guest update verification still uses the release key.
+
 ## Guest bundle contents
 
 Package these exact regular files at archive root. Materialize them with the named modes required by installation. Reject extra members, duplicate paths, directories disguised as files, links and unsafe paths before release.

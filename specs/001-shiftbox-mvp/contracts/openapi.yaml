@@ -220,7 +220,7 @@ paths:
           schema: { type: string, enum: [macos, windows-x64, windows-arm64] }
       responses:
         '200':
-          description: Signed helper installer for the requested platform
+          description: Helper installer for the requested platform
           content:
             application/x-apple-diskimage:
               schema: { type: string, format: binary }

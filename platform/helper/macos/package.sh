@@ -64,6 +64,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$contents/Resources/ShiftBox.icns" "$iconset"
 
+# Seal the bundle locally for Apple Silicon without a publisher identity.
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 

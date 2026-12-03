@@ -15,7 +15,7 @@ import (
 )
 
 // TestEmbeddedHelperInstallers checks the private assets in the actual compiled
-// export. Native package producers verify publisher identity before handoff.
+// export. The image build checks the asset hashes and source revision before embedding them.
 func TestEmbeddedHelperInstallers(t *testing.T) {
 	if os.Getenv("SHIFTBOX_REQUIRE_HELPERS") != "1" {
 		t.Skip("the container build supplies the three native helper installers")
@@ -52,8 +52,8 @@ func TestEmbeddedHelperInstallers(t *testing.T) {
 			t.Fatalf("%s has an invalid Inno setup host", name)
 		}
 		signature := header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY]
-		if signature.Size == 0 || uint64(signature.VirtualAddress)+uint64(signature.Size) > uint64(len(data)) {
-			t.Errorf("%s lacks the packaged Authenticode certificate table", name)
+		if (signature.Size == 0) != (signature.VirtualAddress == 0) || uint64(signature.VirtualAddress)+uint64(signature.Size) > uint64(len(data)) {
+			t.Errorf("%s has an invalid optional Authenticode certificate table", name)
 		}
 	}
 }

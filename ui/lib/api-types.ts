@@ -2313,7 +2313,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Signed helper installer for the requested platform */
+            /** @description Helper installer for the requested platform */
             200: {
                 headers: {
                     [name: string]: unknown;

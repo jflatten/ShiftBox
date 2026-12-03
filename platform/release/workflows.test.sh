@@ -578,10 +578,12 @@ assert any("macos-helper/ShiftBox-Local-Helper.dmg" in step.get("with", {}).get(
 assert "candidate-helper" in jobs["candidate"]["needs"]
 assert "needs.candidate-helper.result == 'success'" in jobs["candidate"]["if"]
 assert any(step.get("with", {}).get("artifact-ids") == "${{ needs.candidate-helper.outputs.artifact }}" for step in candidate_steps)
-# A fresh controller requires both signed Windows packages. A recovered
-# controller keeps its digest and never needs to invoke the signer again.
+# Fresh candidates build both native installers without a signing service.
+# Recovery still consumes the frozen controller and verified same-run artifacts.
 windows = jobs["candidate-helper-windows"]
-assert windows["runs-on"] == ["self-hosted", "Windows", "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+assert windows["runs-on"] == "windows-2022"
+assert "SHIFTBOX_WINDOWS_SIGNING_RUNNER" not in str(jobs)
+assert any("-Unsigned" in step.get("run", "") for step in windows["steps"])
 assert windows["environment"] == "aws-release-candidate"
 assert windows["permissions"] == {"contents": "read"}
 assert "needs.candidate-setup.outputs.assets == ''" in windows["if"]

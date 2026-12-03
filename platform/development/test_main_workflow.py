@@ -25,8 +25,10 @@ def test_workflow_has_only_manual_entry_and_confines_artifacts():
     assert set(workflow["on"]) == {"workflow_dispatch"}
     assert set(workflow["jobs"]["deploy"]["needs"]) == {"helper", "windows-helper"}
     windows = workflow["jobs"]["windows-helper"]
-    assert windows["runs-on"] == ["self-hosted", "Windows", "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
-    assert "windows-latest" not in source
+    # A build without publisher credentials still produces both native installers.
+    assert windows["runs-on"] == "windows-2022"
+    assert "SHIFTBOX_WINDOWS_SIGNING_RUNNER" not in source
+    assert any("-Unsigned" in step.get("run", "") for step in windows["steps"])
     assert {job["environment"] for job in workflow["jobs"].values()} == {"aws-testing"}
     for job in workflow["jobs"].values():
         checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))

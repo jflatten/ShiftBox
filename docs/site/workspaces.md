@@ -39,8 +39,10 @@ A spinner replaces the service icons while the workspace starts or stops. Open *
 
 ### Installing and pairing the local helper
 
+Current Windows and macOS helpers ship without a verified publisher. Windows or macOS may block installation under your organization’s policy. Obtain the installer from your own controller.
+
 1. From your ShiftBox user menu, open **Install Local Helper**. Select the download for your computer. **Other downloads** lets you change the platform before downloading. If Windows offers both architectures, check **Settings → System → About → System type**. Choose **x64** for an x64-based processor or **ARM64** for an ARM-based processor.
-2. On Windows 11, open the installer from the account that will use the helper. Check that the publisher matches the one supplied by your pilot administrator. Setup starts the helper automatically for both standard users and administrators. On macOS, open the disk image, drag **ShiftBox Local Helper** to **Applications**, and open it there.
+2. On Windows 11, open the installer from the account that will use the helper. Setup starts the helper automatically for both standard users and administrators. On macOS, open the disk image, drag **ShiftBox Local Helper** to **Applications**, and open it there.
 3. A helper packaged for your controller already has its address and opens the browser for pairing. If you install a portable build, use **Copy URL** on the download page when the helper asks for the controller address.
 4. Sign in if prompted. The same browser tab returns to the pairing request. Check the **Controller** and **Account**. Select **Pair helper** only if you started this request on this computer and want the helper to discover and connect to your eligible workspaces. **Cancel** ends the request. If it expires, reopen the helper to start again.
 

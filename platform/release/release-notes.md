@@ -3,3 +3,5 @@ Choose the CloudFormation launch link for your region. It opens the released YAM
 The Bash installer uses the same YAML. The distribution manifest records the template checksum, controller digest and regional workspace AMIs. For an existing installation, follow the backup and update procedure before changing versions. [Backup and update guide](https://www.shiftbox.dev/upgrade-recovery/)
 
 Build a private workspace image for this controller using the [Packer template](https://github.com/jflatten/ShiftBox/releases/download/@RELEASE_TAG@/shiftbox-workspace.pkr.hcl). The [workspace AMI guide](https://www.shiftbox.dev/configure/workspace-ami/) covers build settings, customization and publication through AMI families.
+
+The Windows and macOS local helpers distributed by this controller have no verified publisher signature.
