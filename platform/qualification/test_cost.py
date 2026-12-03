@@ -50,7 +50,7 @@ def test_estimate_reports_the_full_and_automated_scenarios_separately():
 
 def test_permanent_fixtures_are_outside_the_incremental_run():
     # The staffed model retains private DNS and bills just the four stack secrets.
-    report = json.loads(run_calculator().stdout)["qualification"]
+    report = json.loads(run_calculator("--distribution-version", "2").stdout)["qualification"]
     for breakdown in ("breakdown_usd", "ceiling_breakdown_usd"):
         assert "tailscale_router_ec2" not in report[breakdown]
         assert "nat_gateway" not in report[breakdown]
@@ -101,3 +101,18 @@ def test_invalid_or_over_cap_headroom_is_rejected(balance):
     result = run_calculator("--headroom-usd", balance)
     assert result.returncode == 2
     assert "headroom" in result.stderr.lower()
+
+
+def test_staffed_custom_builds_require_the_extended_window_and_headroom():
+    # A historical staffed balance cannot admit two builds and their retained snapshots.
+    historical = json.loads(run_calculator("--distribution-version", "2").stdout)["qualification"]
+    custom = json.loads(run_calculator("--distribution-version", "3").stdout)["qualification"]
+    assert historical["assumptions"]["staffed_operator_minutes"] == 60
+    assert custom["assumptions"]["staffed_operator_minutes"] == 240
+    assert custom["assumptions"]["ohio_hours_including_teardown"] == 6
+    assert custom["assumptions"]["custom_builds"] == 2
+    for resource in ("custom_builder_ec2", "custom_canary_ec2", "custom_workspace_ec2", "custom_ami_snapshots"):
+        assert Decimal(custom["breakdown_usd"][resource]) > 0
+    assert Decimal(custom["ceiling_breakdown_usd"]["custom_ami_snapshots"]) > Decimal(custom["breakdown_usd"]["custom_ami_snapshots"])
+    assert run_calculator("--headroom-usd", historical["planning_ceiling_usd"]).returncode == 1
+    assert custom["automated_only"]["assumptions"]["custom_builds"] == 0

@@ -61,9 +61,20 @@ printf '#!/bin/sh\n' >"$assets/install.sh"
 printf '{"Statement":[]}\n' >"$support/stack-policy.json"
 printf '#!/bin/sh\n' >"$support/setup.sh"
 printf '# Fixture operator guide\n' >"$support/docs/install.md"
+guest="$scratch/guest"
+mkdir "$guest"
+printf 'fixture guest executable' >"$guest/shiftbox-agent"
+printf '0123456789abcdef0123456789abcdef' >"$guest/guest-update.pub"
+for member in shiftbox-agent.service shiftbox-start-agent install-toolchain.sh extend-devcontainer-cli.cjs code-server.env seal-image.sh; do
+  printf 'fixture %s\n' "$member" >"$guest/$member"
+done
+chmod 0755 "$guest"/{shiftbox-agent,shiftbox-start-agent,install-toolchain.sh,seal-image.sh}
 catalog_hashes='{}'
 for region in "${regions[@]}"; do
-  jq -n --arg region "$region" '{region: $region}' >"$support/catalog/$region.json"
+  jq -n --arg region "$region" --arg tag "$tag" --arg commit "$source_commit" \
+    --arg agent "$(sha256 "$guest/shiftbox-agent")" --arg key "$(sha256 "$guest/guest-update.pub")" \
+    '{builds: [{custom_data: {region: $region, guestAgentRelease: $tag, sourceRevision: $commit,
+      guestAgentSHA256: $agent, guestUpdateKeySHA256: $key}}]}'  >"$support/catalog/$region.json"
   catalog_hashes=$(jq -c --arg region "$region" --arg hash "$(sha256 "$support/catalog/$region.json")" \
     '. + {($region): $hash}' <<<"$catalog_hashes")
 done
@@ -77,6 +88,40 @@ release_assets="$scratch/release-assets"
 mkdir "$release_assets"
 cp "$assets/"* "$release_assets/"
 cp "$manifest" "$release_assets/distribution-manifest.json"
+
+source "$manifest_tool"
+for version in 1 2 3; do
+  fixture="$scratch/v$version"
+  cp -R "$release_assets" "$fixture"
+  custom='null'
+  if [ "$version" = 3 ]; then
+    printf 'fixture template for %s\n' "$tag" >"$fixture/shiftbox-workspace.pkr.hcl"
+    tar -C "$guest" -czf "$fixture/shiftbox-workspace-guest.tar.gz" \
+      shiftbox-agent guest-update.pub shiftbox-agent.service shiftbox-start-agent \
+      install-toolchain.sh extend-devcontainer-cli.cjs code-server.env seal-image.sh
+    custom=$(jq -n --arg template "$(sha256 "$fixture/shiftbox-workspace.pkr.hcl")" \
+      --arg bundle "$(sha256 "$fixture/shiftbox-workspace-guest.tar.gz")" \
+      '{template:{name:"shiftbox-workspace.pkr.hcl",sha256:$template},
+        guestBundle:{name:"shiftbox-workspace-guest.tar.gz",sha256:$bundle}}')
+  fi
+  jq -n --arg tag "$tag" --arg commit "$source_commit" --arg publisher "$publisher" \
+    --arg template "$(sha256 "$assets/shiftbox-aws-cloudformation.yaml")" --arg installer "$(sha256 "$assets/install.sh")" \
+    --arg support "$(sha256 "$assets/shiftbox-aws-support.tar.gz")" --argjson catalog "$catalog_hashes" \
+    --argjson version "$version" --argjson custom "$custom" -f "$here/tests/distribution-fixture.jq" |
+    jq "$manifest_filter"' . as $release | if .schemaVersion >= 2 then
+      .regions |= with_entries(.key as $r | .value.templateLocation.quickCreateUrl +=
+        ("&param_ReleasePins=" + (launch_pins($release; $r) | tojson | @uri))) else . end' \
+      >"$fixture/distribution-manifest.json"
+done
+
+# Each historical fixture has four assets. Only v3 binds both public build downloads.
+for version in 1 2 3; do
+  fixture="$scratch/v$version"
+  jq -e --argjson v "$version" '.schemaVersion == $v and (has("customAmi") == ($v == 3))' \
+    "$fixture/distribution-manifest.json" >/dev/null
+  count=$(find "$fixture" -type f | wc -l)
+  if [ "$version" = 3 ]; then test "$count" -eq 6; else test "$count" -eq 4; fi
+done
 
 if [ ! -x "$manifest_tool" ]; then
   printf 'Release manifest helper is missing or not executable: %s\n' "$manifest_tool" >&2
@@ -93,6 +138,42 @@ expect_ok 'verify byte checksums and all required catalog members' \
 expect_ok 'accept the fixed support layout with directory records' \
   "$manifest_tool" validate-support "$assets/shiftbox-aws-support.tar.gz"
 
+# Every supported distribution binds the exact filenames and bytes expected by its release.
+for version in 1 2 3; do
+  fixture="$scratch/v$version"
+  fixture_manifest="$fixture/distribution-manifest.json"
+  expect_ok "validate the exact v$version shape" "$manifest_tool" validate "$fixture_manifest" "$tag" "$source_commit" "$publisher"
+  expect_ok "verify the full v$version payload" "$manifest_tool" verify-assets "$fixture_manifest" "$fixture"
+done
+# v3 inherits the one-pass launch pins byte for byte from v2.
+expect_ok 'emit launch pins for v3' "$manifest_tool" launch-pins "$fixture_manifest" us-east-2
+cp "$scratch/stdout" "$scratch/v3-pins"
+"$manifest_tool" launch-pins "$scratch/v2/distribution-manifest.json" us-east-2 >"$scratch/v2-pins"
+expect_ok 'match the v2 launch pins' cmp "$scratch/v3-pins" "$scratch/v2-pins"
+
+# A normal v3 installation needs only its three checksummed core downloads.
+expect_ok 'verify v3 core downloads without fetching the custom build files' \
+  "$manifest_tool" verify-core-assets "$fixture_manifest" "$assets"
+expect_rejected 'full verification catches missing v3 build downloads' \
+  "$manifest_tool" verify-assets "$fixture_manifest" "$assets"
+# Each new download is verified independently, even when the other five files match.
+for file in shiftbox-workspace.pkr.hcl shiftbox-workspace-guest.tar.gz; do
+  cp "$fixture/$file" "$scratch/original"
+  printf 'substituted' >>"$fixture/$file"
+  expect_rejected "full verification catches substituted $file" "$manifest_tool" verify-assets "$fixture_manifest" "$fixture"
+  mv "$scratch/original" "$fixture/$file"
+done
+# Older schemas reject new fields and v3 refuses missing, extra, renamed or malformed descriptors.
+for version in 1 2; do
+  jq --slurpfile new "$fixture_manifest" '.customAmi = $new[0].customAmi' "$scratch/v$version/distribution-manifest.json" >"$mutated"
+  expect_rejected "reject v3 fields in v$version" "$manifest_tool" validate "$mutated" "$tag" "$source_commit" "$publisher"
+done
+for edit in 'del(.customAmi)' 'del(.customAmi.guestBundle)' '.customAmi.extra = {}' \
+    '.customAmi.template.name = "custom.pkr.hcl"' '.customAmi.guestBundle.sha256 |= ascii_upcase'; do
+  jq "$edit" "$fixture_manifest" >"$mutated"
+  expect_rejected "reject invalid v3 descriptor ($edit)" "$manifest_tool" validate "$mutated" "$tag" "$source_commit" "$publisher"
+done
+
 # Requested source identity and strict Git tags govern whether a candidate is eligible.
 expect_rejected 'reject another RC with the same core' \
   "$manifest_tool" validate "$manifest" v1.4.2-rc.2 "$source_commit" "$publisher"
@@ -106,7 +187,7 @@ expect_rejected 'reject an unrelated independently observed source commit' \
   "$manifest_tool" validate "$manifest" "$tag" 1111111111111111111111111111111111111111 "$publisher"
 expect_rejected 'reject a different independently approved publisher' \
   "$manifest_tool" validate "$manifest" "$tag" "$source_commit" 999988887777
-reject_manifest_edit 'reject an unknown distribution schema version' '.schemaVersion = 3'
+reject_manifest_edit 'reject an unknown distribution schema version' '.schemaVersion = 4'
 reject_manifest_edit 'reject missing release inputs from a version 2 console link' '.schemaVersion = 2'
 reject_manifest_edit 'reject a stable label in the embedded candidate field' '.candidateTag = "v1.4.2"'
 reject_manifest_edit 'reject stable as a substitute runtime compatibility identity' '.runtimeCompatibility = "v1.4.2"'
@@ -412,6 +493,91 @@ expect_ok 'bind the final draft notes to the protected RC tag during the update'
 expect_ok 'keep the exact source and four assets on the draft prerelease' \
   jq -e --arg tag "$tag" --arg source "$source_commit" \
   '.tag_name == $tag and .target_commitish == $source and .draft and .prerelease and (.assets | length) == 4' "$fixture_state"
+
+# A partial six-file upload retains its assigned ID. Anonymous downloads must reproduce each frozen byte.
+v3_dir="$scratch/v3"
+v3_json="$v3_dir/distribution-manifest.json"
+jq --arg marker "<!-- shiftbox-release manifest-sha256=$(sha256 "$v3_json") source=$source_commit -->" \
+  '.body=$marker | .assets[0].id=7654 | .assets |= .[:1]' "$partial_json" >"$fixture_state"
+expect_ok 'complete a partial six-file draft' publication_fixture prepare-draft "$tag" "$source_commit" "$v3_dir" "$scratch/notes.md"
+expect_ok 'retain pre-existing GitHub asset ID' jq -e '.assets[0].id == 7654 and (.assets|length)==6' "$fixture_state"
+expect_ok 'publish frozen six-file draft' publication_fixture finalize "$tag" "$source_commit" "$v3_dir"
+cat >"$fake_bin/curl" <<'CURL'
+#!/usr/bin/env bash
+set -eu
+while [[ $# -gt 1 ]]; do
+  case $1 in --output) out=$2; shift ;; esac
+  shift
+done
+case "$1" in
+  "https://api.github.com/repos/jflatten/ShiftBox/releases/tags/$FIXTURE_PUBLIC_TAG") cp "$RELEASE_FIXTURE_STATE" "$out" ;;
+  "https://github.com/jflatten/ShiftBox/releases/download/$FIXTURE_PUBLIC_TAG/"*) cp "$FIXTURE_PUBLIC_DIR/${1##*/}" "$out" ;;
+  *) exit 91 ;;
+esac
+CURL
+chmod +x "$fake_bin/curl"
+export FIXTURE_PUBLIC_TAG="$tag" FIXTURE_PUBLIC_DIR="$scratch/anonymous-files"
+cp -R "$v3_dir" "$FIXTURE_PUBLIC_DIR"
+expect_ok 'read back all anonymous downloads with public RC IDs' publication_fixture readback "$tag" "$source_commit" "$v3_dir"
+cp "$scratch/stdout" "$scratch/public-ids.json"
+expect_ok 'record all six public GitHub IDs and verified hashes' jq -e \
+  '.assets | length == 6 and any(.[]; .id == 7654 and (.sha256 | length) == 64)' "$scratch/public-ids.json"
+printf changed >>"$FIXTURE_PUBLIC_DIR/shiftbox-workspace.pkr.hcl"
+expect_rejected 'reject changed anonymous template download' publication_fixture readback "$tag" "$source_commit" "$v3_dir"
+rm "$FIXTURE_PUBLIC_DIR/shiftbox-workspace-guest.tar.gz"
+expect_rejected 'reject unavailable anonymous guest archive' publication_fixture readback "$tag" "$source_commit" "$v3_dir"
+
+# Each independent custom build passes with its own observations. Swapping either
+# workspace observation between individually passing runs must stop stable publication.
+for n in 2 3; do
+  jq --slurpfile p "$v3_json" --slurpfile rc "$fixture_state" --arg run "sbq-100-$n" \
+     --arg suffix "${n}0000000000000000" --arg agent "$(sha256 "$guest/shiftbox-agent")" \
+     --arg key "$(sha256 "$guest/guest-update.pub")" -f "$here/tests/custom-qualification.jq" \
+     "$qualification" >"$scratch/qualified-$n.json"
+done
+verify_custom() {
+  "$promote_tool" verify "$v3_json" "$1" "$v3_dir" "$fixture_state" v1.4.2 "$source_commit" "$publisher"
+}
+expect_ok 'accept the first independently qualified custom build' verify_custom "$scratch/qualified-2.json"
+expect_ok 'accept the second independently qualified custom build' verify_custom "$scratch/qualified-3.json"
+expect_rejected 'legacy evidence cannot promote a six-asset release' verify_custom "$qualification"
+for edit in '.customAmiBuild.workspaceImageId = $other[0].customAmiBuild.workspaceImageId' \
+  '.customAmiBuild.markerValue = $other[0].customAmiBuild.markerValue' \
+  '.customAmiBuild.custom.manifestSha256 = "wrong"' '.customAmiBuild.guestAgentRelease = "another"' \
+  '.customAmiBuild.guestAgentSHA256 = ("a"*64)' '.customAmiBuild.guestUpdateKeySHA256 = ("b"*64)' \
+  '.customAmiBuild.cleanup.snapshotsRemoved = false' 'del(.customAmiBuild.cleanup.canaryRemoved)' \
+  '.customAmiBuild.profileReloaded = false' '.customAmiBuild.custom.keyPair = .customAmiBuild.baseline.keyPair' \
+  '.candidate.assets["shiftbox-workspace.pkr.hcl"].id += 1'; do
+  jq --slurpfile other "$scratch/qualified-3.json" "$edit" "$scratch/qualified-2.json" >"$mutated"
+  expect_rejected "refuse incomplete or unrelated custom build evidence ($edit)" verify_custom "$mutated"
+done
+
+# Rehash a substituted regional catalog through the entire payload and evidence.
+# Even consistent outer digests cannot make its key agree with the downloaded agent bundle.
+(
+  altered="$scratch/altered-catalog"
+  cp -R "$v3_dir" "$altered"
+  mkdir "$altered/support"
+  tar -xzf "$altered/shiftbox-aws-support.tar.gz" -C "$altered/support"
+  catalog="$altered/support/catalog/us-west-2.json"
+  jq '.builds[0].custom_data.guestUpdateKeySHA256 = ("f"*64)' "$catalog" >"$mutated"
+  cp "$mutated" "$catalog"
+  tar -czf "$altered/shiftbox-aws-support.tar.gz" -C "$altered/support" catalog docs setup.sh stack-policy.json
+  jq --arg catalog "$(sha256 "$catalog")" --arg support "$(sha256 "$altered/shiftbox-aws-support.tar.gz")" "$manifest_filter"'
+    .regions["us-west-2"].workspaceImage.catalogSha256=$catalog | .supportAssets.sha256=$support | . as $p |
+    .regions["us-west-2"].templateLocation |= (.quickCreateUrl=release_console_url($p;"us-west-2";.url))' \
+    "$v3_json" >"$altered/distribution-manifest.json"
+  jq --slurpfile p "$altered/distribution-manifest.json" --arg hash "$(sha256 "$altered/distribution-manifest.json")" '
+    (.assets[] | select(.name=="distribution-manifest.json").digest)="sha256:"+$hash |
+    (.assets[] | select(.name=="shiftbox-aws-support.tar.gz").digest)="sha256:"+$p[0].supportAssets.sha256' \
+    "$fixture_state" >"$altered/release.json"
+  jq --slurpfile r "$altered/release.json" '.candidate.assets |= with_entries(.key as $k |
+    .value.sha256 = ($r[0].assets[] | select(.name==$k) | .digest | ltrimstr("sha256:")))' \
+    "$scratch/qualified-2.json" >"$altered/evidence.json"
+  "$manifest_tool" verify-assets "$altered/distribution-manifest.json" "$altered"
+  if "$promote_tool" verify "$altered/distribution-manifest.json" "$altered/evidence.json" "$altered" \
+      "$altered/release.json" v1.4.2 "$source_commit" "$publisher"; then exit 1; fi
+)
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

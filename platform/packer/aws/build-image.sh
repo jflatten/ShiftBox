@@ -185,6 +185,8 @@ set -- \
     "$recipe_dir"
 
 if [ "$public_flag" = true ]; then
+    # Freeze the build inputs before launching the publisher's private builder.
+    python3 "$recipe_dir/guest-bundle.py" package "$build_dir/shiftbox-workspace-guest.tar.gz" >/dev/null
     echo 'ShiftBox Packer checkpoint: recipe-validation'
     "${PACKER:-packer}" validate -evaluate-datasources=false "$@"
     echo 'ShiftBox Packer checkpoint: packer-build'

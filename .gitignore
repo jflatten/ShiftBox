@@ -58,3 +58,8 @@ Thumbs.db
 .vscode/
 playwright-report/
 test-results/
+
+# Local Python test artifacts
+__pycache__/
+*.pyc
+.pytest_cache/

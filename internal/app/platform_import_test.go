@@ -1,12 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -223,13 +225,9 @@ func TestOfficialPlatformImportPreservesBytes(t *testing.T) {
 			InstallationState: "active", InstallationID: org,
 		}, nil
 	}
-	submit := func(key string, fields map[string]any, want int) *httptest.ResponseRecorder {
+	send := func(key string, body []byte, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		body, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := httptest.NewRequest(http.MethodPost, origin+"/api/v1/admin/platform-artifacts", strings.NewReader(string(body)))
+		req := httptest.NewRequest(http.MethodPost, origin+"/api/v1/admin/platform-artifacts", bytes.NewReader(body))
 		req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", origin)
@@ -241,6 +239,14 @@ func TestOfficialPlatformImportPreservesBytes(t *testing.T) {
 			t.Fatalf("official import %q = %d %s, want %d", key, w.Code, w.Body.String(), want)
 		}
 		return w
+	}
+	submit := func(key string, fields map[string]any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return send(key, body, want)
 	}
 	request := map[string]any{"officialManifest": raw}
 	submit("member-official-import", request, http.StatusForbidden)
@@ -270,6 +276,28 @@ func TestOfficialPlatformImportPreservesBytes(t *testing.T) {
 	if err != nil || op.Status != "failed" || operationCalls != 1 {
 		t.Fatalf("failed canary = %+v, %v; attempts = %d, want durable failed status and one call", op, err, operationCalls)
 	}
+
+	// The family form sends the complete Packer manifest inside its JSON request.
+	// Confirm both the normal submission and the exact byte limit through the authorized handler.
+	t.Run("custom manifest request size", func(t *testing.T) {
+		raw, err := os.ReadFile("../../platform/packer/aws/testdata/customer-manifest.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := append([]byte(`{"amiFamily":"build-team","makeDefault":false,"manifest":`), raw...)
+		body = append(body, '}')
+		if len(body) >= 8192 {
+			t.Fatalf("rendered family request = %d bytes, want under 8192", len(body))
+		}
+		role = "member"
+		send("member-family-import", body, http.StatusForbidden)
+		role = "administrator"
+		send("rendered-family-import", body, http.StatusAccepted)
+		atLimit := append(body, bytes.Repeat([]byte(" "), 8192-len(body))...)
+		send("family-import-at-limit", atLimit, http.StatusAccepted)
+		send("family-import-too-large", append(atLimit, ' '), http.StatusRequestEntityTooLarge)
+	})
+
 }
 
 func officialImportFixture(t *testing.T) (string, *release.OfficialEC2Image) {

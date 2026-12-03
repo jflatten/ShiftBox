@@ -1,3 +1,4 @@
+param([switch]$BuildInstallers)
 $ErrorActionPreference = 'Stop'
 
 # Controller-specific and portable installers both carry an explicit configuration.
@@ -72,5 +73,22 @@ if ($maintenance -notmatch '(?s)if IsAdmin then StopInstalledRunner\(Helper\).*?
 }
 if (!$uninstall.Contains('usUninstall') -or !$uninstall.Contains("'maintenance uninstall'") -or !$uninstall.Contains('Abort')) {
     throw 'Uninstall must retain the installed helper when cleanup is unsuccessful.'
+}
+# A clean checkout on hosted Windows must produce real unsigned installers of both
+# architectures without a certificate, including when the output path has spaces.
+if ($BuildInstallers) {
+    $revision = (git -C "$PSScriptRoot/../../.." rev-parse HEAD).Trim()
+    $out = Join-Path ([IO.Path]::GetTempPath()) ("ShiftBox installers " + [guid]::NewGuid())
+    try {
+        foreach ($arch in 'x64', 'arm64') {
+            & "$PSScriptRoot/package.ps1" -Version 1.0.0 -Architecture $arch -SourceRevision $revision -OutputDirectory $out -Unsigned
+            $file = Join-Path $out "ShiftBox-Local-Helper-windows-$arch.exe"
+            if ((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'NotSigned') {
+                throw "Expected an unsigned $arch installer."
+            }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force -Recurse }
+    }
 }
 Write-Output 'Windows helper packaging gates passed.'

@@ -28,6 +28,9 @@ head -c 150 "$installer" | bash -s -- > "$test_dir/truncated" 2>&1 || true
 test ! -s "$AWS_TEST_TRACE"
 # shellcheck disable=SC1090
 source "$installer"
+# The published installer embeds these release validators.
+# shellcheck source=platform/release/manifest.sh
+source "$root/platform/release/manifest.sh"
 test ! -s "$AWS_TEST_TRACE"
 
 reject() {
@@ -181,6 +184,72 @@ release_fixture v1.2.3 false true
 reject install_release v1.2.3 "$test_dir/release.json"
 printf '{"message":"Not Found"}\n' > "$test_dir/release.json"
 reject install_release '' "$test_dir/release.json"
+
+# Fetch each supported inventory from an offline release. The build downloads exist
+# only in metadata, so an attempted fetch of either optional file fails the installation.
+(
+    tag=v1.2.3-rc.4
+    commit=0123456789abcdef0123456789abcdef01234567
+    publisher=111122223333
+    core="$test_dir/core"
+    api="$test_dir/github-release.json"
+    mkdir -p "$core" "$test_dir/support/catalog" "$test_dir/support/docs"
+    printf 'Resources: {}\n' >"$core/shiftbox-aws-cloudformation.yaml"
+    printf '#!/bin/sh\n' >"$core/install.sh"
+    touch "$test_dir/support/docs/install.md" "$test_dir/support/setup.sh" "$test_dir/support/stack-policy.json"
+    hashes='{}'
+    for region in us-east-1 us-east-2 us-west-1 us-west-2; do
+        printf '{"region":"%s"}\n' "$region" >"$test_dir/support/catalog/$region.json"
+        hashes=$(jq --arg r "$region" --arg h "$(manifest_sha256 "$test_dir/support/catalog/$region.json")" \
+            '. + {($r):$h}' <<<"$hashes")
+    done
+    tar -czf "$core/shiftbox-aws-support.tar.gz" -C "$test_dir/support" catalog docs setup.sh stack-policy.json
+    install_tag_commit() { printf '%s\n' "$commit"; }
+    install_fetch() {
+        case "$1" in
+            https://api.github.com/*) cp "$api" "$2" ;;
+            https://github.com/*/releases/download/*) cp "$core/${1##*/}" "$2" ;;
+            *.s3.us-east-2.amazonaws.com/*) cp "$core/shiftbox-aws-cloudformation.yaml" "$2" ;;
+            *) return 1 ;;
+        esac
+    }
+    manifest="$core/distribution-manifest.json"
+    release_fixture "$tag" true false
+    for version in 1 2 3; do
+        jq -n --arg tag "$tag" --arg commit "$commit" --arg publisher "$publisher" \
+          --arg template "$(manifest_sha256 "$core/shiftbox-aws-cloudformation.yaml")" \
+          --arg installer "$(manifest_sha256 "$core/install.sh")" --arg support "$(manifest_sha256 "$core/shiftbox-aws-support.tar.gz")" \
+          --argjson catalog "$hashes" --argjson version "$version" \
+          --argjson custom "$(jq -n '{template:{name:"shiftbox-workspace.pkr.hcl",sha256:("a"*64)},
+            guestBundle:{name:"shiftbox-workspace-guest.tar.gz",sha256:("b"*64)}}')" \
+          -f "$root/platform/release/tests/distribution-fixture.jq" |
+          jq "$manifest_filter"' . as $release | .regions |= with_entries(.key as $r |
+            .value.templateLocation.quickCreateUrl = release_console_url($release; $r; .value.templateLocation.url))' >"$manifest"
+        jq --slurpfile m "$manifest" --arg hash "$(manifest_sha256 "$manifest")" "$manifest_filter"'
+          .assets = ($m[0] | release_assets + [{name:"distribution-manifest.json",sha256:$hash}] | to_entries |
+            map({id:(1000+.key), name:.value.name, state:"uploaded", digest:("sha256:"+.value.sha256)}))' \
+          "$test_dir/release.json" >"$api"
+        install_dir="$test_dir/install-v$version"
+        mkdir "$install_dir"
+        test "$(install_artifacts "$tag" us-east-2 "$publisher" "$install_dir")" = "$tag"
+        if [ "$version" -ge 2 ]; then
+            # Development renders identical regional inputs from the downloaded core files.
+            "$root/platform/development/render-aws.sh" "$install_dir" "$test_dir/rendered-v$version" >/dev/null
+            "$root/platform/release/manifest.sh" launch-pins "$manifest" us-east-2 >"$test_dir/expected-pins"
+            cmp "$test_dir/expected-pins" "$test_dir/rendered-v$version/release-pins.json"
+        fi
+    done
+    cp "$api" "$test_dir/original-api"
+    # Reject a substituted descriptor or manifest digest, an incomplete upload, and either wrong inventory.
+    for edit in '(.assets[] | select(.name=="shiftbox-workspace-guest.tar.gz").digest) = ("sha256:"+("c"*64))' \
+      '(.assets[] | select(.name=="distribution-manifest.json").digest) = ("sha256:"+("c"*64))' \
+      '.assets[0].state = "open"' '.assets |= map(select(.name != "shiftbox-workspace.pkr.hcl"))' \
+      '.assets |= map(select(.name | startswith("shiftbox-workspace") | not))' \
+      '.assets += [{id:901,name:"unexpected"}]'; do
+        jq "$edit" "$test_dir/original-api" >"$api"
+        reject install_artifacts "$tag" us-east-2 "$publisher" "$install_dir"
+    done
+)
 
 preview_fixture() {
     jq -n --arg action "$1" --arg replacement "$2" '

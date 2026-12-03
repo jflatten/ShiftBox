@@ -39,10 +39,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: bash platform/development/main-test.sh source
-      - name: Require the protected Windows signer
-        env:
-          SIGNING_RUNNER: ${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}
-        run: test -n "$SIGNING_RUNNER" || { echo 'Configure SHIFTBOX_WINDOWS_SIGNING_RUNNER for private helper signing.' >&2; exit 1; }
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
@@ -63,8 +59,8 @@ jobs:
     if: >-
       github.repository == 'jflatten/ShiftBox' && github.repository_id == '1457179716' &&
       github.ref == 'refs/heads/main' && github.actor_id == '11561330' &&
-      github.triggering_actor == 'jflatten' && vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER != ''
-    runs-on: [self-hosted, Windows, "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+      github.triggering_actor == 'jflatten'
+    runs-on: windows-2022
     environment: aws-testing
     timeout-minutes: 40
     permissions:
@@ -86,17 +82,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build and verify both signed Windows installers
+      - name: Build both unsigned Windows installers
         shell: pwsh
-        env:
-          SHIFTBOX_WINDOWS_PUBLISHER: ${{ vars.SHIFTBOX_WINDOWS_PUBLISHER }}
-          SHIFTBOX_WINDOWS_CERT_THUMBPRINT: ${{ vars.SHIFTBOX_WINDOWS_CERT_THUMBPRINT }}
-          SHIFTBOX_WINDOWS_TIMESTAMP_URL: ${{ vars.SHIFTBOX_WINDOWS_TIMESTAMP_URL }}
         run: |
           $output = Join-Path $env:RUNNER_TEMP "shiftbox-helper-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $version = "0.0.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
           foreach ($arch in 'x64', 'arm64') {
-            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:GITHUB_SHA
+            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:GITHUB_SHA -Unsigned
           }
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:

@@ -31,6 +31,8 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "$url" in
+    https://github.com/jflatten/ShiftBox/releases/download/v1.4.2-rc.1/shiftbox-workspace-guest.tar.gz)
+        cp "$PROOF_TEST/public-bundle" "$destination" ;;
     https://ghcr.io/token*) printf '{"token":"anonymous.fixture"}\n' >"$destination" ;;
     https://ghcr.io/v2/jflatten/shiftbox/manifests/*) cp "$PROOF_TEST/oci-manifest.json" "$destination" ;;
     https://ghcr.io/v2/jflatten/shiftbox/blobs/*) cp "$PROOF_TEST/oci-config.json" "$destination" ;;
@@ -83,4 +85,39 @@ if TEST_WITHDRAWN=us-west-1 verify >"$PROOF_TEST/reject.log" 2>&1; then exit 1; 
 if TEST_DEPRECATED=us-east-1 verify >"$PROOF_TEST/reject.log" 2>&1; then exit 1; fi
 if TEST_HOSTED_DRIFT=us-east-2 verify >"$PROOF_TEST/reject.log" 2>&1; then exit 1; fi
 if TEST_PUBLISHER=555544443333 verify >"$PROOF_TEST/reject.log" 2>&1; then exit 1; fi
+# Replaying a different candidate's staffed run or a cancelled cleanup cannot authorize this release.
+cat >"$PROOF_TEST/bin/gh" <<'GH'
+#!/usr/bin/env bash
+set -eu
+case "${!#}" in
+  */actions/runs/123/attempts/2) printf '{"path":".github/workflows/qualify-aws.yml","event":"workflow_dispatch","head_branch":"main","conclusion":"success","run_attempt":2}' ;;
+  */actions/runs/123/attempts/2/jobs*) jq -n --arg candidate "${FIXTURE_STAFFED_TAG:-v1.4.2-rc.1}" --arg cleanup "${FIXTURE_CLEANUP:-success}" '
+    [{jobs:[{name:"qualify",conclusion:"success",steps:[{name:("Read back staffed candidate "+$candidate),conclusion:"success"}]},
+      {name:"cleanup",conclusion:$cleanup}]}]' ;;
+  *) exit 91 ;;
+esac
+GH
+chmod +x "$PROOF_TEST/bin/gh"
+jq -n '{candidate:{tag:"v1.4.2-rc.1"}, customAmiBuild:{run:"sbq-123-2"}}' >"$PROOF_TEST/reviewed.json"
+verify_run() { "$here/publish.sh" verify-staffed-run "$PROOF_TEST/reviewed.json"; }
+verify_run
+if FIXTURE_CLEANUP=cancelled verify_run; then exit 1; fi
+if FIXTURE_STAFFED_TAG=v1.4.2-rc.2 verify_run; then exit 1; fi
+
+# Stable has new asset IDs but its pristine recipe still downloads the identical qualified RC archive.
+recipe=shiftbox-workspace.pkr.hcl
+bundle=shiftbox-workspace-guest.tar.gz
+printf 'downloaded candidate bytes' >"$PROOF_TEST/$bundle"
+cp "$PROOF_TEST/$bundle" "$PROOF_TEST/public-bundle"
+printf "curl -o guest.partial 'https://github.com/jflatten/ShiftBox/releases/download/v1.4.2-rc.1/%s'\n" "$bundle" >"$PROOF_TEST/$recipe"
+jq --arg hcl "$(manifest_sha256 "$PROOF_TEST/$recipe")" --arg archive "$(manifest_sha256 "$PROOF_TEST/$bundle")" \
+  '.schemaVersion=3 | .customAmi={template:{name:"shiftbox-workspace.pkr.hcl",sha256:$hcl},
+  guestBundle:{name:"shiftbox-workspace-guest.tar.gz",sha256:$archive}}' "$PROOF_TEST/distribution.json" >"$PROOF_TEST/distribution-manifest.json"
+check_bundle() { "$here/publish.sh" verify-pinned-bundle "$PROOF_TEST"; }
+check_bundle
+printf 'substituted' >>"$PROOF_TEST/public-bundle"
+if check_bundle; then echo 'Accepted substituted RC bundle' >&2; exit 1; fi
+cp "$PROOF_TEST/$bundle" "$PROOF_TEST/public-bundle"
+sed -i.bak 's/v1.4.2-rc.1/latest/' "$PROOF_TEST/$recipe"
+if check_bundle; then echo 'Accepted a rewritten stable recipe' >&2; exit 1; fi
 printf 'Read-only stable promotion preflight fixtures passed.\n'

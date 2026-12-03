@@ -1,5 +1,5 @@
 #!/bin/sh
-# Verify the mounted installer supports drag-to-Applications and carries the signed app.
+# Verify the mounted installer supports drag-to-Applications and carries the ad-hoc sealed app.
 set -eu
 umask 077
 packaging=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -31,6 +31,8 @@ mount_installer() {
     test "$(readlink "$mount/Applications")" = /Applications
     bless --info "$mount" | grep -Eq '^finderinfo\[2\]: +2 =>'
     codesign --verify --deep --strict "$mount/ShiftBox Local Helper.app"
+    # Both distributed disk images must contain an app sealed without a publisher certificate.
+    codesign -dvv "$mount/ShiftBox Local Helper.app" 2>&1 | grep -Fq 'Signature=adhoc'
 }
 
 mount_installer "$tmp"
@@ -42,7 +44,6 @@ test "$(plutil -extract LSUIElement raw "$plist")" = true
 test "$(plutil -extract origin raw "$app/Contents/Resources/shiftbox-helper.json")" = "$origin"
 test -s "$app/Contents/Resources/ShiftBox.icns"
 test -x "$app/Contents/MacOS/shiftbox-helper"
-codesign -dvv "$app" 2>&1 | grep -Fq 'Signature=adhoc'
 hdiutil detach "$mount" -quiet
 mounted=false
 

@@ -126,16 +126,16 @@ are for retained schema 1 development baselines.
 `shiftbox-development`, managed in [development-registry](../terraform/development-registry/main.tf).
 The builder fences the account with STS, uses a temporary Docker credential
 directory, pushes an immutable `dev-*` tag, and returns the exact digest URI.
-Run the builder on macOS so it can sign and package the helper. Pass the
+Run the builder on macOS to package the helper. Pass the
 stack's management HTTPS origin as the second argument to prefill it in the
 helper. Without that argument, the image includes the portable helper, which
 prompts for the URL on first launch.
 For a controller-specific Windows build, pass `-ControllerOrigin "$management_origin"`
-to `platform/helper/windows/package.ps1` for both architectures before signing.
+and `-Unsigned` to `platform/helper/windows/package.ps1` for both architectures.
 This packages the same HTTPS origin used for the Mac build. Omit the argument
 for a portable Windows release.
 Set `SHIFTBOX_WINDOWS_HELPER_DIR` to the protected handoff containing both
-signed Windows installers, their two entries in `SHA256SUMS`, and the full
+Windows installers, their two entries in `SHA256SUMS`, and the full
 commit SHA in `SOURCE_REVISION`. The builder verifies those inputs and packages
 the Mac helper from the same commit. The controller and UI use the current checkout.
 Use the running stack’s guest compatibility version. The pinned private image URI identifies the development build.

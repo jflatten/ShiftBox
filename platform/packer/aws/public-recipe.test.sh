@@ -7,6 +7,12 @@ trap 'rm -rf -- "$test_dir"' EXIT
 fixture="$test_dir/source"
 mkdir -p "$fixture/platform/packer/aws" "$test_dir/bin"
 cp "$recipe/build-image.sh" "$fixture/platform/packer/aws/build-image.sh"
+# The publisher fixtures use the same reviewed inputs as the source checkout.
+mkdir -p "$fixture/platform/guest"
+cp "$recipe/../../guest/shiftbox-agent.service" "$recipe/../../guest/shiftbox-start-agent" "$fixture/platform/guest/"
+cp "$recipe/../install-toolchain.sh" "$recipe/../extend-devcontainer-cli.cjs" "$recipe/../code-server.env" "$fixture/platform/packer/"
+cp "$recipe/seal-image.sh" "$fixture/platform/packer/aws/"
+cp "$recipe/guest-bundle.py" "$fixture/platform/packer/aws/"
 printf '.cache/\n' > "$fixture/.gitignore"
 git -C "$fixture" init -q
 git -C "$fixture" add .
@@ -119,6 +125,77 @@ build valid 1
 grep -Fq -- '-var public_build=true' "$FIXTURE_TRACE"
 grep -Fq -- "-var publisher_account_id=$FIXTURE_ACCOUNT" "$FIXTURE_TRACE"
 grep -Fq "AMI provenance manifest:" "$test_dir/build.out"
+
+# Public builds package the exact compiled agent, key and six reviewed recipe inputs.
+manifest=$(sed -n 's/^AMI provenance manifest: //p' "$test_dir/build.out")
+bundle="$(dirname "$manifest")/shiftbox-workspace-guest.tar.gz"
+python3 - "$bundle" "$manifest" "$fixture/platform" "$test_dir" <<'BUNDLE'
+import hashlib
+import json
+import subprocess
+import sys
+import tarfile
+from io import BytesIO
+from pathlib import Path
+
+bundle, manifest, platform, scratch = map(Path, sys.argv[1:])
+packer = platform / "packer"
+files = [
+    manifest.parent / "shiftbox-agent", scratch / "key.pub",
+    platform / "guest/shiftbox-agent.service", platform / "guest/shiftbox-start-agent",
+    packer / "install-toolchain.sh", packer / "extend-devcontainer-cli.cjs",
+    packer / "code-server.env", packer / "aws/seal-image.sh",
+]
+expected = {path.name: path.read_bytes() for path in files}
+expected["guest-update.pub"] = expected.pop("key.pub")
+metadata = json.loads(manifest.read_bytes())["builds"][0]["custom_data"]
+for name, field in [("shiftbox-agent", "guestAgentSHA256"), ("guest-update.pub", "guestUpdateKeySHA256")]:
+    assert hashlib.sha256(expected[name]).hexdigest() == metadata[field]
+# Candidate assembly consumes the same four fingerprint calculations as the official catalog.
+def digest(name):
+    return hashlib.sha256(expected[name]).hexdigest()
+
+
+toolchain = digest("install-toolchain.sh") + ":" + digest("extend-devcontainer-cli.cjs")
+observed = subprocess.check_output([sys.executable, packer / "aws/guest-bundle.py", "verify", bundle])
+assert json.loads(observed) == {
+    "guestAgentSHA256": metadata["guestAgentSHA256"], "guestUpdateKeySHA256": metadata["guestUpdateKeySHA256"],
+    "toolchainRecipeSHA256": hashlib.sha256(toolchain.encode()).hexdigest(), "codeServerRecipeSHA256": digest("code-server.env"),
+}
+with tarfile.open(bundle, "r:gz") as archive:
+    assert archive.getnames() == sorted(expected)
+    for member in archive:
+        assert member.isreg() and member.uid == member.gid == member.mtime == 0
+        assert archive.extractfile(member).read() == expected[member.name]
+
+# Replay a damaged handoff, including ambiguous duplicate and traversal member names.
+for case in ("missing", "extra", "duplicate", "unsafe", "symlink", "directory"):
+    with tarfile.open(scratch / f"{case}.tar.gz", "w:gz") as archive:
+        for name, data in expected.items():
+            if case == "missing" and name == "shiftbox-agent":
+                continue
+            member = tarfile.TarInfo(name)
+            member.mode = 0o755 if name in {"shiftbox-agent", "shiftbox-start-agent", "install-toolchain.sh", "seal-image.sh"} else 0o644
+            member.size = len(data)
+            archive.addfile(member, BytesIO(data))
+        if case != "missing":
+            member = tarfile.TarInfo({"duplicate": "shiftbox-agent", "unsafe": "../outside"}.get(case, "other"))
+            if case == "symlink":
+                member.type, member.linkname = tarfile.SYMTYPE, "guest-update.pub"
+            if case == "directory":
+                member.type = tarfile.DIRTYPE
+            archive.addfile(member)
+BUNDLE
+for case in missing extra duplicate unsafe symlink directory; do
+    if python3 "$recipe/guest-bundle.py" verify "$test_dir/$case.tar.gz" >/dev/null 2>&1; then
+        echo "Invalid guest archive accepted ($case)." >&2
+        exit 1
+    fi
+done
+# Repeated builds from identical inputs must hand the publisher byte-identical archives.
+build valid 1
+second_manifest=$(sed -n 's/^AMI provenance manifest: //p' "$test_dir/build.out")
+cmp "$bundle" "$(dirname "$second_manifest")/shiftbox-workspace-guest.tar.gz"
 
 # Static Packer validation runs before build and a failed recipe never launches a guest.
 test "$(grep '^PACKER ' "$FIXTURE_TRACE" | awk '{print $2}' | paste -sd ' ' -)" = 'validate build'

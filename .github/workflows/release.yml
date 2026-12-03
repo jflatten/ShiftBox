@@ -128,9 +128,7 @@ jobs:
           SOURCE_AMI: ${{ vars.SHIFTBOX_RELEASE_SOURCE_AMI }}
           CLEANUP_ENABLED: ${{ vars.SHIFTBOX_RELEASE_CLEANUP_ENABLED }}
           TEMPLATE_ROLE: ${{ vars.SHIFTBOX_RELEASE_TEMPLATE_ROLE_ARN }}
-          SIGNING_RUNNER: ${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}
         run: |
-          test -n "$SIGNING_RUNNER" || { echo 'Configure SHIFTBOX_WINDOWS_SIGNING_RUNNER for protected candidate signing.' >&2; exit 1; }
           [[ "$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
           role_prefix="arn:aws:iam::$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID:role/"
           if [[ -z "$SHARE_HANDOFF" ]]; then
@@ -240,7 +238,9 @@ jobs:
         id: upload
         with:
           name: ami-build-${{ needs.preflight.outputs.tag }}
-          path: ${{ runner.temp }}/packer.json
+          path: |
+            ${{ runner.temp }}/packer.json
+            ${{ runner.temp }}/shiftbox-workspace-guest.tar.gz
           if-no-files-found: error
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         if: always() && steps.control.outcome == 'success'
@@ -473,12 +473,12 @@ jobs:
           if-no-files-found: error
 
   candidate-helper-windows:
-    name: Sign the native Windows helpers
+    name: Package the native Windows helpers
     needs: [preflight, approve-release, candidate-setup]
     if: >-
       needs.approve-release.result == 'success' && needs.candidate-setup.result == 'success' &&
       needs.preflight.outputs.channel == 'rc' && needs.candidate-setup.outputs.assets == ''
-    runs-on: [self-hosted, Windows, "${{ vars.SHIFTBOX_WINDOWS_SIGNING_RUNNER }}"]
+    runs-on: windows-2022
     environment: aws-release-candidate
     timeout-minutes: 40
     permissions:
@@ -495,20 +495,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Package and verify both signed installers
+      - name: Build both unsigned Windows installers
         shell: pwsh
         env:
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
-          SHIFTBOX_WINDOWS_PUBLISHER: ${{ vars.SHIFTBOX_WINDOWS_PUBLISHER }}
-          SHIFTBOX_WINDOWS_CERT_THUMBPRINT: ${{ vars.SHIFTBOX_WINDOWS_CERT_THUMBPRINT }}
-          SHIFTBOX_WINDOWS_TIMESTAMP_URL: ${{ vars.SHIFTBOX_WINDOWS_TIMESTAMP_URL }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:RELEASE_TAG.TrimStart('v').Replace('-rc.', '.')
           foreach ($arch in 'x64', 'arm64') {
             $output = Join-Path $env:RUNNER_TEMP "windows-helper-$arch"
-            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:SOURCE_COMMIT
+            ./platform/helper/windows/package.ps1 -Version $version -Architecture $arch -OutputDirectory $output -SourceRevision $env:SOURCE_COMMIT -Unsigned
             $filename = "ShiftBox-Local-Helper-windows-$arch.exe"
             $hash = (Get-FileHash -LiteralPath (Join-Path $output $filename) -Algorithm SHA256).Hash.ToLowerInvariant()
             [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS'), "$hash  $filename`n")
@@ -555,7 +552,6 @@ jobs:
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
       GH_TOKEN: ${{ github.token }}
-      SHARE_ARTIFACT: ${{ needs.candidate-setup.outputs.share || needs.candidate-ami-share.outputs.artifact }}
       MACOS_ARTIFACT: ${{ needs.candidate-helper.outputs.artifact }}
       X64_ARTIFACT: ${{ needs.candidate-helper-windows.outputs.x64 }}
       ARM64_ARTIFACT: ${{ needs.candidate-helper-windows.outputs.arm64 }}
@@ -572,7 +568,12 @@ jobs:
             jq -er --arg tag "$RELEASE_TAG" -f platform/release/candidate-handoffs.jq)
           assets=$(sed -n 's/^assets=//p' <<< "$handoffs")
           if [[ -z "$assets" ]]; then
-            for id in "$SHARE_ARTIFACT" "$MACOS_ARTIFACT" "$X64_ARTIFACT" "$ARM64_ARTIFACT"; do
+            for phase in build share; do
+              id=$(sed -n "s/^$phase=//p" <<< "$handoffs")
+              [[ "$id" =~ ^[1-9][0-9]*$ ]]
+              printf '%s=%s\n' "$phase" "$id" >> "$GITHUB_OUTPUT"
+            done
+            for id in "$MACOS_ARTIFACT" "$X64_ARTIFACT" "$ARM64_ARTIFACT"; do
               [[ "$id" =~ ^[1-9][0-9]*$ ]]
             done
           fi
@@ -587,13 +588,18 @@ jobs:
         run: |
           stage="$RUNNER_TEMP/candidate/assets"
           platform/release/manifest.sh validate "$stage/distribution-manifest.json" "$RELEASE_TAG" "$SOURCE_COMMIT" "$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID"
-          jq -e '.schemaVersion == 2' "$stage/distribution-manifest.json" >/dev/null
+          jq -e '.schemaVersion == 3' "$stage/distribution-manifest.json" >/dev/null
           platform/release/manifest.sh verify-assets "$stage/distribution-manifest.json" "$stage"
           git show "$SOURCE_COMMIT:platform/cloudformation/aws/template.yaml" | cmp - "$stage/shiftbox-aws-cloudformation.yaml"
       - uses: actions/download-artifact@v8.0.2
         if: steps.restore.outputs.assets == ''
         with:
-          artifact-ids: ${{ needs.candidate-setup.outputs.share || needs.candidate-ami-share.outputs.artifact }}
+          artifact-ids: ${{ steps.restore.outputs.build }}
+          path: ${{ runner.temp }}/candidate/ohio
+      - uses: actions/download-artifact@v8.0.2
+        if: steps.restore.outputs.assets == ''
+        with:
+          artifact-ids: ${{ steps.restore.outputs.share }}
           path: ${{ runner.temp }}/candidate/amis
       - name: Prepare CloudFormation validation tools and bucket pins
         if: steps.restore.outputs.assets == ''
@@ -678,7 +684,7 @@ jobs:
           jq -n --arg tag "$RELEASE_TAG" --arg source "$SOURCE_COMMIT" --arg publisher "$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID" \
             --arg image "$image" --arg digest "$digest" --arg postgres "$POSTGRES_IMAGE" \
             --argjson hosts "$HOST_AMIS" --slurpfile workspace "$RUNNER_TEMP/candidate/amis/workspace-images.json" '
-            {schemaVersion:2,candidateTag:$tag,sourceCommit:$source,runtimeCompatibility:$tag,publisherAccountId:$publisher,
+            {schemaVersion:3,candidateTag:$tag,sourceCommit:$source,runtimeCompatibility:$tag,publisherAccountId:$publisher,
               controller:{repository:$image,digest:$digest,platform:"linux/amd64"},postgresImage:$postgres,
               regions:($hosts | with_entries(.key as $region | .value = {hostAmiId:.value,workspaceImage:$workspace[0][$region]}))}
           ' > "$RUNNER_TEMP/candidate/pins.json"
@@ -693,7 +699,7 @@ jobs:
         if: steps.restore.outputs.assets == ''
         run: |
           stage="$RUNNER_TEMP/candidate"
-          platform/release/build-candidate.sh prepare "$stage/pins.json" "$stage/amis/catalog" docs/site "$stage/assets"
+          platform/release/build-candidate.sh prepare "$stage/pins.json" "$stage/amis/catalog" docs/site "$stage/assets" "$stage/ohio"
           git show "$SOURCE_COMMIT:platform/cloudformation/aws/template.yaml" | cmp - "$stage/assets/shiftbox-aws-cloudformation.yaml"
           cfn-lint --regions us-east-1 us-east-2 us-west-1 us-west-2 -- "$stage/assets/shiftbox-aws-cloudformation.yaml"
           cfn-guard validate --rules platform/cloudformation/aws/shiftbox.guard --data "$stage/assets/shiftbox-aws-cloudformation.yaml"
@@ -705,7 +711,13 @@ jobs:
         if: steps.restore.outputs.assets == ''
         with:
           name: release-assets-${{ needs.preflight.outputs.tag }}
-          path: ${{ runner.temp }}/candidate/assets/
+          path: |
+            ${{ runner.temp }}/candidate/assets/distribution-manifest.json
+            ${{ runner.temp }}/candidate/assets/install.sh
+            ${{ runner.temp }}/candidate/assets/shiftbox-aws-cloudformation.yaml
+            ${{ runner.temp }}/candidate/assets/shiftbox-aws-support.tar.gz
+            ${{ runner.temp }}/candidate/assets/shiftbox-workspace.pkr.hcl
+            ${{ runner.temp }}/candidate/assets/shiftbox-workspace-guest.tar.gz
           if-no-files-found: error
       - name: Recheck the frozen template versions
         run: |
@@ -767,12 +779,20 @@ jobs:
           git show "$qualification:platform/manifests/qualification/$candidate.json" > "$RUNNER_TEMP/qualification.json"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$candidate" > "$RUNNER_TEMP/rc-release.json"
           mkdir -p "$RUNNER_TEMP/stable-assets"
-          gh release download "$candidate" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/stable-assets" \
-            --pattern distribution-manifest.json --pattern install.sh --pattern shiftbox-aws-cloudformation.yaml \
-            --pattern shiftbox-aws-support.tar.gz
+          # Admit only the known fixed public filenames before fetching the manifest.
+          source platform/release/manifest.sh
+          names=$(jq -er "$manifest_filter"' [.assets[].name] | sort |
+            select(. == asset_names(1) or . == asset_names(3)) | .[]' "$RUNNER_TEMP/rc-release.json")
+          patterns=()
+          while IFS= read -r name; do patterns+=(--pattern "$name"); done <<<"$names"
+          gh release download "$candidate" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/stable-assets" "${patterns[@]}"
           platform/release/promote.sh verify "$RUNNER_TEMP/stable-assets/distribution-manifest.json" \
             "$RUNNER_TEMP/qualification.json" "$RUNNER_TEMP/stable-assets" "$RUNNER_TEMP/rc-release.json" \
             "$RELEASE_TAG" "$SOURCE_COMMIT" "$SHIFTBOX_RELEASE_PUBLISHER_ACCOUNT_ID"
+          if [[ $(jq -r .schemaVersion "$RUNNER_TEMP/stable-assets/distribution-manifest.json") == 3 ]]; then
+            platform/release/publish.sh verify-staffed-run "$RUNNER_TEMP/qualification.json"
+            platform/release/publish.sh verify-pinned-bundle "$RUNNER_TEMP/stable-assets"
+          fi
       - uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
           role-to-assume: ${{ vars.SHIFTBOX_RELEASE_VERIFY_ROLE_ARN }}
@@ -831,6 +851,11 @@ jobs:
             "- [Launch in \(.key)](\(.value.templateLocation.quickCreateUrl))"),
             "\nTemplate SHA-256: `\(.template.sha256)`\n",
             "Controller: `\(.controller.repository)@\(.controller.digest)`\n"' "$stage/distribution-manifest.json" > "$notes"
-          cat platform/release/release-notes.md >> "$notes"
+          if [[ $(jq -r .schemaVersion "$stage/distribution-manifest.json") == 3 ]]; then
+            sed "s/@RELEASE_TAG@/$RELEASE_TAG/g" platform/release/release-notes.md >> "$notes"
+          else
+            sed '/@RELEASE_TAG@/d' platform/release/release-notes.md >> "$notes"
+          fi
           platform/release/publish.sh prepare-draft "$RELEASE_TAG" "$SOURCE_COMMIT" "$stage" "$notes"
           platform/release/publish.sh finalize "$RELEASE_TAG" "$SOURCE_COMMIT" "$stage"
+          platform/release/publish.sh readback "$RELEASE_TAG" "$SOURCE_COMMIT" "$stage" >> "$GITHUB_STEP_SUMMARY"

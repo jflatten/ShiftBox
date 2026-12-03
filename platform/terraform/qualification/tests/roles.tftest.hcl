@@ -103,3 +103,20 @@ run "rejects_publisher" {
 
   expect_failures = [var.testing_account_id]
 }
+
+# Interrupted customer builds can only be removed in Ohio under the qualification build and stack tags.
+run "customer_build_cleanup" {
+  command = plan
+
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_role_policy.cleanup.policy).Statement : s if s.Sid == "DeleteOwnedCustomerBuilds" &&
+      toset(s.Action) == toset(["ec2:DeleteVolume", "ec2:DeleteSnapshot", "ec2:DeregisterImage", "ec2:DeleteKeyPair", "ec2:TerminateInstances"]) &&
+      s.Condition.StringEquals["aws:ResourceTag/shiftbox-project"] == "shiftbox" &&
+      s.Condition.StringLike["aws:ResourceTag/shiftbox-cluster-name"] == "sbq-*-*" &&
+      toset(s.Condition.StringLike["aws:ResourceTag/shiftbox-build-id"]) == toset(["baseline-sbq-*-*", "custom-sbq-*-*"]) &&
+      alltrue([for arn in s.Resource : startswith(arn, "arn:aws:ec2:us-east-2:")])
+    ]) == 1
+    error_message = "Build cleanup must enforce run ownership and the Ohio Region."
+  }
+}

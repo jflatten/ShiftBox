@@ -81,15 +81,18 @@ def regional_probes(hours):
     }
 
 
-def ohio_stack(staffed, buffered):
+def ohio_stack(staffed, buffered, custom):
     """Use the checked-in topology and price recovery as a scoped private target."""
-    hours = D(2 if staffed else 1)
+    hours = D(6 if custom else 2 if staffed else 1)
     if buffered:
         hours += 2
     # The recovery target adds one hour of t3.medium and one 32 GiB disk. It
     # may run after the workspace stops to avoid raising the vCPU requirement.
     recovery_hours = D(1 if staffed else 0)
     workspace_hours = hours if staffed else D(0)
+    if custom:
+        # The two one-hour builders, canary, workspace, and recovery run in sequence.
+        workspace_hours = D(1)
     t3_hours = hours + workspace_hours + recovery_hours
     disk_gib_hours = (
         (30 + 32 + OCI_IMAGE_CACHE_GIB) * hours
@@ -99,7 +102,25 @@ def ohio_stack(staffed, buffered):
     # and recovery volumes if destruction is delayed after stack deletion.
     storage_tail = 24 if buffered else 0
     disk_gib_hours += 32 * (3 if staffed else 1) * storage_tail
+    custom_items = {}
+    if custom:
+        orphan_hours = D(2 if buffered else 0)
+        builder_hours = 2 * (1 + orphan_hours)
+        canary_hours = D("0.5") + orphan_hours
+        custom_workspace_hours = D("0.5") + orphan_hours
+        extra_hours = builder_hours + canary_hours + custom_workspace_hours
+        t3_hours += extra_hours
+        disk_gib_hours += 32 * (extra_hours + 4 * storage_tail)
+        custom_items = {
+            "custom_builder_ec2": builder_hours * T3_MEDIUM[OHIO],
+            "custom_canary_ec2": canary_hours * T3_MEDIUM[OHIO],
+            "custom_workspace_ec2": custom_workspace_hours * T3_MEDIUM[OHIO],
+            "custom_ami_snapshots": 2 * 32 * (hours + storage_tail) * SNAPSHOTS[OHIO] / MONTH_HOURS,
+        }
     egress_gib = D(20 if buffered else (5 if staffed else 2))
+    if custom:
+        # The two fresh builders install the release toolchain and container images.
+        egress_gib += 20 if buffered else 10
     outbound_gib = D(5 if buffered else 1)
     logs_gib = D("0.50" if buffered else "0.10")
     secret_hours = (hours + storage_tail).to_integral_value(rounding=ROUND_CEILING)
@@ -112,6 +133,7 @@ def ohio_stack(staffed, buffered):
     secret_requests = 6000 if buffered else 1000
     t3_cpu_credits = (2 * t3_hours if buffered else t3_hours) * D("0.05")
     return {
+        **custom_items,
         "ecs_host_ec2": hours * T3_MEDIUM[OHIO],
         "workspace_ec2": workspace_hours * T3_MEDIUM[OHIO],
         "recovery_target_ec2": recovery_hours * T3_MEDIUM[OHIO],
@@ -128,12 +150,13 @@ def ohio_stack(staffed, buffered):
     }
 
 
-def qualification_scenario(staffed):
+def qualification_scenario(staffed, version):
     """Estimate the run and the independent-sweep contingency separately."""
     probes = regional_probes(D("0.25"))
     ceiling_probes = regional_probes(D("2.25"))
-    ohio = ohio_stack(staffed=staffed, buffered=False)
-    ceiling_ohio = ohio_stack(staffed=staffed, buffered=True)
+    custom = staffed and version == 3
+    ohio = ohio_stack(staffed=staffed, buffered=False, custom=custom)
+    ceiling_ohio = ohio_stack(staffed=staffed, buffered=True, custom=custom)
     subtotal = sum(probes.values()) + sum(ohio.values())
     buffer_subtotal = sum(ceiling_probes.values()) + sum(ceiling_ohio.values())
     # Round the contingency case up to a whole dollar for further incidental
@@ -149,16 +172,19 @@ def qualification_scenario(staffed):
         "ceiling_breakdown_usd": {name: usd(amount) for name, amount in ceiling_ohio.items()},
         "ceiling_probe_total_usd": usd(sum(ceiling_probes.values())),
         "assumptions": {
-            "ohio_hours_including_teardown": 2 if staffed else 1,
+            "ohio_hours_including_teardown": 6 if custom else 2 if staffed else 1,
+            "custom_builds": 2 if custom else 0,
+            "custom_build_minutes_each": 60 if custom else 0,
+            "custom_snapshot_gib_each": 32 if custom else 0,
             "oci_image_cache_gib": OCI_IMAGE_CACHE_GIB,
             "automated_execution_minutes": 45,
-            "staffed_operator_minutes": 60 if staffed else 0,
-            "teardown_minutes": 15,
+            "staffed_operator_minutes": 240 if custom else 60 if staffed else 0,
+            "teardown_minutes": 30 if custom else 15,
             "regional_probe_minutes_each": 15,
             "additional_running_orphan_hours_in_ceiling": 2,
             "additional_retained_disk_and_secret_hours_in_ceiling": 24,
-            "existing_egress_processed_gib": 5 if staffed else 2,
-            "existing_egress_processed_gib_in_ceiling": 20,
+            "existing_egress_processed_gib": 15 if custom else 5 if staffed else 2,
+            "existing_egress_processed_gib_in_ceiling": 40 if custom else 20,
             "internet_egress_gib": 1,
             "internet_egress_gib_in_ceiling": 5,
             "log_ingest_gib": "0.10",
@@ -205,9 +231,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headroom-usd", type=headroom_amount)
     parser.add_argument("--mode", choices=("automated", "staffed"), default="staffed")
+    parser.add_argument("--distribution-version", type=int, choices=(1, 2, 3), default=3)
     args = parser.parse_args()
-    qualification = qualification_scenario(staffed=True)
-    qualification["automated_only"] = qualification_scenario(staffed=False)
+    qualification = qualification_scenario(staffed=True, version=args.distribution_version)
+    qualification["automated_only"] = qualification_scenario(staffed=False, version=args.distribution_version)
     headroom = args.headroom_usd
     scenario = qualification["automated_only"] if args.mode == "automated" else qualification
     required = scenario["planning_ceiling_usd"]

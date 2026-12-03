@@ -15,8 +15,8 @@ manifest="$baseline/distribution-manifest.json"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
-bash "$root/platform/release/manifest.sh" verify-assets "$manifest" "$baseline"
-if [[ $(jq -er '.schemaVersion' "$manifest") == 2 ]]; then
+bash "$root/platform/release/manifest.sh" verify-core-assets "$manifest" "$baseline"
+if jq -e '.schemaVersion == 2 or .schemaVersion == 3' "$manifest" >/dev/null; then
   if (($#)); then
     printf '%s\n' 'Use the release controller and workspace pins for a fresh one-template install.' >&2
     exit 2

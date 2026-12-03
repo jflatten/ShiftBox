@@ -9,7 +9,10 @@ readonly run_pattern='^sbq-[1-9][0-9]{0,15}-[1-9][0-9]{0,3}$'
 readonly scope_pattern='^sbq-[1-9][0-9]{0,15}-[1-9][0-9]{0,3}(-p)?$'
 readonly regions=(us-east-1 us-east-2 us-west-1 us-west-2)
 export AWS_MAX_ATTEMPTS=2 AWS_PAGER=
-deadline=$((SECONDS + 720))
+# Leave time to report errors before each workflow step's hard timeout.
+deadline=$((SECONDS + 12 * 60))
+if [[ ${1:-} == run ]]; then deadline=$((SECONDS + 27 * 60)); fi
+build_cleanup=$(cd -- "$(dirname -- "$0")" && pwd)/cleanup-builds.py
 
 fail() { printf 'ShiftBox qualification cleanup: %s\n' "$*" >&2; return 1; }
 
@@ -58,6 +61,7 @@ stacks() {
 
 discover() {
   local region inventory summary
+  python3 "$build_cleanup" discover "$account" || return
   for region in "${regions[@]}"; do
     inventory=$(tagged "$region") || return
     summary=$(stacks "$region") || return
@@ -333,6 +337,7 @@ clean_scope() {
 clean_run() {
   local name=$1 region result=0
   [[ $name =~ $run_pattern ]] || { fail 'invalid run ownership name'; return 1; }
+  python3 "$build_cleanup" clean "$account" "$name" "$((deadline - SECONDS))" || result=1
   for region in "${regions[@]}"; do
     clean_scope "$region" "$name-p" || result=1
     clean_scope "$region" "$name" || result=1
@@ -360,12 +365,15 @@ sweep() {
   return "$result"
 }
 
-[[ $# == 1 && $1 =~ ^(run|sweep|empty)$ ]] || { fail 'usage: cleanup.sh run|sweep|empty'; exit 2; }
+[[ ( $# == 1 && $1 =~ ^(run|sweep|empty)$ ) || ( $# == 2 && $1 == build-plan ) ]] || { fail 'usage: cleanup.sh run|sweep|empty or build-plan <stack>'; exit 2; }
 [[ ${GITHUB_REPOSITORY:-} == "$repo" && ${GITHUB_REF:-} == refs/heads/main &&
   ${GITHUB_WORKFLOW_REF:-} == "$repo/$workflow@refs/heads/main" ]] ||
   { fail 'cleanup requires the protected qualification workflow on main'; exit 1; }
 assert_account
 case $1 in
+  build-plan)
+    [[ $2 == "sbq-${GITHUB_RUN_ID:-}-${GITHUB_RUN_ATTEMPT:-}" ]] || { fail 'build plan must match the selected run'; exit 1; }
+    python3 "$build_cleanup" build-plan "$account" "$2" ;;
   run)
     [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || { fail 'per-run cleanup requires a maintainer dispatch'; exit 1; }
     name="sbq-${GITHUB_RUN_ID:-}-${GITHUB_RUN_ATTEMPT:-}"

@@ -11,57 +11,53 @@ Packer creates a private Amazon Machine Image (AMI) in your AWS account and writ
 ## Before you build
 
 - **Check the stack template.** The controller can launch private AMIs in its own AWS account and Region that carry the recipe’s `ShiftBoxArtifact=workspace-ami` tag. New stacks created with the updated template include this permission. If your stack uses an older template, update it once through a reviewed CloudFormation change set that includes `LaunchPrivateWorkspaceImage` in the controller task role and its permissions boundary. The same permission covers future builds. [Review a stack upgrade]({{ '/upgrade-recovery/' | relative_url }}#review-the-upgrade-change-set)
-- **Prepare a build machine.** Use a Git checkout of the ShiftBox release that matches your controller. Install Packer 1.14.2, the Go version in that checkout’s `go.mod`, the AWS CLI, Git, OpenSSH and `shasum`. Run the commands below from the repository root. [ShiftBox releases](https://github.com/jflatten/ShiftBox/releases)
-- **Prepare the build network and AWS identity.** Build in the controller’s account and Region. The build machine needs SSH access to a private build subnet and a local private key matching an EC2 key pair in that Region. Allow SSH from the build machine in the **build** security group. The temporary instance needs outbound access to the recipe’s package and container image sources. Use an AWS identity that can read the Ubuntu image parameter, create and clean up the build instance and volumes, and create and tag the AMI and snapshot.
-- **Get the guest-update public key and guest version.** Obtain the release publisher’s raw 32-byte Ed25519 verification key. For an official installation, the matching release’s `shiftbox-aws-support.tar.gz` contains `catalog/REGION.json`. Under `builds[0].custom_data`, record `guestAgentRelease` and compare `guestUpdateKeySHA256` with the output of `shasum -a 256 /path/to/guest-update.pub`. Keep the signing key with the publisher.
-- **Check controller access.** Sign in as a ShiftBox administrator with permission to manage infrastructure. You will use **Administration → Infrastructure → Platform**.
+- **Select the matching release.** Find the GitHub release for your installed controller. A six-file release includes the editable `shiftbox-workspace.pkr.hcl`. For a historical four-file release, open **Source code** for that tag and follow `platform/packer/aws/README.md` in that checkout for its matching guest build and public key. [ShiftBox releases](https://github.com/jflatten/ShiftBox/releases)
+- **Prepare the machine and network.** Install Packer 1.14.2, curl, OpenSSL and the AWS CLI on a POSIX build machine. Allow outbound HTTPS for plugin initialization and the release download. The machine needs a private route to the build subnet and SSH access on port 22 in the build security group. The builder needs outbound package and registry access.
+- **Check permissions.** Use a local AWS profile authorized to find Canonical images and create, tag and clean up the EC2 builder, key pair, disks, private AMI and backing snapshot in your deployment’s account and Region. Sign in to ShiftBox with infrastructure-management permission to publish the finished image.
 
-## Building the image
+## Build from the release download
 
-1. Select the AWS profile and Region for your installation. Replace the example values, then confirm that the returned account owns your ShiftBox deployment.
+1. Start in an empty directory. On the GitHub release page matching your controller, expand **Assets** and save **shiftbox-workspace.pkr.hcl** in that directory. In your shell, select the build profile and verify that STS returns the deployment’s account.
 
    ```sh
-   export AWS_PROFILE="YOUR_BUILD_PROFILE"
-   export AWS_REGION="us-east-2"
+   export AWS_PROFILE=YOUR_BUILD_PROFILE
    aws sts get-caller-identity --query Account --output text
    ```
 
-2. Resolve Canonical’s Ubuntu 24.04 LTS Minimal amd64 image in that Region. Save the returned `ami-…` value as the **source** AMI for this build. [Finding Ubuntu images on AWS](https://ubuntu.com/aws/docs/aws-how-to/instances/find-ubuntu-images/)
-
-   ```sh
-   aws ssm get-parameter --region "$AWS_REGION" \
-     --name /aws/service/canonical/ubuntu/server-minimal/noble/stable/current/amd64/hvm/ebs-gp3/ami-id \
-     --query Parameter.Value --output text
-   ```
-
-3. Create `workspace.local.pkrvars.hcl` at the repository root. Use your Region, the source AMI ID from step 2, the build subnet and security group IDs, the deployment name, and your SSH key details.
+2. Create `workspace.local.pkrvars.hcl` beside the template. Supply the stack name, Region, private build subnet and build security group. Choose a fresh build ID of 1–96 letters, digits, periods, underscores or hyphens. Each build keeps the release’s guest version.
 
    ```hcl
    region                  = "us-east-2"
-   source_ami              = "SOURCE_AMI_ID"
-   build_subnet_id         = "BUILD_SUBNET_ID"
-   build_security_group_id = "BUILD_SECURITY_GROUP_ID"
-   cluster_name            = "YOUR_DEPLOYMENT_NAME"
-   build_key_pair          = "YOUR_EC2_KEY_PAIR_NAME"
-   build_private_key_file  = "/absolute/path/to/build-ssh-key"
+   cluster_name            = "YOUR_STACK_NAME"
+   release_id              = "team-noble-001"
+   build_subnet_id         = "YOUR_SUBNET_ID"
+   build_security_group_id = "YOUR_BUILD_SECURITY_GROUP_ID"
    ```
 
-4. Initialize the pinned Amazon plugin and run the offline recipe checks.
+3. Initialize the pinned Amazon plugin, validate, then build. Packer finds the latest eligible Canonical Ubuntu 24.04 Minimal amd64 AMI and creates a temporary regional SSH key pair. It verifies the release bundle locally before transferring it to the builder. The build removes the temporary key when it finishes.
 
    ```sh
-   packer init platform/packer/aws
-   platform/packer/aws/test-recipe.sh
+   packer init shiftbox-workspace.pkr.hcl
+   packer validate -var-file=workspace.local.pkrvars.hcl shiftbox-workspace.pkr.hcl
+   packer build -var-file=workspace.local.pkrvars.hcl shiftbox-workspace.pkr.hcl
    ```
 
-5. Build the private AMI. Give each build a unique release ID, such as `team-noble-001`. Replace `YOUR_GUEST_RELEASE` with the compatible guest version you recorded and supply the public key file. Setting the guest version separately lets you name your own build while keeping the agent compatible with the controller.
+4. Open `build-team-noble-001/manifest.json`. Its single build identifies the actual Ubuntu source in `custom_data.sourceAmiId`, the guest version in `custom_data.guestAgentRelease` and the new regional AMI in `artifact_id`. In **EC2 → AMIs → Owned by me**, verify the image is private and available with one encrypted 32 GiB gp3 root disk.
 
-   ```sh
-   GUEST_AGENT_RELEASE="YOUR_GUEST_RELEASE" PUBLIC_AMI_BUILD=0 \
-     platform/packer/aws/build-image.sh team-noble-001 \
-       /path/to/guest-update.pub workspace.local.pkrvars.hcl
-   ```
+### Pin a source or customize the workspace host
 
-6. Open the file named in the final `AMI provenance manifest:` line. In `builds[0].artifact_id`, the value after the Region and colon is your **new** AMI ID. In the EC2 console, open **AMIs → Owned by me** in that Region and confirm the image is **Available** and private. The recipe creates an encrypted 32 GiB root disk.
+To repeat the build from a known eligible Ubuntu image, add `source_ami = "ami-…"` to the variables file using the actual regional ID. Packer checks the same Canonical owner and platform filters for a pinned image. To use an existing SSH key, set both `build_key_pair` to its regional name and `build_private_key_file` to the matching local file’s absolute path. Packer preserves that pair.
+
+To add software or a host file, place an executable `customize.sh` beside the template and uncomment the example shell provisioner. It runs after the guest agent and toolchain are installed and before image sealing. This example records the team image name on the host.
+
+```sh
+#!/bin/sh
+set -eu
+test -x /usr/local/bin/shiftbox-agent
+echo 'team-noble-002' | sudo tee /usr/local/share/shiftbox/team-image >/dev/null
+```
+
+Set a fresh `release_id` and repeat the build command. A script or sealing failure stops capture. If the failure occurs after capture during manifest writing, look up the AMI and its root snapshot using `shiftbox-project=shiftbox`, your `shiftbox-cluster-name` and `shiftbox-build-id`. Reconcile those resources before retrying with a new ID. Preserve prior build directories.
 
 ## Publishing the manifest in ShiftBox
 
@@ -80,6 +76,7 @@ Packer creates a private Amazon Machine Image (AMI) in your AWS account and writ
 | Symptom | What to check |
 | --- | --- |
 | Packer reports `No valid credential sources found` after the AWS CLI identity check succeeds | If you use AWS IAM Identity Center (SSO), sign in to the build profile. In your AWS configuration file, create a separate `[profile shiftbox-packer]` with `credential_process = aws configure export-credentials --profile YOUR_BUILD_PROFILE --format process`. Substitute your signed-in profile name. Set `AWS_PROFILE=shiftbox-packer` and `AWS_SDK_LOAD_CONFIG=1` for the build command. |
+| EC2 returns `UnauthorizedOperation` during build | Check the account and assumed role with STS. Grant the denied EC2 action on the builder’s resources, including tagging and temporary-key operations, and check the role boundary. |
 | Packer times out waiting for SSH | Check the route from the build machine to the builder’s private IP, the build security group’s SSH rule, and the regional key pair. |
 | The controller rejects the manifest | Paste the full JSON object from this build. Check that its Region matches the controller, the deployment account owns the AMI, and the release ID is unique to this build. |
 | EC2 denies the validation launch | Verify that the stack uses the updated template. In **EC2 → AMIs**, confirm that the new image is private, belongs to the deployment account and Region, and carries `ShiftBoxArtifact=workspace-ami` on the AMI itself. |

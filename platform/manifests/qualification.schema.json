@@ -4,8 +4,20 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "candidate", "regionalLaunches", "freshInstall", "gateResults", "cleanupVerified"],
+  "if": { "properties": { "schemaVersion": { "const": 2 } } },
+  "then": {
+    "required": ["customAmiBuild"],
+    "properties": { "candidate": { "properties": { "assets": {
+      "required": ["shiftbox-workspace.pkr.hcl", "shiftbox-workspace-guest.tar.gz"], "maxProperties": 6
+    } } } }
+  },
+  "else": {
+    "not": { "required": ["customAmiBuild"] },
+    "properties": { "candidate": { "properties": { "assets": { "maxProperties": 4 } } } }
+  },
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "enum": [1, 2] },
+    "customAmiBuild": { "$ref": "#/$defs/customAmiBuild" },
     "candidate": {
       "type": "object",
       "additionalProperties": false,
@@ -18,7 +30,6 @@
           "type": "object",
           "required": ["install.sh", "distribution-manifest.json", "shiftbox-aws-cloudformation.yaml", "shiftbox-aws-support.tar.gz"],
           "minProperties": 4,
-          "maxProperties": 4,
           "additionalProperties": {
             "type": "object",
             "required": ["id", "sha256"],
@@ -78,5 +89,62 @@
       "additionalProperties": { "const": "pass" }
     },
     "cleanupVerified": { "const": true }
+  },
+  "$defs": {
+    "buildId": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,96}$" },
+    "customAmiBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "region", "templateSha256", "bundleSha256", "guestAgentSHA256", "guestUpdateKeySHA256", "guestAgentRelease", "baseline", "custom", "familyValidated", "familyReloaded", "profileReloaded", "workspaceEnrolled", "workspaceImageId", "markerValue", "cleanup"],
+      "properties": {
+        "run": {"type": "string", "pattern": "^sbq-[1-9][0-9]{0,15}-[1-9][0-9]{0,3}$"},
+        "region": {"const": "us-east-2"},
+        "templateSha256": {"$ref": "distribution.schema.json#/$defs/sha256"},
+        "bundleSha256": {"$ref": "distribution.schema.json#/$defs/sha256"},
+        "guestAgentSHA256": {"$ref": "distribution.schema.json#/$defs/sha256"},
+        "guestUpdateKeySHA256": {"$ref": "distribution.schema.json#/$defs/sha256"},
+        "guestAgentRelease": {"$ref": "distribution.schema.json#/$defs/candidateTag"},
+        "baseline": {"$ref": "#/$defs/build"},
+        "custom": {"$ref": "#/$defs/build"},
+        "familyValidated": {"const": true},
+        "familyReloaded": {"const": true},
+        "profileReloaded": {"const": true},
+        "workspaceEnrolled": {"const": true},
+        "workspaceImageId": {"$ref": "distribution.schema.json#/$defs/ami"},
+        "markerValue": {"$ref": "#/$defs/buildId"},
+        "cleanup": {"$ref": "#/$defs/buildCleanup"}
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["buildId", "sourceAmiId", "amiId", "manifestSha256", "snapshotId", "keyPair", "privateEncrypted", "fromEmptyDirectory"],
+      "properties": {
+        "buildId": {"$ref": "#/$defs/buildId"},
+        "sourceAmiId": {"$ref": "distribution.schema.json#/$defs/ami"},
+        "amiId": {"$ref": "distribution.schema.json#/$defs/ami"},
+        "manifestSha256": {"$ref": "distribution.schema.json#/$defs/sha256"},
+        "snapshotId": {"type": "string", "pattern": "^snap-[0-9a-f]{17}$"},
+        "keyPair": {"type": "string", "minLength": 1, "maxLength": 255},
+        "privateEncrypted": {"const": true},
+        "fromEmptyDirectory": {"const": true}
+      }
+    },
+    "buildCleanup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["buildersRemoved", "canaryRemoved", "workspaceRemoved", "volumesRemoved", "imagesRemoved", "snapshotsRemoved", "generatedKeyRemoved", "suppliedKeyPreserved", "independentlyVerified"],
+      "properties": {
+        "buildersRemoved": {"const": true},
+        "canaryRemoved": {"const": true},
+        "workspaceRemoved": {"const": true},
+        "volumesRemoved": {"const": true},
+        "imagesRemoved": {"const": true},
+        "snapshotsRemoved": {"const": true},
+        "generatedKeyRemoved": {"const": true},
+        "suppliedKeyPreserved": {"const": true},
+        "independentlyVerified": {"const": true}
+      }
+    }
   }
 }
