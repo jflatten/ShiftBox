@@ -6,11 +6,16 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"time"
 )
 
 // ErrHelperCredential means current workstation authorization is unavailable.
 var ErrHelperCredential = errors.New("invalid or expired workspace helper credential")
+
+// ErrHelperPolicy identifies a recognized credential blocked by installation
+// policy. Existing SSH callers continue to classify it as unavailable.
+var ErrHelperPolicy = fmt.Errorf("installation policy restricts workspace access: %w", ErrHelperCredential)
 
 // IssueHelperCredential binds a new scoped verifier to the session that
 // approved pairing. Only the caller receives the raw credential.
@@ -86,6 +91,9 @@ func (s *Store) HelperPrincipal(ctx context.Context, tx *sql.Tx, token string, n
 
 func helperSessionDeadline(principal Principal, now time.Time) (time.Time, error) {
 	workspace := Resource{Type: "workspace", OwnerID: principal.User.ID}
+	if principal.InstallationState == "blocked" && principal.Session.RevokedAt == nil && now.Before(principal.Session.ExpiresAt) && principal.User.MembershipState == "active" {
+		return time.Time{}, ErrHelperPolicy
+	}
 	if principal.Session.Mode != "normal" || !Authorize(principal, "workspace.list", workspace, nil, now).Allowed {
 		return time.Time{}, ErrHelperCredential
 	}

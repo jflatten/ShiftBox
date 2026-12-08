@@ -454,12 +454,13 @@ jobs:
           go-version-file: go.mod
       - name: Build and sign the portable macOS helper
         env:
+          SHIFTBOX_HELPER_RELEASE: ${{ needs.preflight.outputs.tag }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source }}
         run: |
           output="$RUNNER_TEMP/macos-helper"
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           sh platform/helper/macos/package.sh --portable "$output"
-          (cd "$output" && shasum -a 256 ShiftBox-Local-Helper.dmg > SHA256SUMS)
+          (cd "$output" && shasum -a 256 ShiftBox-Local-Helper.dmg macos-helper-release.json > SHA256SUMS)
           printf '%s\n' "$SOURCE_COMMIT" > "$output/SOURCE_REVISION"
       - uses: actions/upload-artifact@v7.0.2
         id: upload
@@ -467,6 +468,7 @@ jobs:
           name: macos-helper-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/macos-helper/ShiftBox-Local-Helper.dmg
+            ${{ runner.temp }}/macos-helper/macos-helper-release.json
             ${{ runner.temp }}/macos-helper/SHA256SUMS
             ${{ runner.temp }}/macos-helper/SOURCE_REVISION
           compression-level: 0
@@ -636,6 +638,25 @@ jobs:
         with:
           artifact-ids: ${{ needs.candidate-helper-windows.outputs.arm64 }}
           path: ${{ runner.temp }}/candidate/windows-arm64
+      - name: Check the helper build against published releases
+        if: steps.restore.outputs.assets == ''
+        run: |
+          dir="$RUNNER_TEMP/helper-history"
+          mkdir "$dir"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name' > "$dir/tags"
+          while IFS= read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-rc[.][0-9]+)?$ ]] || continue
+            git fetch -q --depth=1 origin "refs/tags/$tag"
+            # Older public releases predate on-controller helper updates.
+            if ! git cat-file -e FETCH_HEAD:platform/release/verify-helper-build.py 2>/dev/null; then continue; fi
+            gh release download "$tag" -p distribution-manifest.json --output "$dir/manifest.json" --clobber
+            digest=$(jq -er '.controller.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$dir/manifest.json")
+            image="ghcr.io/jflatten/shiftbox@$digest"
+            docker pull --quiet --platform linux/amd64 "$image"
+            docker image inspect --format '{{json .Config.Labels}}' "$image" |
+              jq -er '."io.shiftbox.helper.macos.descriptor" | fromjson' > "$dir/previous.json"
+            python3 platform/release/verify-helper-build.py "$dir/previous.json" "$RUNNER_TEMP/candidate/macos/macos-helper-release.json"
+          done < "$dir/tags"
       - name: Build the full controller and record its registry digest
         if: steps.restore.outputs.assets == ''
         env:
@@ -662,7 +683,13 @@ jobs:
             local input="$RUNNER_TEMP/candidate/$target" hash
             cmp "$helper_assets/SOURCE_REVISION" "$input/SOURCE_REVISION"
             hash=$(sha256sum --binary "$input/$filename" | cut -d' ' -f1)
-            printf '%s  %s\n' "$hash" "$filename" | cmp - "$input/SHA256SUMS"
+            if [[ $target == macos ]]; then
+              (cd "$input" && sha256sum "$filename" macos-helper-release.json) | cmp - "$input/SHA256SUMS"
+              cp "$input/macos-helper-release.json" "$helper_assets/"
+              labels+=(--label "io.shiftbox.helper.macos.descriptor=$(jq -ce . "$input/macos-helper-release.json")")
+            else
+              printf '%s  %s\n' "$hash" "$filename" | cmp - "$input/SHA256SUMS"
+            fi
             cp "$input/$filename" "$helper_assets/$filename"
             cat "$input/SHA256SUMS" >> "$helper_assets/SHA256SUMS"
             labels+=(--label "io.shiftbox.helper.$target=$id:$hash")

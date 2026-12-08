@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,5 +73,56 @@ func TestHelperBrowserStatus(t *testing.T) {
 	check(controller.URL, "127.0.0.1:48652", account, http.StatusNotFound)
 	if got := calls.Load(); got != 2 {
 		t.Errorf("status requests with a configured alias = %d, want 2", got)
+	}
+}
+
+// Rejected browser admissions (for example an old selection or a different
+// local user) cannot read a credential, discover workspaces, or open Desktop.
+func TestBrowserSelectionAdmission(t *testing.T) {
+	for _, endpoint := range []string{"alias", "Claude"} {
+		t.Run(endpoint, func(t *testing.T) {
+			f := newClaudeHelperFixture(t)
+			claims := 0
+			f.handler.claim = func(ctx context.Context, account string) (context.Context, func(), error) {
+				claims++
+				if account != "paired-account" {
+					t.Fatalf("claim(%q), want paired-account", account)
+				}
+				return nil, nil, errors.New("generation changed")
+			}
+			var response *httptest.ResponseRecorder
+			if endpoint == "Claude" {
+				response = f.launch(t.Context())
+			} else {
+				req := httptest.NewRequest("GET", "http://"+helperBrowserAddress+"/v1/ssh-alias?workspace="+testClaudeWorkspace+"&account=paired-account", nil)
+				req.Header.Set("Origin", f.handler.origin)
+				response = httptest.NewRecorder()
+				f.handler.ServeHTTP(response, req)
+			}
+			if claims != 1 || response.Code < 400 || f.prepared.Load() != 0 || f.opened.Load() != 0 {
+				t.Fatalf("ServeHTTP(%s) = %d, claims %d prepared %d opened %d; want rejection before credential use", endpoint, response.Code, claims, f.prepared.Load(), f.opened.Load())
+			}
+		})
+	}
+}
+
+// A selection canceled during a controller cold start cannot produce a late
+// Desktop handoff, and the admission lease is released before returning.
+func TestClaudeSelectionCanceledDuringPrepare(t *testing.T) {
+	f := newClaudeHelperFixture(t)
+	var cancel context.CancelFunc
+	var released bool
+	f.handler.claim = func(ctx context.Context, account string) (context.Context, func(), error) {
+		leased, stop := context.WithCancel(ctx)
+		cancel = stop
+		return leased, func() { stop(); released = true }, nil
+	}
+	f.call = func(*http.Request) (*http.Response, error) {
+		cancel()
+		return claudeReadyResponse(), nil
+	}
+	response := f.launch(t.Context())
+	if !released || response.Code < 400 || f.opened.Load() != 0 {
+		t.Errorf("launch(canceled generation) = %d, released %t, opened %d; want closed lease and zero opens", response.Code, released, f.opened.Load())
 	}
 }

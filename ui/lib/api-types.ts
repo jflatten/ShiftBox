@@ -149,6 +149,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ssh/helper/macos/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Reads compatibility and the optional embedded package using a current native helper credential over HTTPS. */
+        get: operations["getMacHelperRelease"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ssh/helper/macos/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Authorizes the native helper again before serving the fixed embedded macOS disk image. */
+        get: operations["downloadMacHelperPackage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ssh/helper/download": {
         parameters: {
             query?: never;
@@ -1288,6 +1322,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        MacHelperPackage: {
+            release: string;
+            build: number;
+            protocol: number;
+            architectures: ("arm64" | "amd64")[];
+            /** @example 13.0 */
+            minimumMacOS: string;
+            sizeBytes: number;
+            sha256: string;
+            sourceRevision?: string;
+        };
         GitHubAppSetupStatus: {
             /** @enum {string} */
             state: "not_configured" | "registering" | "exchanging" | "installation_pending" | "ready" | "revoking" | "file_managed" | "recovery_required";
@@ -2351,6 +2396,60 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getMacHelperRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Running controller release and supported helper protocol range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        controllerVersion: string;
+                        helperProtocols: {
+                            min: number;
+                            max: number;
+                        };
+                        package: components["schemas"]["MacHelperPackage"] | null;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    downloadMacHelperPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified ShiftBox Local Helper disk image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-apple-diskimage": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
     downloadWorkspaceSSHHelper: {
         parameters: {
             query?: {
@@ -2446,6 +2545,8 @@ export interface operations {
                         expiresAt: string;
                         /** Format: uuid */
                         accountId: string;
+                        /** @description Human-readable approving account */
+                        accountLabel?: string;
                     };
                 };
             };

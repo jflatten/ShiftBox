@@ -65,6 +65,7 @@ fetch_helpers() {
   local dir=$1
   mkdir "$dir"
   fetch_helper "$dir" "$macos_helper" "${TEST_MACOS_VERSION:-}" "${TEST_MACOS_SHA256:-}"
+  fetch_helper "$dir" macos-helper-release.json "${TEST_DESCRIPTOR_VERSION:-}" "${TEST_DESCRIPTOR_SHA256:-}"
   fetch_helper "$dir" "$x64_helper" "${TEST_WINDOWS_X64_VERSION:-}" "${TEST_WINDOWS_X64_SHA256:-}"
   fetch_helper "$dir" "$arm64_helper" "${TEST_WINDOWS_ARM64_VERSION:-}" "${TEST_WINDOWS_ARM64_SHA256:-}"
   (cd "$dir" && sha256sum --check SHA256SUMS) || fail 'private helper package checksum mismatch'
@@ -94,7 +95,7 @@ if [[ $operation == stage-helper ]]; then
   [[ -f ${2:-} && -s $2 ]] || fail 'the helper package is missing'
   name=${2##*/}
   case "$name" in
-    "$macos_helper"|"$x64_helper"|"$arm64_helper") ;;
+    macos-helper-release.json|"$macos_helper"|"$x64_helper"|"$arm64_helper") ;;
     *) fail 'unexpected helper package filename' ;;
   esac
   helper_version=$(stage_file "$name" "$2")
@@ -228,7 +229,7 @@ printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --pa
 docker_builder="$stack-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 docker buildx create --name "$docker_builder" --driver docker-container --bootstrap >/dev/null
 docker buildx build --builder "$docker_builder" --platform linux/amd64 --file platform/container/Dockerfile \
-  --build-arg "RELEASE_CANDIDATE=$runtime" --build-arg "HELPER_SOURCE_REVISION=$GITHUB_SHA" \
+  --build-arg "CONTROLLER_BUILD_VERSION=development-${GITHUB_SHA:0:12}" --build-arg "RELEASE_CANDIDATE=$runtime" --build-arg "HELPER_SOURCE_REVISION=$GITHUB_SHA" \
   --build-context "helper-assets=$scratch/helper" \
   --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
   --label "org.opencontainers.image.revision=$GITHUB_SHA" \

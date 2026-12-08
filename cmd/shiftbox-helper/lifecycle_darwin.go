@@ -1,0 +1,322 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The runner owns the menu and the user-selected pairing. Proxy processes use
+// the on-disk selection, so an OpenSSH invocation does not need a GUI.
+type macHelper struct {
+	mu            sync.Mutex
+	pairing       bool
+	updateRunning bool
+	updateRetry   bool
+	updateStatus  string
+	stopRunner    context.CancelFunc
+	selected      helperSelection
+	paths         sshConfigPaths
+	dataDir       string
+	store         helperCredentialStore
+	client        *http.Client
+	now           func() time.Time
+	openBrowser   func(context.Context, string) error
+	menu          helperMenuState
+	startupNotice string
+	loginSettings bool
+	release       string
+	installInfo   helperInstallInfo
+	releaseReport helperReleaseReport
+	launches      claudeLaunches
+}
+
+func runMacHelper(ctx context.Context, exe, configured string, supervised bool) error {
+	paths, dir, err := helperPaths(exe)
+	if err != nil {
+		return err
+	}
+	if exit, err := recoverMacUpdateAtStartup(ctx, exe, dir, paths); err != nil || exit {
+		return err
+	}
+	handedOff, notice := prepareMacHelperLaunch(ctx, exe, supervised)
+	if handedOff {
+		return notice
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "runner.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if acquired, err := claimMacRunner(lock, supervised); !acquired {
+		return err
+	}
+	if err := recoverMacSwitch(ctx, dir, paths, nativeHelperStore{}, time.Now); err != nil {
+		return err
+	}
+	selection, err := loadHelperSelection(configured, exe, dir)
+	if err != nil {
+		return err
+	}
+	h := &macHelper{selected: selection, paths: paths, dataDir: dir, store: nativeHelperStore{}, now: time.Now, openBrowser: openHelperBrowser}
+	h.readInstalledRelease()
+	if notice != nil {
+		h.startupNotice = notice.Error()
+		h.loginSettings = true
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", helperBrowserAddress)
+	if err != nil {
+		h.startupNotice = strings.TrimSpace(h.startupNotice + " Browser connection unavailable: " + err.Error())
+	} else {
+		server := &http.Server{Handler: http.HandlerFunc(h.browserStatus), ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second}
+		defer server.Close()
+		go func() { _ = server.Serve(listener) }()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	h.stopRunner = cancel
+	h.updateStatus = macUpdateRetry(dir)
+	h.updateRetry = h.updateStatus != ""
+	defer cancel()
+	h.menu.publish(helperMenuObservation{Origin: selection.Origin, Pairing: "Checking pairing", HelperVersion: h.release, Detail: h.startupNotice, LoginSettings: h.loginSettings})
+	go func() {
+		// Read the successor slot without interaction before letting ordinary
+		// discovery rewrite aliases or open the user’s Keychain.
+		if err := waitMacUpdate(ctx, func() bool {
+			_, err := os.Lstat(filepath.Join(dir, "update.json"))
+			return errors.Is(err, os.ErrNotExist)
+		}); err != nil {
+			return
+		}
+		ticker := time.NewTicker(helperPollInterval)
+		defer ticker.Stop()
+		for {
+			h.refresh(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return runMacHelperUI(ctx, &h.menu, h.action, func() {
+		if notice == nil && listener != nil {
+			publishMacUpdateReadiness(exe, dir, paths)
+		}
+	})
+}
+
+type selectedMacStore struct {
+	helperCredentialStore
+	selection helperSelection
+}
+
+func (s selectedMacStore) Load(origin string) (helperSession, error) {
+	if origin == "" || origin != s.selection.Origin {
+		return helperSession{}, errNoHelperCredential
+	}
+	return s.helperCredentialStore.Load(s.selection.KeychainSlot)
+}
+
+func (h *macHelper) browserStatus(w http.ResponseWriter, r *http.Request) {
+	if !macBrowserPeerOwnedBy(r.RemoteAddr, helperBrowserAddress, os.Getuid()) {
+		http.Error(w, "Open ShiftBox Local Helper in this Mac account", http.StatusForbidden)
+		return
+	}
+	h.mu.Lock()
+	selected := h.selected
+	h.mu.Unlock()
+	if selected.Origin == "" {
+		http.Error(w, "Pair the helper first", http.StatusForbidden)
+		return
+	}
+	handler := helperBrowserStatus{origin: selected.Origin, generation: selected.Generation, paths: h.paths, store: selectedMacStore{h.store, selected}, client: h.client, now: h.now, launches: &h.launches, desktop: installedClaudeDesktop, openDesktop: openClaudeDesktop}
+	handler.claim = func(ctx context.Context, account string) (context.Context, func(), error) {
+		access, _, release, err := claimMacAccess(ctx, h.dataDir, h.paths.HelperExecutable, selected.Origin, account, &selected.Generation)
+		return access, release, err
+	}
+	handler.ServeHTTP(w, r)
+}
+
+func (h *macHelper) refresh(ctx context.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refreshLocked(ctx, "")
+}
+
+func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
+	sel := h.selected
+	h.releaseReport = helperReleaseReport{}
+	o := helperMenuObservation{Origin: sel.Origin, HelperVersion: h.release, Pairing: "Unpaired", Detail: strings.TrimSpace(h.startupNotice + " " + detail), LoginSettings: h.loginSettings}
+	defer func() {
+		h.applyUpdateStatus(&o)
+		if h.pairing {
+			o.Pairing = "Awaiting browser approval"
+		}
+		h.publishObservedMenu(o)
+	}()
+	if sel.Origin == "" {
+		return
+	}
+	session, err := h.store.Load(sel.KeychainSlot)
+	if err != nil {
+		if !errors.Is(err, errNoHelperCredential) {
+			o.Detail = strings.TrimSpace(o.Detail + " " + err.Error())
+		}
+		if sel.AccountID != "" {
+			o.Pairing = "Pairing required"
+		}
+		return
+	}
+	if sel.Generation == 0 && !h.pairing {
+		sel, err = adoptLegacyMacPairing(ctx, h.dataDir, sel, session, h.now())
+		if err != nil {
+			o.Detail = strings.TrimSpace(o.Detail + " " + err.Error())
+			return
+		}
+		h.selected = sel
+	}
+	err = syncHelperAliases(ctx, h.client, h.paths, sel.Origin, session, h.now)
+	if errors.Is(err, errSSHSignInRequired) {
+		if !session.validAt(h.now()) {
+			o.Pairing = "Pairing expired"
+			return
+		}
+		// Legacy discovery also uses 401 for authorization policy. Modern
+		// metadata distinguishes a restricted account from revoked pairing.
+		o.Connection = "Connected"
+		o.Pairing = "Pairing revoked"
+		h.refreshRelease(ctx, sel, session, &o)
+		switch h.releaseReport.Status {
+		case http.StatusForbidden, http.StatusOK:
+			o.Pairing = "Paired"
+		}
+		return
+	}
+	o.Pairing = "Paired"
+	if err != nil {
+		if helperNetworkUnavailable(err) {
+			o.Connection = "Offline"
+		} else {
+			o.Connection = "Unavailable"
+		}
+		o.Detail = strings.TrimSpace(o.Detail + " " + err.Error())
+		if o.Connection == "Offline" {
+			return
+		}
+	} else {
+		o.Connection = "Connected"
+	}
+	h.refreshRelease(ctx, sel, session, &o)
+}
+
+func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string) {
+	if cmd == "update" {
+		h.updateFromMenu(ctx)
+		return
+	}
+	if cmd == "wake" {
+		h.refresh(ctx)
+		return
+	}
+	if cmd == "login-settings" {
+		openMacLoginSettings()
+		return
+	}
+	if cmd != "pair" && cmd != "change" {
+		return
+	}
+	h.mu.Lock()
+	previous := h.selected
+	if value == "" {
+		value = previous.Origin
+	}
+	if h.pairing || value == "" {
+		h.mu.Unlock()
+		return
+	}
+	origin, err := canonicalSSHOrigin(strings.TrimSpace(value))
+	if err != nil {
+		h.refreshLocked(ctx, err.Error())
+		h.mu.Unlock()
+		return
+	}
+	h.pairing = true
+	o := h.menu.snapshot().helperMenuObservation
+	o.Pairing = "Awaiting browser approval"
+	h.menu.publish(o)
+	h.mu.Unlock()
+
+	approval, cancel := context.WithTimeout(ctx, helperPairTimeout)
+	defer cancel()
+	detail, err := h.pair(approval, previous, origin)
+	if errors.Is(err, context.Canceled) {
+		detail = "Pairing canceled."
+	} else if err != nil {
+		detail = fmt.Sprintf("Pairing failed: %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pairing = false
+	h.refreshLocked(ctx, detail)
+}
+
+func (h *macHelper) pair(ctx context.Context, previous helperSelection, origin string) (string, error) {
+	session, err := pairWithController(ctx, h.client, origin, h.now, h.openBrowser)
+	if err != nil {
+		return "", err
+	}
+	slot, eligible, err := stageHelperCandidate(ctx, h.client, origin, session, h.store, h.now)
+	if err != nil {
+		return "", err
+	}
+	next := helperSelection{Generation: previous.Generation + 1, Origin: origin, AccountID: session.AccountID, KeychainSlot: slot}
+	commit := func(consent bool) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if previous != h.selected {
+			return errors.New("pairing changed during approval")
+		}
+		if err := commitMacSwitch(ctx, h.dataDir, h.paths, h.store, previous, next, eligible, consent, h.now); err != nil {
+			// A crash or filesystem error can follow the durable selection write.
+			if saved, readErr := committedMacSelection(h.dataDir); readErr == nil && saved.Generation != 0 {
+				h.selected = saved
+			}
+			return err
+		}
+		h.selected = next
+		return nil
+	}
+	proposed := origin
+	if session.AccountLabel != "" {
+		proposed += " (" + session.AccountLabel + ")"
+	}
+	err = commit(false)
+	if errors.Is(err, errMacDisconnectRequired) {
+		if confirmMacSwitch(ctx, previous.Origin, proposed) {
+			// Approval may have expired or the controller may have revoked access
+			// while the user considered disconnecting existing work.
+			eligible, err = discoverHelperAliases(ctx, h.client, origin, session, h.now)
+			if err == nil {
+				err = commit(true)
+			}
+		} else {
+			err = context.Canceled
+		}
+	}
+	if err != nil {
+		return "", errors.Join(err, discardMacCandidate(h.dataDir, h.store, slot))
+	}
+	return "Paired with " + proposed + ".", nil
+}

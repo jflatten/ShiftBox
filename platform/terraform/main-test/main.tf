@@ -73,6 +73,7 @@ locals {
   }
   helper_objects = [
     "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper.dmg",
+    "${aws_s3_bucket.artifacts.arn}/main-test/*/*/macos-helper-release.json",
     "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper-windows-x64.exe",
     "${aws_s3_bucket.artifacts.arn}/main-test/*/*/ShiftBox-Local-Helper-windows-arm64.exe",
   ]

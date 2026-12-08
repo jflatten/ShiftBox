@@ -103,12 +103,13 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 			continue
 		}
 		var body struct {
-			Credential string
-			AccountID  string
-			ExpiresAt  time.Time
+			Credential   string
+			AccountID    string
+			AccountLabel string
+			ExpiresAt    time.Time
 		}
 		err := json.Unmarshal(res.Body.Bytes(), &body)
-		if res.Code != http.StatusOK || err != nil || body.Credential == "" || body.AccountID != "user" || !body.ExpiresAt.Equal(session.ExpiresAt) {
+		if res.Code != http.StatusOK || err != nil || body.Credential == "" || body.AccountID != "user" || body.AccountLabel == "" || !body.ExpiresAt.Equal(session.ExpiresAt) {
 			t.Fatalf("exchange = %d %s, %v, want scoped helper credential", res.Code, res.Body, err)
 		}
 		successes++

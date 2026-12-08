@@ -46,9 +46,9 @@ Open **Actions → View progress** to follow the operation. The **Performance** 
 Current Windows and macOS helpers ship without a verified publisher. Windows or macOS may block installation under your organization’s policy. Obtain the installer from your own controller.
 
 1. From your ShiftBox user menu, open **Install Local Helper**. Select the download for your computer. **Other downloads** lets you change the platform before downloading. If Windows offers both architectures, check **Settings → System → About → System type**. Choose **x64** for an x64-based processor or **ARM64** for an ARM-based processor.
-2. On Windows 11, open the installer from the account that will use the helper. Setup starts the helper automatically for both standard users and administrators. On macOS, open the disk image, drag **ShiftBox Local Helper** to **Applications**, and open it there.
-3. A helper packaged for your controller already has its address and opens the browser for pairing. If you install a portable build, use **Copy URL** on the download page when the helper asks for the controller address.
-4. Sign in if prompted. The same browser tab returns to the pairing request. Check the **Controller** and **Account**. Select **Pair helper** only if you started this request on this computer and want the helper to discover and connect to your eligible workspaces. **Cancel** ends the request. If it expires, reopen the helper to start again.
+2. On Windows 11, open the installer from the account that will use the helper. Setup starts the helper automatically for both standard users and administrators. On macOS, open **ShiftBox Local Helper** in the disk image and install it in your Applications folder (`~/Applications`). If macOS requests approval for automatic startup, open **System Settings → General → Login Items**.
+3. On macOS, open the ShiftBox menu bar icon and choose **Pair Helper…**. On Windows, the installer starts pairing automatically. A helper packaged for your controller already has its address. If you install a portable build, use **Copy URL** on the download page when the helper asks for the controller address.
+4. Sign in if prompted. The same browser tab returns to the pairing request. Check the **Controller** and **Account**. Select **Pair helper** only if you started this request on this computer and want the helper to discover and connect to your eligible workspaces. **Cancel** ends the request. If the request expires on macOS, open the menu bar icon and choose the pairing action again. On Windows, reopen the helper to start again.
 
 After the helper finishes pairing and syncs, use the command from **Connect with SSH**. In VS Code Desktop, open **Remote-SSH: Connect to Host…** and select the same alias. On Windows, if the helper reports a missing OpenSSH Client, ask a Windows administrator to install it, then reopen the helper.
 
@@ -61,6 +61,18 @@ In **Workspaces**, select **Open in Claude Code** in the row for your workspace.
 To cancel before Desktop opens, select **Actions → Cancel Claude launch**. If ShiftBox has already accepted a workspace start, the start continues.
 
 Claude runs shell commands, reads and writes files, and runs workspace-configured Model Context Protocol (MCP) servers as the devcontainer’s developer. Those tools see the workspace filesystem and use its network access rules. You keep control of the devcontainer and its dependencies. Claude Desktop displays results and approval prompts on your computer. Desktop-configured tools and account connectors follow Anthropic’s own connection and approval rules.
+
+### Managing the macOS helper
+
+Open the ShiftBox icon in the menu bar to see your current controller, pairing, and installed helper version. **Change Controller…** lets you enter another controller’s HTTPS address. **Re-pair Helper…** renews the pairing at the current address. Check the proposed controller and account in the browser before approving. Each Mac user has their own selection.
+
+If changing the controller or account would close workspace connections, choose **Keep Current Controller** to carry on with your existing session. Choose **Switch and Disconnect** when you are ready to close those connections. After switching, use the aliases from the newly selected controller.
+
+**Compatible** means this helper speaks a protocol the controller accepts. **Helper update required** and **Controller update required** identify the component to update. Older controllers may show **Compatibility unknown**. When offline, the menu labels a previously observed controller version **last seen**. Reconnect to check for an update.
+
+When moving from a helper that predates the menu bar, open the new controller DMG and choose **Install**. If the icon has not appeared, quit the old helper runner in Activity Monitor after checking its path, or sign out and back in when ready. An existing workspace SSH connection can stay open while the old runner exits.
+
+Choose **Update Helper** to download and verify the package from the paired controller. An established SSH connection can stay open during an in-place update. A connection that is still opening, a Claude handoff, or a move to a different folder can leave the update pending. Let the handoff finish, or close the affected workspace connections when you are ready. A shared installation that requires administrator access offers **Move Helper** to install in your Applications folder. **Keep Current Location** cancels the move. After the helper returns, open its menu to check the new version. If the update fails, review the message and choose **Retry** to check the controller’s offer again.
 
 ### Updating or removing the Windows helper
 

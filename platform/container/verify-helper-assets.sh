@@ -16,7 +16,7 @@ if [ "${#revision}" -ne 40 ] || [ ! -f SOURCE_REVISION ] || [ -L SOURCE_REVISION
     exit 1
 fi
 case "${3:-}" in
-    '') set -- ShiftBox-Local-Helper.dmg ShiftBox-Local-Helper-windows-x64.exe ShiftBox-Local-Helper-windows-arm64.exe ;;
+    '') set -- macos-helper-release.json ShiftBox-Local-Helper.dmg ShiftBox-Local-Helper-windows-x64.exe ShiftBox-Local-Helper-windows-arm64.exe ;;
     windows) set -- ShiftBox-Local-Helper-windows-x64.exe ShiftBox-Local-Helper-windows-arm64.exe ;;
     *) echo 'Unknown helper asset set.' >&2; exit 2 ;;
 esac
@@ -33,4 +33,32 @@ if command -v sha256sum >/dev/null; then computed=$(sha256sum "$@"); else comput
 if [ "$(printf '%s\n' "$computed" | sort)" != "$(sed "s/$cr$//" SHA256SUMS | sort)" ]; then
     echo 'Helper SHA256SUMS does not match the required attachments.' >&2
     exit 1
+fi
+
+# A test deployment can retain a verified Windows producer while iterating
+# on macOS. Independently compare its original source stamp and both hashes.
+if [ -d windows-source ] || [ -n "${SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION:-}" ]; then
+    old=${SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION:-}
+    case "$old" in ''|*[!0-9a-f]*) echo 'Missing development Windows source pin.' >&2; exit 1 ;; esac
+    [ "${#old}" -eq 40 ] && [ ! -L windows-source ] &&
+        [ -f windows-source/SOURCE_REVISION ] && [ ! -L windows-source/SOURCE_REVISION ] &&
+        [ -f windows-source/SHA256SUMS ] && [ ! -L windows-source/SHA256SUMS ] &&
+        [ "$(sed "s/$cr$//" windows-source/SOURCE_REVISION)" = "$old" ] || exit 1
+    windows_sums=$(printf '%s\n' "$computed" | awk '$2=="ShiftBox-Local-Helper-windows-x64.exe" || $2=="ShiftBox-Local-Helper-windows-arm64.exe"' | sort)
+    [ "$windows_sums" = "$(sed "s/$cr$//" windows-source/SHA256SUMS | sort)" ] || exit 1
+fi
+
+# The checksum manifest binds the four files together. The descriptor must also
+# identify the exact disk image and producer revision the native endpoint serves.
+if [ "$1" = macos-helper-release.json ]; then
+    digest=$(printf '%s\n' "$computed" | awk '$2=="ShiftBox-Local-Helper.dmg" {print $1}')
+    size=$(wc -c < ShiftBox-Local-Helper.dmg)
+    jq -es --arg revision "$revision" --arg digest "$digest" --argjson size "$size" '
+      length == 1 and (.[0] |
+        .sourceRevision == $revision and .sha256 == $digest and .sizeBytes == $size and
+        (.sizeBytes > 0 and .sizeBytes <= 268435456) and
+        (.build,.protocol | type == "number" and floor == . and . >= 1 and . <= 2147483647) and
+        (.release | type == "string" and length > 0 and length <= 96) and
+        (.architectures | type == "array" and length > 0 and length == (unique|length) and all(.[]; . == "arm64" or . == "amd64")) and
+        (.minimumMacOS | test("^[1-9][0-9]*([.][0-9]+){0,2}$")))' macos-helper-release.json >/dev/null
 fi

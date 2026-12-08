@@ -102,8 +102,21 @@ func (s helperBrowserStatus) serveClaudeLaunch(w http.ResponseWriter, r *http.Re
 		writeLaunchResult(w, launchProblem(500, "helper.launch_unavailable", "Restart ShiftBox Local Helper and retry"))
 		return
 	}
-	problem := s.launches.run(r.Context(), input, func(ctx context.Context) *helperLaunchProblem { return s.prepareAndOpenClaude(ctx, input) })
+	ctx, release, err := s.claimRequest(r.Context(), input.Account)
+	if err != nil {
+		writeLaunchResult(w, pairingRequired())
+		return
+	}
+	defer release()
+	key := claudeLaunchKey{input, s.origin, s.generation}
+	problem := s.launches.run(ctx, key, func(ctx context.Context) *helperLaunchProblem { return s.prepareAndOpenClaude(ctx, input) })
 	writeLaunchResult(w, problem)
+}
+
+type claudeLaunchKey struct {
+	input      claudeLaunchInput
+	origin     string
+	generation uint64
 }
 
 type claudeLaunchAttempt struct {
@@ -113,12 +126,12 @@ type claudeLaunchAttempt struct {
 
 type claudeLaunches struct {
 	mu     sync.Mutex
-	active map[claudeLaunchInput]*claudeLaunchAttempt
+	active map[claudeLaunchKey]*claudeLaunchAttempt
 }
 
 // Duplicate clicks join the initiating click's result. The initiating request
 // owns preparation and handoff so its cancellation cannot leave an orphan opener.
-func (l *claudeLaunches) run(ctx context.Context, key claudeLaunchInput, prepare func(context.Context) *helperLaunchProblem) *helperLaunchProblem {
+func (l *claudeLaunches) run(ctx context.Context, key claudeLaunchKey, prepare func(context.Context) *helperLaunchProblem) *helperLaunchProblem {
 	l.mu.Lock()
 	if previous := l.active[key]; previous != nil {
 		l.mu.Unlock()
@@ -130,7 +143,7 @@ func (l *claudeLaunches) run(ctx context.Context, key claudeLaunchInput, prepare
 		}
 	}
 	if l.active == nil {
-		l.active = make(map[claudeLaunchInput]*claudeLaunchAttempt)
+		l.active = make(map[claudeLaunchKey]*claudeLaunchAttempt)
 	}
 	attempt := &claudeLaunchAttempt{done: make(chan struct{})}
 	l.active[key] = attempt

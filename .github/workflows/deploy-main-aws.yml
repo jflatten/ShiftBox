@@ -31,6 +31,8 @@ jobs:
       contents: read
       id-token: write
     outputs:
+      descriptor_version: ${{ steps.descriptor.outputs.version }}
+      descriptor_sha256: ${{ steps.descriptor.outputs.sha256 }}
       helper_sha256: ${{ steps.stage.outputs.sha256 }}
       helper_version: ${{ steps.stage.outputs.version }}
     steps:
@@ -54,6 +56,10 @@ jobs:
       - name: Store the helper in private S3
         id: stage
         run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper/ShiftBox-Local-Helper.dmg"
+
+      - name: Store the matching macOS descriptor
+        id: descriptor
+        run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper/macos-helper-release.json"
 
   windows-helper:
     if: >-
@@ -144,6 +150,8 @@ jobs:
       - name: Build private artifacts and deploy the reviewed CREATE change set
         env:
           GH_TOKEN: ${{ github.token }}
+          TEST_DESCRIPTOR_VERSION: ${{ needs.helper.outputs.descriptor_version }}
+          TEST_DESCRIPTOR_SHA256: ${{ needs.helper.outputs.descriptor_sha256 }}
           TEST_MACOS_VERSION: ${{ needs.helper.outputs.helper_version }}
           TEST_MACOS_SHA256: ${{ needs.helper.outputs.helper_sha256 }}
           TEST_WINDOWS_X64_VERSION: ${{ needs.windows-helper.outputs.x64_version }}

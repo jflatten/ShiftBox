@@ -32,9 +32,10 @@ const (
 var errNoHelperCredential = errors.New("workspace helper credential is missing")
 
 type helperSession struct {
-	Credential string    `json:"credential"`
-	ExpiresAt  time.Time `json:"expiresAt"`
-	AccountID  string    `json:"accountId"`
+	Credential   string    `json:"credential"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	AccountID    string    `json:"accountId"`
+	AccountLabel string    `json:"accountLabel,omitempty"`
 }
 
 type helperCredentialStore interface {
@@ -246,53 +247,83 @@ func exchangeHelperCode(
 	return session, nil
 }
 
+// stageHelperCandidate prepares a fresh slot, including when re-pairing to the
+// same controller. The caller owns the slot until it commits or cancels.
+func stageHelperCandidate(ctx context.Context, client *http.Client, origin string, session helperSession, store helperCredentialStore, now func() time.Time) (string, []sshAliasWorkspace, error) {
+	items, err := discoverHelperAliases(ctx, client, origin, session, now)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	id, err := randomHelperSecret()
+	if err != nil {
+		return "", nil, err
+	}
+	slot := "pairing/" + id
+	if err := store.Save(slot, session); err != nil {
+		return "", nil, err
+	}
+	return slot, items, nil
+}
+
 func syncHelperAliases(ctx context.Context, client *http.Client, paths sshConfigPaths, origin string, session helperSession, now func() time.Time) error {
-	origin, err := canonicalSSHOrigin(origin)
+	items, err := discoverHelperAliases(ctx, client, origin, session, now)
+	if errors.Is(err, errSSHSignInRequired) {
+		if clearErr := reconcileSSHConfig(paths, origin, "", nil); clearErr != nil {
+			return fmt.Errorf("clear expired ShiftBox aliases: %w", clearErr)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	signInRequired := func() error {
-		if err := reconcileSSHConfig(paths, origin, "", nil); err != nil {
-			return fmt.Errorf("clear expired ShiftBox aliases: %w", err)
-		}
-		return errSSHSignInRequired
+	return reconcileSSHConfig(paths, origin, session.AccountID, items)
+}
+
+// Discovery can also be performed for a proposed pairing without changing the
+// live SSH block. Only the committed account's refresh publishes alias changes.
+func discoverHelperAliases(ctx context.Context, client *http.Client, origin string, session helperSession, now func() time.Time) ([]sshAliasWorkspace, error) {
+	origin, err := canonicalSSHOrigin(origin)
+	if err != nil {
+		return nil, err
 	}
 	if !session.validAt(now()) {
-		return signInRequired()
+		return nil, errSSHSignInRequired
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+helperDiscoveryPath, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+session.Credential)
 	response, err := helperHTTPClient(client).Do(request)
 	if err != nil {
 		if !session.validAt(now()) {
-			return signInRequired()
+			return nil, errSSHSignInRequired
 		}
-		return fmt.Errorf("list eligible workspaces: %w", err)
+		return nil, fmt.Errorf("list eligible workspaces: %w", err)
 	}
 	defer response.Body.Close()
 	if !session.validAt(now()) {
-		return signInRequired()
+		return nil, errSSHSignInRequired
 	}
 	switch response.StatusCode {
 	case http.StatusUnauthorized:
-		return signInRequired()
+		return nil, errSSHSignInRequired
 	case http.StatusOK:
 	default:
-		return fmt.Errorf("ShiftBox could not list eligible workspaces (HTTP %d)", response.StatusCode)
+		return nil, fmt.Errorf("ShiftBox could not list eligible workspaces (HTTP %d)", response.StatusCode)
 	}
 	var discovery struct {
 		Items *[]sshAliasWorkspace `json:"items"`
 	}
 	if err := readHelperResponse(response.Body, &discovery, 1<<20); err != nil || discovery.Items == nil {
-		return errors.New("ShiftBox returned an invalid eligible workspace list")
+		return nil, errors.New("ShiftBox returned an invalid eligible workspace list")
 	}
 	if !session.validAt(now()) {
-		return signInRequired()
+		return nil, errSSHSignInRequired
 	}
-	return reconcileSSHConfig(paths, origin, session.AccountID, *discovery.Items)
+	return *discovery.Items, nil
 }
 
 func helperHTTPClient(client *http.Client) *http.Client {

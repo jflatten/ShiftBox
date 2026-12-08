@@ -43,7 +43,7 @@ function json(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body, headers: { get: () => "application/json" } } as unknown as Response;
 }
 
-// The installer links to the authenticated macOS download and explains drag-to-Applications.
+// The installer links to the authenticated macOS download and explains per-user installation and deliberate menu pairing.
 test('offers the internal macOS artifact to the signed-in account', async () => {
   restoreBrowser.push(browserProperty('platform', 'MacIntel'));
   globalThis.fetch = jest.fn().mockResolvedValue(json(current));
@@ -51,7 +51,8 @@ test('offers the internal macOS artifact to the signed-in account', async () => 
   expect(await screen.findByRole('heading', { name: 'Install Local Helper' })).toBeVisible();
   const download = await screen.findByRole('link', { name: 'Download for macOS' });
   expect(download).toHaveAttribute('href', '/api/v1/ssh/helper/download');
-  expect(screen.getByText(/drag ShiftBox Local Helper to Applications/i)).toBeVisible();
+  expect(screen.getByText(/your Applications folder/i)).toBeVisible();
+  expect(screen.getByText(/menu bar.+Pair Helper/i)).toBeVisible();
 });
 
 // Windows receives a specific installer only when both architecture and bitness are known.
@@ -84,7 +85,8 @@ test('retains the manually selected download when Windows hints arrive late', as
   await user.selectOptions(screen.getByRole('combobox', { name: 'Download platform' }), 'macos');
   await act(async () => resolve({ architecture: 'arm', bitness: '64' }));
   expect(screen.getByRole('link', { name: 'Download for macOS' })).toBeVisible();
-  expect(screen.getByText(/drag ShiftBox Local Helper to Applications/i)).toBeVisible();
+  expect(screen.getByText(/your Applications folder/i)).toBeVisible();
+  expect(screen.getByText(/menu bar.+Pair Helper/i)).toBeVisible();
   expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/helper/download'), expect.anything());
   expect(screen.getByRole('combobox', { name: 'Download platform' })).toHaveValue('macos');
 });

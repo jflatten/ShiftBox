@@ -18,6 +18,8 @@ func WorkspaceSSHRoutes() []ManagementRoute {
 		{Method: "GET", Path: "/ssh/workspaces/{workspaceId}/readiness", OperationID: "getWorkspaceSSHReadiness", Resolver: "workspace_ssh"},
 		{Method: "GET", Path: "/ssh/workspaces/{workspaceId}/connect", OperationID: "connectWorkspaceSSH", Resolver: "workspace_ssh"},
 		{Method: "POST", Path: "/ssh/workspaces/{workspaceId}/claude-launch", OperationID: "prepareClaudeLaunch", Resolver: "workspace_ssh"},
+		{Method: "GET", Path: "/ssh/helper/macos/release", OperationID: "getMacHelperRelease", Resolver: "workspace_ssh"},
+		{Method: "GET", Path: "/ssh/helper/macos/package", OperationID: "downloadMacHelperPackage", Resolver: "workspace_ssh"},
 		{Method: "GET", Path: "/ssh/helper/download", OperationID: "downloadWorkspaceSSHHelper", Action: "workspace.list"},
 		{Method: "POST", Path: "/ssh/helper/approve", OperationID: "approveWorkspaceSSHHelper", Resolver: "helper_pairing"},
 		{Method: "POST", Path: "/ssh/helper/exchange", OperationID: "exchangeWorkspaceSSHHelper", Resolver: "helper_pairing"},

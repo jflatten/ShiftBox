@@ -29,9 +29,9 @@ type helperPairing struct {
 }
 
 type pairingApproval struct {
-	state, challenge, redirectURI string
-	sessionID, accountID          string
-	expires                       time.Time
+	state, challenge, redirectURI      string
+	sessionID, accountID, accountLabel string
+	expires                            time.Time
 }
 
 type pairingRequest struct {
@@ -88,7 +88,7 @@ func (s *helperPairing) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		approval = pairingApproval{state: input.State, challenge: input.Challenge, redirectURI: input.RedirectURI,
-			sessionID: principal.Session.ID, accountID: principal.User.ID, expires: now.Add(5 * time.Minute)}
+			sessionID: principal.Session.ID, accountID: principal.User.ID, accountLabel: principal.User.PrimaryEmail, expires: now.Add(5 * time.Minute)}
 		return nil
 	})
 	if err != nil {
@@ -137,10 +137,11 @@ func (s *helperPairing) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Credential string    `json:"credential"`
-		ExpiresAt  time.Time `json:"expiresAt"`
-		AccountID  string    `json:"accountId"`
-	}{credential, expires, approval.accountID})
+		Credential   string    `json:"credential"`
+		ExpiresAt    time.Time `json:"expiresAt"`
+		AccountID    string    `json:"accountId"`
+		AccountLabel string    `json:"accountLabel,omitempty"`
+	}{credential, expires, approval.accountID, approval.accountLabel})
 }
 
 func (s *helperPairing) issue(ctx context.Context, approval pairingApproval, now time.Time) (string, time.Time, error) {

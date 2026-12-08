@@ -52,6 +52,7 @@ func NewWorkspaceSSHAPI(db *sql.DB, registry *proxy.Registry, journal *operation
 	if len(monitors) > 0 {
 		ssh.monitor = monitors[0]
 	}
+	macRelease := embeddedMacRelease(helperFiles)
 	pairing := &helperPairing{db: db, origin: origin, now: now, pending: make(map[string]pairingApproval)}
 	mux := http.NewServeMux()
 	for _, route := range WorkspaceSSHRoutes() {
@@ -65,6 +66,8 @@ func NewWorkspaceSSHAPI(db *sql.DB, registry *proxy.Registry, journal *operation
 			mux.Handle(pattern, ssh.authenticated(ssh.connect))
 		case "prepareClaudeLaunch":
 			mux.Handle(pattern, ssh.authenticated(ssh.prepareClaudeLaunch))
+		case "getMacHelperRelease", "downloadMacHelperPackage":
+			mux.Handle(pattern, ssh.authenticated(ssh.macReleaseRead(helperFiles, macRelease, route.OperationID == "downloadMacHelperPackage")))
 		case "downloadWorkspaceSSHHelper":
 			mux.Handle(pattern, helperDownloadHandler(db, origin, now, route, helperFiles))
 		case "approveWorkspaceSSHHelper":

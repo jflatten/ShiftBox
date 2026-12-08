@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "a" * 40
 HELPERS = (
     "ShiftBox-Local-Helper.dmg",
+    "macos-helper-release.json",
     "ShiftBox-Local-Helper-windows-x64.exe",
     "ShiftBox-Local-Helper-windows-arm64.exe",
 )
@@ -111,7 +112,7 @@ esac
 
 @pytest.mark.parametrize("filename", [*HELPERS, "wrong.exe"])
 def test_helper_staging_calls_private_s3_with_valid_arguments(tmp_path, private_s3, filename):
-    # Only the three exact helper attachment names may acquire an immutable private object version.
+    # Only the four exact helper attachment names may acquire an immutable private object version.
     helper = tmp_path / filename
     helper.write_bytes(b"test helper bytes")
     result = subprocess.run(["bash", ROOT / "platform/development/main-test.sh", "stage-helper", helper.as_posix()],
@@ -127,10 +128,10 @@ def test_helper_staging_calls_private_s3_with_valid_arguments(tmp_path, private_
 
 @pytest.mark.parametrize("failure", ["", "different source", "missing version", "wrong digest"])
 def test_private_helper_build_context(tmp_path, private_s3, failure):
-    # Build input must contain the three exact version-pinned files from the selected revision.
+    # Build input must contain the four exact version-pinned files from the selected revision.
     env = private_s3.copy()
     hashes = []
-    for platform, name in zip(("MACOS", "WINDOWS_X64", "WINDOWS_ARM64"), HELPERS):
+    for platform, name in zip(("MACOS", "DESCRIPTOR", "WINDOWS_X64", "WINDOWS_ARM64"), HELPERS):
         digest = hashlib.sha256(name.encode()).hexdigest()
         hashes.append(f"{digest}  {name}")
         env[f"TEST_{platform}_VERSION"] = "version-" + name

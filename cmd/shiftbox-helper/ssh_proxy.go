@@ -29,6 +29,16 @@ const (
 
 var errSSHSignInRequired = errors.New("sign in to ShiftBox before connecting")
 
+// A proxy holds its access lease until the remote connection ends. Darwin can
+// release its short setup lease once the independent relay needs no more
+// credential or bundle reads.
+type sshProxyAccess struct {
+	ctx         context.Context
+	slot        string
+	established func()
+	release     func()
+}
+
 // runSSHProxy relays an authenticated workspace connection to OpenSSH. It never
 // passes credentials or controller control messages over the SSH byte stream.
 func runSSHProxy(
@@ -37,6 +47,7 @@ func runSSHProxy(
 	origin, workspaceID, credential, pinDir string,
 	stdin io.Reader,
 	stdout, stderr io.Writer,
+	established func(),
 ) error {
 	origin, err := canonicalSSHOrigin(origin)
 	if err != nil {
@@ -68,6 +79,9 @@ func runSSHProxy(
 		return err
 	}
 
+	if established != nil {
+		established()
+	}
 	return relaySSH(ctx, conn, stdin, stdout)
 }
 

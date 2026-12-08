@@ -128,7 +128,7 @@ export function HelperDownload() {
         {(showAll ? allTargets : windowsTargets).map(value => <option key={value} value={value}>{labels[value]}</option>)}
       </NativeSelect>}
     </div>
-    {target === 'macos' && <Text size="sm">Open the disk image and drag ShiftBox Local Helper to Applications. Open it from Applications. Approve the login item in System Settings to keep workspace aliases up to date.</Text>}
+    {target === 'macos' && <Text size="sm">Open ShiftBox Local Helper in the disk image and install it in your Applications folder. Open the ShiftBox menu bar icon and choose Pair Helper… to start browser approval. If macOS asks for login item approval, open System Settings → General → Login Items.</Text>}
     {target && target !== 'macos' && <Text size="sm">Run the {labels[target]} installer. Setup starts ShiftBox Local Helper automatically. On first install, follow the browser prompt to pair.</Text>}
     {origin && <Stack gap={4}>
       <Text fw={600}>Controller URL</Text>

@@ -13,14 +13,21 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 )
+
+// launchd retries a supervised runner once the previous login helper releases the lock.
+var errSupervisedRunnerBusy = errors.New("the previous ShiftBox runner is still active")
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := helperCommand(ctx, os.Args[1:]); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
+		if errors.Is(err, errSupervisedRunnerBusy) {
+			os.Exit(75)
+		}
 		fmt.Fprintln(os.Stderr, "ShiftBox Local Helper:", err)
 		if len(os.Args) == 1 || os.Args[1] == "run" {
 			showHelperLaunchError(err)
@@ -33,6 +40,9 @@ func main() {
 }
 
 func helperCommand(ctx context.Context, args []string) error {
+	if len(args) == 1 && strings.HasPrefix(args[0], "mac-update-") {
+		return runMacUpdateMaintenance(ctx, args[0])
+	}
 	if len(args) > 0 && args[0] == "maintenance" {
 		return helperMaintenance(ctx, args[1:])
 	}
@@ -43,6 +53,7 @@ func helperCommand(ctx context.Context, args []string) error {
 		args = args[1:]
 	}
 	flags := flag.NewFlagSet("shiftbox-helper run", flag.ContinueOnError)
+	supervised := flags.Bool("agent", false, "run as the installed macOS login agent")
 	configuredOrigin := flags.String("origin", "", "ShiftBox controller HTTPS origin")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -53,6 +64,12 @@ func helperCommand(ctx context.Context, args []string) error {
 	executable, err := currentHelperExecutable()
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "darwin" {
+		return runMacHelper(ctx, executable, *configuredOrigin, *supervised)
+	}
+	if *supervised {
+		return errors.New("the login agent requires macOS")
 	}
 	ctx, releaseRunner, err := watchHelperStop(ctx, executable)
 	if err != nil {
@@ -138,16 +155,16 @@ func helperProxyCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	release, err := claimHelperProxy()
+	access, err := claimProxyAccess(ctx, origin, *account)
 	if err != nil {
 		return err
 	}
-	defer release()
-	session, err := loadProxySession(nativeHelperStore{}, origin, *account, time.Now())
+	defer access.release()
+	session, err := loadProxySession(nativeHelperStore{}, access.slot, *account, time.Now())
 	if err != nil {
 		return err
 	}
-	return runSSHProxy(ctx, nil, origin, *workspace, session.Credential, *pins, os.Stdin, os.Stdout, os.Stderr)
+	return runSSHProxy(access.ctx, nil, origin, *workspace, session.Credential, *pins, os.Stdin, os.Stdout, os.Stderr, access.established)
 }
 
 func currentHelperExecutable() (string, error) {

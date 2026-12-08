@@ -2,9 +2,11 @@
 
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <ServiceManagement/ServiceManagement.h>
 
 #include <stdint.h>
+#include <libproc.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,9 +20,16 @@ static NSDictionary *helper_query(const char *origin) {
     };
 }
 
-int32_t shiftbox_keychain_read(const char *origin, void **value, size_t *length) {
+static void disable_authentication_ui(NSMutableDictionary *query) {
+    LAContext *context = [[[LAContext alloc] init] autorelease];
+    context.interactionNotAllowed = YES;
+    query[(__bridge id)kSecUseAuthenticationContext] = context;
+}
+
+int32_t shiftbox_keychain_read(const char *origin, int quiet, void **value, size_t *length) {
     @autoreleasepool {
         NSMutableDictionary *query = [NSMutableDictionary dictionaryWithDictionary:helper_query(origin)];
+        if (quiet) disable_authentication_ui(query);
         query[(__bridge id)kSecReturnData] = @YES;
         query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
         CFTypeRef item = NULL;
@@ -74,41 +83,81 @@ int32_t shiftbox_keychain_remove(const char *origin) {
     }
 }
 
-int shiftbox_login_item(char **message) {
+#import <AppKit/AppKit.h>
+
+static int startup_error(char **message, NSString *description) {
+    *message = strdup(description.UTF8String);
+    return 1;
+}
+
+// Register from the installed bundle. A supervised run only observes its registration.
+int shiftbox_login_item(int supervised, char **message) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
-            SMAppService *service = [SMAppService mainAppService];
-            switch (service.status) {
-                case SMAppServiceStatusEnabled:
-                    return 0;
-                case SMAppServiceStatusRequiresApproval:
-                    *message = strdup("enable ShiftBox Local Helper in System Settings > General > Login Items");
-                    return 1;
-                // A first launch can report notFound before it has a system
-                // record. Attempt registration and use its actual OS result.
-                case SMAppServiceStatusNotFound:
-                case SMAppServiceStatusNotRegistered: {
-                    NSError *error = nil;
-                    if (![service registerAndReturnError:&error]) {
-                        if (error.localizedDescription != nil) {
-                            *message = strdup(error.localizedDescription.UTF8String);
-                        }
-                        return 1;
+            SMAppService *agent = [SMAppService agentServiceWithPlistName:@"com.shiftbox.local-helper.plist"];
+            SMAppService *legacy = [SMAppService mainAppService];
+            NSString *approval = @"Enable ShiftBox Local Helper in System Settings → General → Login Items.";
+            if (agent.status == SMAppServiceStatusRequiresApproval ||
+                (agent.status != SMAppServiceStatusEnabled && legacy.status == SMAppServiceStatusRequiresApproval)) {
+                return startup_error(message, approval);
+            }
+            if (agent.status != SMAppServiceStatusEnabled) {
+                if (supervised) {
+                    return startup_error(message, approval);
+                }
+                NSError *error = nil;
+                if (![agent registerAndReturnError:&error] && agent.status != SMAppServiceStatusEnabled) {
+                    if (agent.status == SMAppServiceStatusRequiresApproval) {
+                        return startup_error(message, approval);
                     }
-                    if (service.status == SMAppServiceStatusRequiresApproval) {
-                        *message = strdup("enable ShiftBox Local Helper in System Settings > General > Login Items");
-                        return 1;
-                    }
-                    return 0;
+                    return startup_error(message, error.localizedDescription ?: @"Unable to register the ShiftBox login item.");
+                }
+                if (agent.status != SMAppServiceStatusEnabled) {
+                    return startup_error(message, approval);
                 }
             }
+            if (!supervised && legacy.status == SMAppServiceStatusEnabled) {
+                NSError *error = nil;
+                if (![legacy unregisterAndReturnError:&error]) {
+                    return startup_error(message, error.localizedDescription ?: @"Unable to retire the previous ShiftBox login item.");
+                }
+            }
+            return 0;
         }
-        *message = strdup("automatic login startup requires macOS 13 or later");
-        return 1;
+        return startup_error(message, @"Automatic login startup requires macOS 13 or later.");
     }
 }
 
-#import <AppKit/AppKit.h>
+void shiftbox_open_login_settings(void) {
+    if (@available(macOS 13.0, *)) {
+        [SMAppService openSystemSettingsLoginItems];
+    }
+}
+
+int shiftbox_offer_install(const char *destination) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Install ShiftBox Local Helper?";
+        alert.informativeText = [NSString stringWithFormat:@"Install in %@ to keep ShiftBox in your menu bar when you sign in.",
+                                 [NSString stringWithUTF8String:destination]];
+        [alert addButtonWithTitle:@"Install"];
+        [[alert addButtonWithTitle:@"Cancel"] setKeyEquivalent:@"\e"];
+        [NSApp activateIgnoringOtherApps:YES];
+        return [alert runModal] == NSAlertFirstButtonReturn;
+    }
+}
+
+void shiftbox_show_install_error(const char *message) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"ShiftBox could not start the installed helper";
+        alert.informativeText = [NSString stringWithUTF8String:message];
+        [alert addButtonWithTitle:@"OK"];
+        [alert runModal];
+    }
+}
 
 // Resolve a single registered application bundle and inspect that bundle's
 // version. The Go opener uses exactly this path for the handoff.
@@ -127,5 +176,53 @@ int shiftbox_claude_desktop(char **path, char **version) {
         *path = strdup([[url path] fileSystemRepresentation]);
         *version = strdup([release UTF8String]);
         return *path != NULL && *version != NULL;
+    }
+}
+
+// Read the identity sealed into this running bundle and the actual host OS.
+void shiftbox_installed_release(char **release, int *build, int *protocol, char **osVersion) {
+    @autoreleasepool {
+        NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+        NSString *label = info[@"ShiftBoxHelperRelease"];
+        *release = strdup(label.length ? label.UTF8String : "Development");
+        *build = [info[@"CFBundleVersion"] intValue];
+        *protocol = [info[@"ShiftBoxHelperProtocol"] intValue];
+        NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+        NSString *os = [NSString stringWithFormat:@"%ld.%ld.%ld", (long)v.majorVersion,
+                            (long)v.minorVersion, (long)v.patchVersion];
+        *osVersion = strdup(os.UTF8String);
+    }
+}
+
+int32_t shiftbox_keychain_add_slot(const char *slot, const void *value, size_t length) {
+    @autoreleasepool {
+        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:helper_query(slot)];
+        entry[(__bridge id)kSecValueData] = [NSData dataWithBytes:value length:length];
+        disable_authentication_ui(entry);
+        return SecItemAdd((__bridge CFDictionaryRef)entry, NULL);
+    }
+}
+
+int shiftbox_unregister_login(void) {
+    @autoreleasepool {
+        if (@available(macOS 13.0, *)) {
+            SMAppService *agent = [SMAppService agentServiceWithPlistName:@"com.shiftbox.local-helper.plist"];
+            if (agent.status == SMAppServiceStatusNotRegistered || agent.status == SMAppServiceStatusNotFound) return 0;
+            return [agent unregisterAndReturnError:NULL] ? 0 : 1;
+        }
+        return 1;
+    }
+}
+
+int shiftbox_pid_executable(int pid, const char *expected) {
+    char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+    return proc_pidpath(pid, path, sizeof(path)) > 0 && strcmp(path, expected) == 0;
+}
+
+int32_t shiftbox_keychain_remove_quiet(const char *origin) {
+    @autoreleasepool {
+        NSMutableDictionary *query = [NSMutableDictionary dictionaryWithDictionary:helper_query(origin)];
+        disable_authentication_ui(query);
+        return SecItemDelete((__bridge CFDictionaryRef)query);
     }
 }
