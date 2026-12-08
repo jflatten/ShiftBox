@@ -18,13 +18,14 @@ import { WorkspaceDetail } from './workspace-detail';
 import { WorkspaceInventoryRow } from './workspace-inventory-row';
 
 import { appliedInventoryFilters, InventoryFiltersControl, InventoryFilterSummary, InventoryHeaders, type InventoryFilterKey } from './inventory-controls';
-import { readInventoryPage, usesCapabilityIndex, type InventoryView } from './inventory-query';
+import { readInventoryPage, usesCapabilityIndex, useWorkspaceServiceEvents, type InventoryView } from './inventory-query';
 import { workspaceMilestones, workspaceState, workspaceURL } from './workspace';
 
-export function Workspaces({ workspaceId, ownerId, launch = false }: {
+export function Workspaces({ workspaceId, ownerId, launch = false, showLogs = false }: {
   workspaceId: string | null;
   ownerId?: string | null;
   launch?: boolean;
+  showLogs?: boolean;
 }) {
   const session = useSession();
   const unavailable = useControllerUnavailable();
@@ -45,7 +46,7 @@ export function Workspaces({ workspaceId, ownerId, launch = false }: {
             gitUserID={current.permissions.includes('git.manage') ? current.user.id : undefined}>
             {onReview => <WorkspaceLaunchPicker userID={current.user.id} admin={current.role === 'administrator'} onReview={onReview} />}
           </LaunchFlow>
-            : workspaceId ? <WorkspaceDetail key={workspaceId} id={workspaceId} userId={current.user.id} csrfToken={current.csrfToken}
+            : workspaceId ? <WorkspaceDetail key={workspaceId} id={workspaceId} showLogs={showLogs} userId={current.user.id} csrfToken={current.csrfToken}
                 admin={current.role === 'administrator'} />
               : <WorkspaceList key={`${current.user.id}/${ownerId ?? ''}`} ownerId={ownerId} csrfToken={current.csrfToken}
                 accountId={current.user.id} admin={current.role === 'administrator'} />}
@@ -71,6 +72,7 @@ function WorkspaceList({ ownerId, csrfToken, accountId, admin }: {
 }) {
   const unavailable = useControllerUnavailable();
   const client = useQueryClient();
+  useWorkspaceServiceEvents(accountId);
   const [view, setView] = useSessionStorage<InventoryView>({
     key: `shiftbox.workspaces.view.${accountId}.${admin ? 'admin' : 'member'}.${ownerId ?? 'all'}`,
     defaultValue: { state: '', showDeleted: false, sort: null, filters: {} }, getInitialValueInEffect: false,
@@ -164,7 +166,6 @@ function WorkspaceList({ ownerId, csrfToken, accountId, admin }: {
               if (capabilityIndex) {
                 void client.invalidateQueries({ queryKey: ['workspaces', 'detail'], refetchType: 'none' });
               }
-              void client.invalidateQueries({ queryKey: ['workspaces', 'ssh', accountId] });
               void page.refetch();
             }}>Refresh</Button>
           </Group>

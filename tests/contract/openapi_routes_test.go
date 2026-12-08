@@ -83,6 +83,7 @@ func TestRouteActionsMatchReviewedMatrix(t *testing.T) {
 	// These rows group different static actions with one field-dependent operation.
 	actions["listUsers"], actions["createLocalUser"] = "user.list", "user.create"
 	contextual := map[string]string{
+		"openWorkspaceService":   "workspace_entry",
 		"requestWorkspaceAction": "workspace_action", "createWorkspaceEntryGrant": "workspace_entry",
 		"getOperation": "operation_resource", "streamOperationEvents": "operation_resource",
 		"updateTemplate": "template_update", "listSecretMetadata": "secret_scope",

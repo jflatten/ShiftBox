@@ -6,6 +6,13 @@ import "net/url"
 // Subprotocol separates the authorized SSH upgrade from other WebSockets.
 const Subprotocol = "shiftbox.ssh.v1"
 
+// ReadinessSubsystem runs a fixed developer command without recording activity.
+const ReadinessSubsystem = "shiftbox-readiness-v1"
+
+// ProbeUserPrefix binds a negotiated controller probe to its expected primary.
+// Ordinary SSH usernames never select a developer account or container.
+const ProbeUserPrefix = "shiftbox-probe-"
+
 const (
 	// Progress reports a workspace startup transition before SSH is available.
 	Progress = "progress"

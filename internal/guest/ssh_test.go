@@ -406,7 +406,7 @@ func TestClaudeTargetSSHSession(t *testing.T) {
 
 }
 
-func claudeSSHFixture(t *testing.T, runtime devContainer) (*ssh.Client, *sshActivity) {
+func claudeSSHFixture(t *testing.T, runtime devContainer, probeUser ...string) (*ssh.Client, *sshActivity) {
 	t.Helper()
 	service, err := newWorkspaceSSH(t.TempDir(), runtime)
 	if err != nil {
@@ -431,7 +431,11 @@ func claudeSSHFixture(t *testing.T, runtime devContainer) (*ssh.Client, *sshActi
 		}
 	}()
 	t.Cleanup(func() { cancel(); listener.Close(); <-done })
-	client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{User: "developer", HostKeyCallback: ssh.FixedHostKey(key), Timeout: time.Second})
+	user := "developer"
+	if len(probeUser) > 0 {
+		user = probeUser[0]
+	}
+	client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(key), Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,5 +642,69 @@ func TestClaudeBridgeActivity(t *testing.T) {
 		if got := isClaudeBridgeExec(tc.command); got != tc.bridge {
 			t.Errorf("isClaudeBridgeExec(%q)=%t, want %t", tc.command, got, tc.bridge)
 		}
+	}
+}
+
+// TestDeveloperReadinessSession proves a command can run as the configured
+// developer in this primary, without counting the probe as developer activity.
+func TestDeveloperReadinessSession(t *testing.T) {
+	id := strings.Repeat("c", 64)
+	var primary atomic.Value
+	primary.Store(id)
+	root := t.TempDir()
+	var fails atomic.Bool
+	runtime := devContainer{workspace: root, config: "custom/devcontainer.json",
+		run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[1] == "ls" {
+				return []byte(primary.Load().(string)), nil
+			}
+			return []byte("bridge"), nil
+		},
+		sshExec: func(ctx context.Context, args ...string) *exec.Cmd {
+			want := []string{"--config", filepath.Join(root, "custom/devcontainer.json"), "--container-id", id, "id", "-u"}
+			if len(args) < len(want) || !slices.Equal(args[len(args)-len(want):], want) {
+				t.Errorf("developer readiness exec = %q, want suffix %q", args, want)
+			}
+			if fails.Load() {
+				return exec.CommandContext(ctx, "/usr/bin/false")
+			}
+			return exec.CommandContext(ctx, "/usr/bin/printf", "1000\n")
+		},
+	}
+	client, activity := claudeSSHFixture(t, runtime, "shiftbox-probe-"+id)
+	for _, tc := range []struct {
+		name, primary    string
+		fails, available bool
+	}{
+		{"developer in final container", id, false, true},
+		{"command failed", id, true, false},
+		{"primary replaced", strings.Repeat("d", 64), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary.Store(tc.primary)
+			fails.Store(tc.fails)
+			s, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			out, err := s.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = s.RequestSubsystem("shiftbox-readiness-v1")
+			if (err == nil) != tc.available {
+				t.Fatalf("developer readiness = %v, want available %t", err, tc.available)
+			}
+			if err == nil {
+				b, err := io.ReadAll(out)
+				if err != nil || string(b) != "ready\n" {
+					t.Errorf("readiness reply = %q, %v, want ready", b, err)
+				}
+			}
+			if got := activity.latest(); !got.IsZero() {
+				t.Errorf("developer readiness recorded activity at %v, want none", got)
+			}
+		})
 	}
 }

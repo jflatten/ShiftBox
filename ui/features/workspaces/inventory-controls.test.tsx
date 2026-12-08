@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Table } from '@mantine/core';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { WorkspaceInventoryRow } from './workspace-inventory-row';
+import type { Workspace } from './workspace';
 import { Providers } from '../../app/providers';
 import { appliedInventoryFilters, InventoryFiltersControl, InventoryFilterSummary, InventoryHeaders, type InventoryFilters, type InventorySort } from './inventory-controls';
 
@@ -106,4 +108,181 @@ test('handles missing activity and hides the owner controls from members', async
   expect(screen.getByLabelText('Activity from')).toBeDisabled();
   await user.click(screen.getByRole('button', { name: 'Apply filters' }));
   expect(onApply).toHaveBeenCalledWith({ activityMissing: 'true' });
+});
+
+// The requesting tab reserves its browser destination during the click. An SSH
+// click instead waits for its own 204 before asking the local helper for an alias.
+test.each(['code-server', 'ssh'] as const)('opens only the selected %s once its probe is available', async service => {
+  const row = { id: 'work', name: 'Editor project', ownerId: 'owner', version: 7, currentOperationId: 'launch',
+    desiredState: 'running', observedState: 'provisioning', services: [],
+    serviceStates: { 'code-server': 'starting', ssh: 'starting' }, requestableServices: ['code-server', 'ssh'],
+    resources: { cpuCount: 1, memoryMiB: 1024, diskMiB: 2048 },
+    lifecycle: { current: 'provisioned', next: 'ready', mode: 'transitioning' } } as unknown as Workspace;
+  let complete!: (response: Response) => void;
+  const previous = globalThis.fetch;
+  const calls: string[] = [];
+  const navigate = jest.fn();
+  const tab = { opener: window, closed: false, close: jest.fn(),
+    document: { createElement: () => ({ click: navigate }) } } as unknown as Window;
+  const popup = jest.spyOn(window, 'open').mockReturnValue(tab);
+  globalThis.fetch = jest.fn(async (input, init) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('/v1/ssh-alias?')) return { ok: true, json: async () => ({ alias: 'shiftbox-project' }) } as Response;
+    expect(url).toBe('/api/v1/workspaces/work/service-opens');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ service, operationId: 'launch' });
+    return new Promise<Response>(resolve => { complete = resolve; });
+  });
+  try {
+    const name = service === 'ssh' ? 'SSH' : 'VS Code';
+    const view = render(serviceRow(row));
+    const starting = screen.getByRole('button', { name: name + ' · Starting' });
+    expect(starting).toBeDisabled();
+    fireEvent.click(starting);
+    expect(calls).toEqual([]);
+    view.rerender(serviceRow({ ...row, serviceStates: { ...row.serviceStates, [service]: 'available' } }));
+    const action = screen.getByRole('button', { name: service === 'ssh' ? 'Connect with SSH' : 'Open VS Code in a new tab' });
+    fireEvent.click(action);
+    expect(popup).toHaveBeenCalledTimes(service === 'code-server' ? 1 : 0);
+    expect(calls).toHaveLength(1);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await act(async () => complete({ ok: true, status: service === 'ssh' ? 204 : 201,
+      json: async () => ({ exchangeUrl: 'https://work.ide.test/_shiftbox/entry?grant=one' }) } as Response));
+    if (service === 'ssh') {
+      expect(await screen.findByRole('dialog')).toHaveTextContent('ssh shiftbox-project');
+      expect(calls).toHaveLength(2);
+    } else {
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      expect(calls).toHaveLength(1);
+    }
+  } finally {
+    globalThis.fetch = previous;
+    popup.mockRestore();
+  }
+});
+
+const readyProject: Workspace = {
+  id: 'project', name: 'Shared project', ownerId: 'owner', version: 5, templateId: 'project-template', templateRevision: 1,
+  platformRelease: 'test', currentOperationId: 'startup', desiredState: 'running', observedState: 'running',
+  lastActivityAt: null, retentionDeadline: null, lifecycle: { current: 'container-ready', next: 'ready', mode: 'transitioning', workflowOperationId: 'startup' },
+  resources: { cpuCount: 1, memoryMiB: 1024, diskMiB: 2048 }, services: ['code-server', 'ssh', 'claude-code'],
+  requestableServices: ['code-server', 'ssh', 'claude-code'], serviceStates: { 'code-server': 'available', ssh: 'available', 'claude-code': 'available' },
+};
+
+function serviceRow(row: Workspace) {
+  return <Providers><Table><Table.Tbody><WorkspaceInventoryRow row={row} href="/workspaces/?id=project" csrfToken="token"
+    accountId="owner" showOwner={false} /></Table.Tbody></Table></Providers>;
+}
+
+function localProblem(status: number, code: string, title: string): Response {
+  return { ok: false, status, headers: { get: () => 'application/problem+json' },
+    json: async () => ({ status, code, title, type: 'about:blank', requestId: 'fixture' }) } as unknown as Response;
+}
+
+// A failed shared prerequisite blocks every entry. A browser failure, deadline,
+// stale proof and recovery each update only that service and never replay a click.
+test('renders shared and individual service outcomes through recovery', () => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = jest.fn();
+  const popup = jest.spyOn(window, 'open');
+  try {
+    const view = render(serviceRow({ ...readyProject, services: [], serviceStates: {
+      'code-server': 'starting', ssh: 'starting', 'claude-code': 'starting' } }));
+    for (const name of ['Claude Code', 'VS Code', 'SSH']) {
+      const starting = screen.getByRole('button', { name: name + ' · Starting' });
+      expect(starting).toBeDisabled();
+      expect(starting.querySelector('[data-probe-marker="minus"]')).toBeVisible();
+    }
+    const reason = 'Required workspace setup failed. Review the setup log and retry.';
+    view.rerender(serviceRow({ ...readyProject, services: [], requestableServices: [],
+      serviceStates: { 'code-server': 'failed', ssh: 'failed', 'claude-code': 'failed' },
+      serviceReasons: { 'code-server': reason, ssh: reason, 'claude-code': reason } }));
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    for (const name of ['Claude Code', 'VS Code', 'SSH']) {
+      const failed = screen.getByRole('button', { name: name + ' · Failed' });
+      expect(failed).toBeDisabled();
+      expect(failed.querySelector('[data-probe-marker="failed"]')).toBeVisible();
+    }
+    for (const [state, label, reason] of [
+      ['failed', 'Failed', 'VS Code could not start.'],
+      ['timed_out', 'Timed out', 'VS Code did not start within twelve minutes.'],
+      ['unknown', 'Status unknown', undefined],
+    ] as const) {
+      view.rerender(serviceRow({ ...readyProject, services: ['ssh', 'claude-code'], requestableServices: ['ssh', 'claude-code'],
+        serviceStates: { ...readyProject.serviceStates, 'code-server': state }, serviceReasons: reason ? { 'code-server': reason } : {} }));
+      expect(screen.queryByText('VS Code · ' + label)).not.toBeInTheDocument();
+      if (reason) expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Open VS Code/ })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Connect with SSH/ })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /Open in Claude Code/ })).toBeEnabled();
+    }
+    view.rerender(serviceRow(readyProject));
+    expect(screen.getByRole('button', { name: /Open VS Code/ }).closest('td')).toHaveTextContent(/^$/);
+    expect(screen.getByRole('button', { name: /Open VS Code/ })).toBeEnabled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(popup).not.toHaveBeenCalled();
+  } finally {
+    globalThis.fetch = previous;
+    popup.mockRestore();
+  }
+});
+
+// A loopback error belongs to the computer that clicked. A second authorized
+// view sees healthy services throughout and never tries to launch a client.
+test.each([
+  ['alias', /Connect with SSH/, /Local Helper setup/i],
+  ['pairing', /Open in Claude Code/, /pair ShiftBox Local Helper/i],
+  ['desktop', /Open in Claude Code/, /update Claude Desktop/i],
+] as const)('keeps a local %s problem on the requesting computer', async (problem, action, guidance) => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = jest.fn(async input => {
+    if (String(input).includes('/service-opens')) return { ok: true, status: 204 } as Response;
+    if (problem === 'alias') return { ok: false, status: 404 } as Response;
+    if (problem === 'pairing') return localProblem(403, 'helper.pairing_required', 'Open or pair ShiftBox Local Helper for this account');
+    return localProblem(409, 'claude.desktop_update_required', 'Install or update Claude Desktop to version 2.31226.0 or later');
+  });
+  try {
+    const requester = within(render(serviceRow(readyProject)).container);
+    const observer = within(render(serviceRow(readyProject)).container);
+    fireEvent.click(requester.getByRole('button', { name: action }));
+    expect(await requester.findByText(guidance)).toBeVisible();
+    expect(observer.queryByText(guidance)).toBeNull();
+    for (const view of [requester, observer]) {
+      expect(view.getByRole('button', { name: /Open in Claude Code/ })).toBeEnabled();
+      expect(view.getByRole('button', { name: /Connect with SSH/ })).toBeEnabled();
+      expect(view.getByRole('button', { name: action })).toBeEnabled();
+    }
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(problem === 'alias' ? 2 : 1);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+// A late local alias response cannot finish an interrupted SSH handoff after
+// the controller has withdrawn proof. Recovery offers a new explicit action.
+test('ends local SSH handoff when proof expires during alias lookup', async () => {
+  const previous = globalThis.fetch;
+  let alias!: (response: Response) => void;
+  globalThis.fetch = jest.fn(async input => String(input).includes('/service-opens') ?
+    { ok: true, status: 204 } as Response : new Promise<Response>(resolve => { alias = resolve; }));
+  try {
+    const view = render(serviceRow(readyProject));
+    fireEvent.click(screen.getByRole('button', { name: /Connect with SSH/ }));
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    view.rerender(serviceRow({ ...readyProject, services: ['code-server', 'claude-code'], requestableServices: ['code-server', 'claude-code'],
+      serviceStates: { ...readyProject.serviceStates, ssh: 'unknown' } }));
+    expect(screen.queryByRole('button', { name: /Connect with SSH/ })).not.toBeInTheDocument();
+    await act(async () => alias({ ok: true, json: async () => ({ alias: 'shiftbox-project' }) } as Response));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('Opening SSH…')).toBeNull();
+    view.rerender(serviceRow(readyProject));
+    expect(screen.getByRole('button', { name: /Connect with SSH/ })).toBeEnabled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    globalThis.fetch = previous;
+  }
 });

@@ -18,8 +18,28 @@ import (
 // registration or workspace authority.
 var ErrGuestUnauthorized = errors.New("guest identity is not authorized")
 
+// ServiceStartupHeader negotiates independent service checks without changing
+// the first JSON exchange with previous agents or controllers.
+const ServiceStartupHeader = "ShiftBox-Service-Startup"
+const BrowserVerifiedHeader = "ShiftBox-Browser-Verified"
+const BrowserFailureHeader = "ShiftBox-Browser-Preparation-Failed"
+
+// BrowserVerification identifies one dispatched primary in poll headers.
+func BrowserVerification(operation string, version, generation int64, container string) string {
+	if operation == "" || version < 1 || generation < 1 || !dockerContainerID.MatchString(container) {
+		return ""
+	}
+	return operation + "/" + strconv.FormatInt(version, 10) + "/" + strconv.FormatInt(generation, 10) + "/" + container
+}
+
+func browserVerificationMatches(value string, op *localOperation) bool {
+	return value != "" && op != nil && op.Command == ensureDevelopmentCommand &&
+		value == BrowserVerification(op.ID, op.Version, op.Generation, op.Connection.ID)
+}
+
 // Contact describes the workspace authority established by an authenticated poll.
 type Contact struct {
+	BrowserVerified        string
 	ImageCacheOffer        string
 	WorkspaceID            string
 	OwnerID                string

@@ -160,7 +160,7 @@ func configurationEvidence(ctx context.Context, db *sql.DB, op operation.Operati
 		case "guest.ide_start_failed":
 			return "", &operation.StepFailure{Detail: "The browser IDE could not start in the Dev Container."}
 		case "guest.later_setup_failed":
-			return "", &operation.StepFailure{Detail: "A Dev Container hook failed after the connection gate."}
+			return "", &operation.StepFailure{Detail: "Remaining project setup failed after the connection gate. See the workspace logs for details."}
 		case "guest.lifecycle_interrupted":
 			return "", &operation.StepFailure{Detail: "The guest restarted during a Dev Container setup hook."}
 		default:

@@ -186,6 +186,13 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		report := guest.PollReport{GuestRelease: input.GuestRelease, ProtocolVersion: input.ProtocolVersion,
 			Version: input.LastOperationVersion, Operation: input.OperationReport, Probes: input.Probes,
 			WatchedProcesses: input.WatchedProcesses, SSHActivityAt: input.SSHActivityAt, ClaudeActivityAt: input.ClaudeActivityAt}
+		offers := r.Header.Values(guest.ServiceStartupHeader)
+		report.EarlyReceipt = len(offers) == 1 && offers[0] == "1"
+		if report.EarlyReceipt {
+			if failures := r.Header.Values(guest.BrowserFailureHeader); len(failures) == 1 && len(failures[0]) <= 160 {
+				report.BrowserFailure = failures[0]
+			}
+		}
 		if input.LastOperationID != nil {
 			report.LastOperationID = *input.LastOperationID
 		}
@@ -204,6 +211,12 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(guest.ProbeReportsHeader, "1")
+		if report.EarlyReceipt {
+			w.Header().Set(guest.ServiceStartupHeader, "1")
+			if contact.BrowserVerified != "" {
+				w.Header().Set(guest.BrowserVerifiedHeader, contact.BrowserVerified)
+			}
+		}
 		if contact.ImageCacheOffer != "" {
 			w.Header().Set(guest.ImageCacheOfferHeader, contact.ImageCacheOffer)
 		}

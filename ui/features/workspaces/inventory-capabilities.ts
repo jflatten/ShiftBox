@@ -1,7 +1,6 @@
 import { QueryClient, QueryObserver, type FetchQueryOptions } from '@tanstack/react-query';
 import { availableWorkspaceCommands, workspaceDetailOptions } from './workspace-commands';
-import { workspaceSSHOptions } from './workspace-ssh-service';
-import { servicesTransitioning, workspaceName, type Workspace } from './workspace';
+import { workspaceName, type Workspace } from './workspace';
 
 const commandLabels = {
   interrupt: 'Stop deployment', start: 'Start', stop: 'Stop', rebuild: 'Rebuild', ide: 'Open IDE',
@@ -43,9 +42,8 @@ export function inventoryMenuCommands(workspace?: Workspace, progressId = worksp
 interface InventoryOptions {
   client: QueryClient;
   accountId: string;
-  service?: string;
   action?: string;
-  sort?: 'services' | 'actions';
+  sort?: 'actions';
   direction: 'asc' | 'desc';
   signal: AbortSignal;
 }
@@ -73,24 +71,6 @@ async function readShared<T>(options: FetchQueryOptions<T, Error, T, string[]>, 
 
 async function inspectRow(row: Workspace, options: InventoryOptions): Promise<string[] | null> {
   const labels: string[] = [];
-  if (options.service || options.sort === 'services') {
-    const services = servicesTransitioning(row) ? [] : row.services;
-    const ide = services?.includes('code-server') === true;
-    const claude = services?.includes('claude-code') === true;
-    if ((options.service === 'ide' && !ide) || (options.service === 'claude-code' && !claude) ||
-      (options.service === 'none' && (ide || claude))) return null;
-    const needsAlias = options.sort === 'services' || options.service === 'ssh' || options.service === 'none';
-    const ssh = needsAlias && services?.includes('ssh') && (
-      (row.desiredState === 'stopped' && row.observedState === 'stopped') ||
-      (row.desiredState === 'running' && row.observedState === 'running' &&
-        !!await readShared(workspaceSSHOptions(row.id, options.accountId), options)));
-    if ((options.service === 'ssh' && !ssh) || (options.service === 'none' && ssh)) return null;
-    if (options.sort === 'services') {
-      if (claude) labels.push('Open in Claude Code');
-      if (ide) labels.push('Open VS Code');
-      if (ssh) labels.push('SSH');
-    }
-  }
   if (options.action || options.sort === 'actions') {
     let workspace = row;
     const actionsFromList = options.sort !== 'actions' && (options.action === 'open-workspace' || options.action === 'progress');
@@ -112,7 +92,7 @@ async function inspectRow(row: Workspace, options: InventoryOptions): Promise<st
 
 export async function applyInventoryCapabilities(rows: Workspace[], options: InventoryOptions): Promise<Workspace[]> {
   options.signal.throwIfAborted();
-  if (!options.service && !options.action && !options.sort) return rows;
+  if (!options.action && !options.sort) return rows;
   const stop = new AbortController();
   const readOptions = { ...options, signal: AbortSignal.any([options.signal, stop.signal]) };
   const labels: (string[] | null)[] = new Array(rows.length);

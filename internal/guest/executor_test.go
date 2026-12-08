@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -171,6 +172,101 @@ func TestGuestPollSendsCommittedLifecycleEvidence(t *testing.T) {
 	if second.Report == nil || second.LastOperationVersion != 7 || second.LastOperationID != ensureDispatch().ID ||
 		second.Report.Evidence.ContainerID != id || !second.Report.Evidence.WaitForReached {
 		t.Errorf("second poll = %+v, want persisted waitFor evidence for operation version 7", second)
+	}
+}
+
+// TestGuestPollPublishesConfiguredGate holds the CLI at the selected gate,
+// then denies browser preparation. A failed hook must leave no primary, while
+// a successful hook must produce an immediate receipt despite the browser.
+func TestGuestPollPublishesConfiguredGate(t *testing.T) {
+	for _, kind := range []string{"provision", "start"} {
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/failure=%t", kind, fail), func(t *testing.T) {
+				state := t.TempDir()
+				path := filepath.Join(state, "operation.json")
+				journal, err := loadLocalJournal(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := strings.Repeat("e", 64)
+				waitFor := "updateContentCommand"
+				merged := "{}"
+				if kind == "start" {
+					waitFor = "postStartCommand"
+					merged = `{"waitFor":"postStartCommand"}`
+				}
+				reached, release := make(chan struct{}), make(chan struct{})
+				runtime := devContainer{workspace: filepath.Join(state, "project"), ide: true,
+					run: func(ctx context.Context, program string, args ...string) ([]byte, error) {
+						if program == devContainerCLI && args[0] == "up" {
+							if !slices.Contains(args, "--skip-non-blocking-commands") {
+								t.Errorf("up arguments %q omitted the CLI waitFor boundary", args)
+							}
+							close(reached)
+							select {
+							case <-release:
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							}
+							if fail {
+								return nil, errors.New("required hook exited 1")
+							}
+							return fmt.Appendf(nil, `{"outcome":"success","containerId":%q,"mergedConfiguration":%s}`, id, merged), nil
+						}
+						return nil, errors.New("browser bundle temporarily unavailable")
+					},
+				}
+				response := fmt.Sprintf(`{"protocolVersion":"1","workspaceGeneration":4,"desiredState":"running",
+					"serverTime":"2026-11-14T00:00:00Z","certificate":{"renewAfter":"2026-11-14T04:00:00Z"},
+					"operation":{"id":%q,"version":7,"type":%q,"command":"ensure-development-container",
+					"arguments":{"devcontainerPath":"devcontainer.json","retainedMounts":[]}},"nextPollAfterSeconds":30}`, ensureDispatch().ID, kind)
+				client := &http.Client{Transport: proofRoundTripper(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Shiftbox-Service-Startup": {"1"}},
+						Body: io.NopCloser(strings.NewReader(response))}, nil
+				})}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					delay, err := pollAgent(ctx, client, "https://controller.test"+pollPath, newGuestPollRequest("1", "current", journal), journal, runtime, nil, nil)
+					if err == nil && delay != 0 {
+						err = fmt.Errorf("new gate receipt incurred %s delay", delay)
+					}
+					done <- err
+				}()
+				select {
+				case <-reached:
+				case err := <-done:
+					t.Fatalf("poll ended before reaching CLI gate: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				blocked, err := loadLocalJournal(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if request := newGuestPollRequest("1", "current", blocked); request.Report != nil {
+					t.Errorf("poll during held %s = %+v, want no receipt", waitFor, request.Report)
+				}
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				saved, err := loadLocalJournal(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := newGuestPollRequest("1", "current", saved).Report
+				if fail {
+					if got == nil || got.Problem != problemRequired || got.Evidence.WaitForReached {
+						t.Errorf("poll after failed %s = %+v, want shared failure without primary", waitFor, got)
+					}
+				} else if got == nil || got.Status != "running" || got.Step != "devcontainer.wait_for" ||
+					got.Evidence.ContainerID != id || !got.Evidence.WaitForReached || saved.state.Operation.Connection.WaitFor != waitFor {
+					t.Errorf("poll after completed %s = %+v, want running receipt for %s during browser setup", waitFor, got, id)
+				}
+			})
+		}
 	}
 }
 
@@ -792,6 +888,113 @@ func TestGuestExecutorWithDevContainerCLI(t *testing.T) {
 				t.Errorf("ensureDevelopment(after restart) = %+v, %v, want success in the same attempt and container", resumed, err)
 			}
 			checkHooks(requiredHooks + "later\n")
+		})
+	}
+}
+
+// TestGuestPollContinuesDuringRemainingHooks holds a later hook on the final
+// container. The poll loop must still return its accepted gate on redelivery.
+func TestGuestPollContinuesDuringRemainingHooks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	journal, err := loadLocalJournal(filepath.Join(t.TempDir(), "operation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("9", 64)
+	entered := make(chan struct{})
+	runtime := devContainer{earlyReceipt: true, workspace: t.TempDir(), run: func(ctx context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "up" {
+			return fmt.Appendf(nil, `{"outcome":"success","containerId":%q,"mergedConfiguration":{}}`, id), nil
+		}
+		if args[0] == "run-user-commands" && slices.Contains(args, id) {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("unexpected command %v", args)
+	}}
+	dispatch := ensureDispatch()
+	if _, err := journal.ensureDevelopment(ctx, dispatch, runtime); err != nil {
+		t.Fatal(err)
+	}
+	_, err = journal.ensureDevelopment(ctx, dispatch, runtime)
+	if err != nil {
+		t.Fatalf("poll loop during later hook returned %v, want a prompt gate receipt", err)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if _, err := journal.ensureDevelopment(ctx, dispatch, runtime); err != nil {
+		t.Fatal(err)
+	}
+	got := newGuestPollRequest("1", "current", journal).Report
+	if got == nil || got.Status != "running" || !got.Evidence.WaitForReached || got.Evidence.ContainerID != id {
+		t.Errorf("poll during later hook = %+v, want accepted final primary", got)
+	}
+}
+
+// TestNegotiatedGateVerifiesRetainedPrimary rejects a usable home on the
+// wrong checkout, and a correctly mounted checkout the developer cannot use.
+func TestNegotiatedGateVerifiesRetainedPrimary(t *testing.T) {
+	for _, problem := range []string{"wrong checkout", "missing volume", "permission denied", "healthy"} {
+		t.Run(problem, func(t *testing.T) {
+			project, _ := builtImageWorkspaceFixture(t, "devcontainer.json")
+			state := filepath.Dir(project)
+			home := filepath.Join(state, "retained-home", "data")
+			if err := os.MkdirAll(home, 0700); err != nil {
+				t.Fatal(err)
+			}
+			uid, gid := os.Getuid(), os.Getgid()
+			for name, value := range map[string]string{"target": "/home/developer", "owner": homeOwner(uid, gid)} {
+				if err := os.WriteFile(filepath.Join(state, "retained-home", name), []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := strings.Repeat("4", 64)
+			runtime := devContainer{workspace: project, earlyReceipt: true, retainHome: true, repository: &repositoryPreparation{},
+				setProjectOwner: func(context.Context, string, int, int) error { return nil }}
+			runtime.run = func(_ context.Context, program string, args ...string) ([]byte, error) {
+				switch {
+				case program == devContainerCLI && args[0] == "up":
+					return fmt.Appendf(nil, `{"outcome":"success","containerId":%q,"mergedConfiguration":{"remoteUser":"developer"}}`, id), nil
+				case program == devContainerCLI && args[0] == "run-user-commands":
+					return []byte(`{"outcome":"success"}`), nil
+				case program == devContainerCLI && args[0] == "exec":
+					if !slices.Contains(args, id) || problem == "permission denied" {
+						return nil, errors.New("cannot access project")
+					}
+					return nil, nil
+				case program == "/usr/bin/docker" && args[1] == "exec":
+					identity := fmt.Sprintf("%d %d\n", uid, gid)
+					if strings.Contains(args[len(args)-1], "getent") {
+						identity += "/home/developer\n"
+					}
+					return []byte(identity), nil
+				case program == "/usr/bin/docker" && slices.Contains(args, "{{json .HostConfig.Mounts}}"):
+					return json.Marshal([]namedVolume{{Type: "volume", Source: "data", Target: "/data"}})
+				case program == "/usr/bin/docker" && args[1] == "inspect":
+					mounts := []dockerMount{{Type: "bind", Source: home, Destination: "/home/developer", RW: true}}
+					if problem != "wrong checkout" {
+						mounts = append(mounts, dockerMount{Type: "bind", Source: project, Destination: "/workspaces/project", RW: true})
+					}
+					if problem != "missing volume" {
+						mounts = append(mounts, dockerMount{Type: "volume", Name: "data", Destination: "/data", RW: true})
+					}
+					return json.Marshal(mounts)
+				}
+				return nil, fmt.Errorf("unexpected command %q %q", program, args)
+			}
+			got, err := runtime.ensure(t.Context())
+			if problem == "healthy" {
+				if err != nil || got.ID != id {
+					t.Fatalf("ensure(%s) = %+v, %v, want configured final primary", problem, got, err)
+				}
+			} else if err == nil || got.ID != "" {
+				t.Fatalf("ensure(%s) = %+v, %v, want no entry receipt", problem, got, err)
+			}
 		})
 	}
 }

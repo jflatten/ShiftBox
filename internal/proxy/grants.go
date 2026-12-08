@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"time"
 
@@ -28,6 +29,15 @@ type OriginScope struct {
 	Generation  int64
 	Service     string
 	Origin      string
+	Primary     PrimaryOrigin
+}
+
+// PrimaryOrigin binds a browser credential to the verified development service.
+// Preview and repair credentials have their own independent scopes.
+type PrimaryOrigin struct {
+	OperationID, ContainerID           string
+	DispatchVersion, ManualStopVersion int64
+	TunnelID                           uint64
 }
 
 // OriginAuthority records the session and exact authorization used at issuance.
@@ -59,7 +69,7 @@ func IssueOriginGrant(ctx context.Context, tx *sql.Tx, authority OriginAuthority
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	token, digest, err := newOriginCredential()
+	token, digest, err := newOriginCredential(scope)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -77,11 +87,11 @@ func IssueOriginGrant(ctx context.Context, tx *sql.Tx, authority OriginAuthority
 // ConsumeOriginGrant exchanges a token once. The caller must validate the
 // returned authority and roll back the transaction if it has changed.
 func ConsumeOriginGrant(ctx context.Context, tx *sql.Tx, scope OriginScope, token string, now time.Time) (OriginExchange, error) {
-	digest, ok := originDigest(token)
+	digest, ok := scope.originDigest(token)
 	if !ok || !scope.valid() {
 		return OriginExchange{}, ErrOriginGrant
 	}
-	cookie, cookieDigest, err := newOriginCredential()
+	cookie, cookieDigest, err := newOriginCredential(scope)
 	if err != nil {
 		return OriginExchange{}, err
 	}
@@ -105,7 +115,7 @@ func ConsumeOriginGrant(ctx context.Context, tx *sql.Tx, scope OriginScope, toke
 // ReadOriginCookie recovers a service credential only within its original
 // scope. Callers must also recheck current workspace and session authority.
 func ReadOriginCookie(ctx context.Context, tx *sql.Tx, scope OriginScope, cookie string, now time.Time) (OriginAuthority, error) {
-	digest, ok := originDigest(cookie)
+	digest, ok := scope.originDigest(cookie)
 	if !ok || !scope.valid() {
 		return OriginAuthority{}, ErrOriginGrant
 	}
@@ -133,17 +143,17 @@ func (s OriginScope) valid() bool {
 		s.WorkspaceID != "" && s.Generation > 0 && len(s.Service) <= 63 && tunnelServiceKey.MatchString(s.Service)
 }
 
-func newOriginCredential() (string, string, error) {
+func newOriginCredential(scope OriginScope) (string, string, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
-	digest, _ := originDigest(token)
+	digest, _ := scope.originDigest(token)
 	return token, digest, nil
 }
 
-func originDigest(token string) (string, bool) {
+func (s OriginScope) originDigest(token string) (string, bool) {
 	if len(token) != 43 {
 		return "", false
 	}
@@ -151,10 +161,23 @@ func originDigest(token string) (string, bool) {
 	if err != nil || len(decoded) != 32 {
 		return "", false
 	}
+	// Include the verified primary in the credential digest. A later incarnation
+	// of the same VM cannot redeem its predecessor's exchange token or cookie.
+	if s.Primary != (PrimaryOrigin{}) {
+		b := s.Primary
+		decoded = fmt.Appendf(decoded, "/ide/%q/%d/%d/%q/%d", b.OperationID, b.DispatchVersion, b.ManualStopVersion, b.ContainerID, b.TunnelID)
+	}
 	hash := sha256.Sum256(decoded)
 	return hex.EncodeToString(hash[:]), true
 }
 
 func grantTime(stamp time.Time) string {
 	return stamp.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+// RevokePrimaryOriginGrants retires both unconsumed grants and exchanged
+// cookies in the transaction that accepts a stop or replaces the primary.
+func RevokePrimaryOriginGrants(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE origin_grants SET revoked_at=$1 WHERE workspace_id=$2 AND service_key='ide' AND revoked_at IS NULL`, grantTime(now), id)
+	return err
 }

@@ -16,6 +16,7 @@ import (
 
 // WorkspaceRuntime owns the guest listeners and durable workspace worker.
 type WorkspaceRuntime struct {
+	primary     *PrimaryServices
 	listeners   *GuestListeners
 	worker      *operation.Worker
 	retention   *workspaceRetentionSchedule
@@ -36,6 +37,17 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 	if err != nil {
 		return nil, err
 	}
+	if state.PrimaryServices == nil {
+		state.PrimaryServices = newPrimaryServices(state.DB, listeners.Tunnels, hosts, now)
+	}
+	primary := state.PrimaryServices
+	listeners.PrimaryServices = primary
+	listeners.Tunnels.OnChange = func(id string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = primary.Refresh(ctx, id)
+	}
+	journal.WorkspaceChanged = primary.Refresh
 	enrollment := guest.NewEnrollment(state.DB, state.GuestCA)
 	listeners.Secrets = state.Secrets
 	listeners.WorkspaceLogs = &state.workspaceLogs
@@ -54,13 +66,7 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 	if err != nil {
 		return nil, err
 	}
-	probe := func(ctx context.Context, id string, generation int64) error {
-		host, err := hosts.ServiceAuthority(id, "ide")
-		if err != nil {
-			return err
-		}
-		return listeners.Tunnels.ProbeIDE(ctx, id, generation, host)
-	}
+	probe := workspace.MonitorIDEProbe(state.DB, primary.Monitor, now, listeners.Tunnels.Binding)
 	store := workspace.NewStore(state.DB)
 	power := workspace.NewPowerExecutor(store, machines, now, probe)
 	power.SetDeletionAccessCloser(listeners.Tunnels.Registry.CloseWorkspaceAccess)
@@ -93,16 +99,31 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 			retention.checkpoint = listeners.Checkpoint
 		}
 	}
-	return &WorkspaceRuntime{listeners: endpoints, worker: worker, retention: retention, maintenance: maintenance}, nil
+	return &WorkspaceRuntime{primary: primary, listeners: endpoints, worker: worker, retention: retention, maintenance: maintenance}, nil
 }
 
 // Serve runs workspace reconciliation, guest communication and configured
 // retention together. A service exit cancels its peers and waits for them.
 func (r *WorkspaceRuntime) Serve(ctx context.Context) error {
+	if err := r.primary.restore(ctx); err != nil {
+		r.Close()
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 3+len(r.maintenance))
 	count := 2 + len(r.maintenance)
+	// Buffer the wake so proof arriving while a step is running also advances
+	// the verifier immediately after that step releases its journal lease.
+	wake := make(chan struct{}, 1)
+	unsubscribe := r.primary.Monitor.Subscribe(func(string) {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	})
+	defer unsubscribe()
+	r.worker.Wake = wake
 	go func() { done <- r.listeners.Serve(ctx) }()
 	go func() { done <- r.worker.Run(ctx, time.Second) }()
 	for _, worker := range r.maintenance {
@@ -121,4 +142,4 @@ func (r *WorkspaceRuntime) Serve(ctx context.Context) error {
 }
 
 // Close releases the listener binds, including before Serve.
-func (r *WorkspaceRuntime) Close() { r.listeners.Close() }
+func (r *WorkspaceRuntime) Close() { r.listeners.Close(); r.primary.Monitor.Close() }

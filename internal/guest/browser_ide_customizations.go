@@ -59,16 +59,29 @@ if (JSON.stringify(merged) !== JSON.stringify(existing)) {
 }
 `
 
-// applyVSCodeCustomizations runs inside the development container as its remote
-// user. An editor customization failure is recoverable without entering repair.
-func (d devContainer) applyVSCodeCustomizations(ctx context.Context, id string, customizations []vsCodeCustomization) {
-	if len(customizations) == 0 {
-		return
-	}
+// applyEditorSettings runs in the configured developer's home before the workbench starts.
+func (d devContainer) applyEditorSettings(ctx context.Context, id string, customizations []vsCodeCustomization) error {
 	settings := make(map[string]json.RawMessage)
-	extensions := make(map[string]string)
 	for _, customization := range customizations {
 		maps.Copy(settings, customization.Settings)
+	}
+	if len(settings) == 0 {
+		return nil
+	}
+	started := time.Now()
+	data, err := json.Marshal(settings)
+	if err == nil {
+		settingsCtx, cancel := context.WithTimeout(ctx, codeServerStartTimeout)
+		defer cancel()
+		_, err = d.command(settingsCtx, "exec", "--container-id", id, "--", codeServerDir+"/lib/node", "-e", applyCodeServerSettings, "--", string(data))
+	}
+	d.measurePhase("ide_settings", started, err)
+	return err
+}
+
+func requestedExtensions(ctx context.Context, customizations []vsCodeCustomization) []string {
+	extensions := make(map[string]string)
+	for _, customization := range customizations {
 		for _, extension := range customization.Extensions {
 			name, excluded := strings.CutPrefix(extension, "-")
 			identifier, version, versioned := strings.Cut(name, "@")
@@ -87,24 +100,13 @@ func (d devContainer) applyVSCodeCustomizations(ctx context.Context, id string, 
 			}
 		}
 	}
-	if len(settings) != 0 {
-		started := time.Now()
-		data, err := json.Marshal(settings)
-		if err == nil {
-			settingsCtx, cancel := context.WithTimeout(ctx, codeServerStartTimeout)
-			_, err = d.command(settingsCtx, "exec", "--container-id", id, "--",
-				codeServerDir+"/lib/node", "-e", applyCodeServerSettings, "--", string(data))
-			cancel()
-		}
-		d.measurePhase("ide_settings", started, err)
-		if err != nil {
-			slog.WarnContext(ctx, "Could not apply Dev Container VS Code settings", "err", err)
-		}
+	return slices.Sorted(maps.Values(extensions))
+}
+
+func (d devContainer) installExtensions(ctx context.Context, id string, requested []string) error {
+	if len(requested) == 0 {
+		return nil
 	}
-	if len(extensions) == 0 {
-		return
-	}
-	requested := slices.Sorted(maps.Values(extensions))
 	args := []string{"--container-id", id, "--", codeServerDir + "/bin/code-server", "--config=/dev/null", "--disable-telemetry"}
 	for _, extension := range requested {
 		args = append(args, "--install-extension="+extension)
@@ -114,7 +116,5 @@ func (d devContainer) applyVSCodeCustomizations(ctx context.Context, id string, 
 	started := time.Now()
 	_, err := d.command(installCtx, "exec", args...)
 	d.measurePhase("ide_extensions", started, err)
-	if err != nil {
-		slog.WarnContext(ctx, "Could not install all Dev Container VS Code extensions", "extensions", requested, "err", err)
-	}
+	return err
 }

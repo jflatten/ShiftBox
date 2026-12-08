@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { ActionIcon, Alert, Anchor, Image, Loader, Stack, Text, Tooltip } from '@mantine/core';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Anchor, Stack, Text } from '@mantine/core';
 import { readProblem } from '../../lib/api-problem';
 
 type LaunchState = { phase: 'pending' } |
   { phase: 'failed'; title: string; detail?: string; setup?: boolean };
 const setupError = { phase: 'failed', title: 'Set up the ShiftBox Local Helper', setup: true,
   detail: 'Install or update the helper, pair it with your ShiftBox account, then try again.' } as const;
-const launchLabel = 'Open in Claude Code';
 
 export function useClaudeLaunch(workspaceId: string | undefined, accountId: string) {
   const active = useRef<AbortController | undefined>(undefined);
@@ -29,7 +28,7 @@ export function useClaudeLaunch(workspaceId: string | undefined, accountId: stri
       active.current = undefined;
       attempt.abort();
       setState({ phase: 'failed', title: 'Workspace launch timed out', detail: 'Try opening the workspace again.' });
-    }, 330_000);
+    }, 16 * 60_000 + 30_000);
     attempt.signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true });
     try {
       const options = { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -55,31 +54,22 @@ export function useClaudeLaunch(workspaceId: string | undefined, accountId: stri
     }
   }
 
-  function cancel() {
+  const cancel = useCallback(() => {
     active.current?.abort();
     active.current = undefined;
     setState(undefined);
-  }
+  }, []);
 
   return { state, launch, cancel };
 }
 
-export function WorkspaceClaudeService({ name, handoff }: { name: string; handoff: ReturnType<typeof useClaudeLaunch> }) {
-  const { state, launch } = handoff;
-  const pending = state?.phase === 'pending';
-  return <Stack gap={4} align="flex-start">
-    <Tooltip label={launchLabel} disabled={pending} events={{ hover: true, focus: true, touch: false }}>
-      <ActionIcon size={48} variant="subtle" disabled={pending} aria-busy={pending || undefined} style={pending ? { background: 'transparent' } : undefined}
-        aria-label={pending ? `Opening ${name} in Claude Code` : launchLabel} onClick={() => void launch()}>
-        {pending ? <Loader size={28} color="var(--mantine-primary-color-light-color)" aria-hidden /> : <Image src="/services/claude-icon.png" alt="" w={39} h={39} />}
-      </ActionIcon>
-    </Tooltip>
-    {state?.phase === 'failed' ? <Alert color="red" title={state.title}>
-      <Stack gap={4}>
-        <Text size="sm">Could not open {name} in Claude Desktop.</Text>
-        {state.detail ? <Text size="sm">{state.detail}</Text> : null}
-        {state.setup ? <Anchor href="/account/helper/">Helper setup</Anchor> : null}
-      </Stack>
-    </Alert> : null}
-  </Stack>;
+export function WorkspaceClaudeFeedback({ name, state }: { name: string; state?: LaunchState }) {
+  if (state?.phase !== 'failed') return null;
+  return <Alert color="red" title={state.title}>
+    <Stack gap={4}>
+      <Text size="sm">Could not open {name} in Claude Desktop.</Text>
+      {state.detail ? <Text size="sm">{state.detail}</Text> : null}
+      {state.setup ? <Anchor href="/account/helper/">Helper setup</Anchor> : null}
+    </Stack>
+  </Alert>;
 }

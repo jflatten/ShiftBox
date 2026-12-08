@@ -206,3 +206,84 @@ func (s *stubEnrollment) CleanupDelivery(context.Context, string, provider.Works
 	s.cleanups++
 	return nil
 }
+
+// A fresh provision can verify the workbench as soon as the shared controller
+// check succeeds, even when the local guest health report remains absent.
+func TestProvisionUsesSharedBrowserProof(t *testing.T) {
+	testVerificationProof(t, "provision", "workspace.launch")
+}
+
+func testVerificationProof(t *testing.T, kind, action string) {
+	t.Helper()
+	ctx := t.Context()
+	db := openWorkspaceDatabase(t, "sqlite")
+	id := "verification-workspace"
+	seedReservationWorkspaces(t, db, id)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(`DELETE FROM guest_dispatches WHERE operation_id='attempt';
+			DELETE FROM operation_steps WHERE operation_id='attempt';
+			DELETE FROM operations WHERE id='attempt';
+			DELETE FROM guest_registrations WHERE workspace_id=$1`, id); err != nil {
+			t.Error(err)
+		}
+	})
+	now := time.Now().UTC()
+	exec(`UPDATE workspaces SET observed_state='running';
+		INSERT INTO guest_registrations(workspace_id,generation,state,certificate_not_after) VALUES($1,1,'active',$2);
+		INSERT INTO operations(id,workspace_id,generation,requested_by,request_key,type,originating_action,status,current_step,created_at,version)
+		VALUES('attempt',$1,1,'reservation-owner','initial',$3,$4,'running','verify_ide',$5,1);
+		INSERT INTO operation_steps(operation_id,step_index,step_key,label,status) VALUES('attempt',0,'configure','Configure','succeeded');
+		INSERT INTO guest_dispatches(operation_id,dispatch_version,status,container_id) VALUES('attempt',1,'running','primary')`,
+		id, now.Add(time.Hour).Format(time.RFC3339Nano), kind, action, now.Format(time.RFC3339Nano))
+	browser := make(chan struct{})
+	monitor := NewServiceMonitor(func(ctx context.Context, _ ServiceBinding, service string) ServiceProof {
+		if service == ProbeCodeServer {
+			select {
+			case <-browser:
+			case <-ctx.Done():
+				return ServiceProof{}
+			}
+		}
+		return ServiceProof{Available: true}
+	})
+	defer monitor.Close()
+	start, err := ReadServiceStartup(ctx, db, id, now)
+	if err != nil || !start.Probeable {
+		t.Fatalf("startup = %+v %v, want eligible", start, err)
+	}
+	start.TunnelID = 1
+	monitor.Update(start)
+	wait, bound := context.WithTimeout(ctx, time.Second)
+	defer bound()
+	if o, err := monitor.Wait(wait, start.ServiceBinding, ServiceSSH); err != nil || o.State != ServiceAvailable {
+		t.Fatalf("SSH proof = %+v %v", o, err)
+	}
+	op := operation.Operation{ID: "attempt", WorkspaceID: &id, Generation: 1}
+	tunnelID := start.TunnelID
+	probe := MonitorIDEProbe(db, monitor, func() time.Time { return now }, func(string, int64) uint64 { return tunnelID })
+	if _, err := verifyIDE(ctx, db, op, probe); !errors.Is(err, errIDEProbePending) {
+		t.Fatalf("verifyIDE with only SSH = %v, want pending", err)
+	}
+	close(browser)
+	if _, err := monitor.Wait(wait, start.ServiceBinding, ProbeCodeServer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyIDE(ctx, db, op, probe); err != nil {
+		t.Fatalf("verifyIDE with workbench and WebSocket = %v", err)
+	}
+	tunnelID++
+	if _, err := verifyIDE(ctx, db, op, probe); !errors.Is(err, errIDEProbePending) {
+		t.Fatalf("verifyIDE after tunnel replacement = %v, want pending", err)
+	}
+	tunnelID = start.TunnelID
+	exec("UPDATE guest_dispatches SET container_id='replacement' WHERE operation_id='attempt'")
+	if _, err := verifyIDE(ctx, db, op, probe); !errors.Is(err, errIDEProbePending) {
+		t.Fatalf("verifyIDE after replacement = %v, want pending", err)
+	}
+}

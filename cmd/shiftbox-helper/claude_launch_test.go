@@ -204,8 +204,8 @@ func TestClaudeHelperSlowLaunch(t *testing.T) {
 		cancel bool
 	}{
 		{"twenty seconds", 20 * time.Second, false},
-		{"near end of startup", 4*time.Minute - time.Second, false},
-		{"cancel near deadline", 5*time.Minute - time.Second, true},
+		{"near end of startup", 12*time.Minute - time.Second, false},
+		{"cancel near deadline", claudePrepareTimeout - time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -309,5 +309,42 @@ func TestClaudeHelperMappingDuringDesktopCheck(t *testing.T) {
 	w := f.launch(t.Context())
 	if w.Code != 403 || f.prepared.Load() != 0 || f.opened.Load() != 0 {
 		t.Errorf("withdrawn mapping: status %d, prepared %d, opened %d", w.Code, f.prepared.Load(), f.opened.Load())
+	}
+}
+
+// TestClaudeHelperDiscoversFreshWorkspace opens a newly admitted provision
+// before the helper's periodic sync. Only a workspace in discovery may open.
+func TestClaudeHelperDiscoversFreshWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name, items string
+		status      int
+		opens       int32
+	}{
+		{"authorized", `[{"id":"` + testClaudeWorkspace + `","name":"Demo project"}]`, 204, 1},
+		{"invisible", `[]`, 403, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClaudeHelperFixture(t)
+			if err := reconcileSSHConfig(f.handler.paths, f.handler.origin, "paired-account", nil); err != nil {
+				t.Fatal(err)
+			}
+			prepare := f.handler.client.Transport
+			reads := 0
+			f.handler.client.Transport = claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != helperDiscoveryPath {
+					return prepare.RoundTrip(r)
+				}
+				reads++
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("A", 43) {
+					t.Errorf("fresh discovery = %s %s with wrong helper scope", r.Method, r.URL)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"items":` + tc.items + `}`))}, nil
+			})
+			result := f.launch(t.Context())
+			if result.Code != tc.status || reads != 1 || f.prepared.Load() != tc.opens || f.opened.Load() != tc.opens {
+				t.Errorf("fresh %s workspace = HTTP %d, %d discoveries, %d prepares, %d handoffs; want %d, 1, %d, %d",
+					tc.name, result.Code, reads, f.prepared.Load(), f.opened.Load(), tc.status, tc.opens, tc.opens)
+			}
+		})
 	}
 }

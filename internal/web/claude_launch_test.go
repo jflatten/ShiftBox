@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
+	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/testutil/claudessh"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
 )
 
@@ -93,7 +96,16 @@ func TestClaudeLaunchPinnedTarget(t *testing.T) {
 					}
 				}
 			}
-			handler := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, nil, guest.Open, func() time.Time { return now }, "https://management.test", nil)
+			journal := operation.NewJournal(db, func() time.Time { return now }, uuid.NewString)
+			monitor, _ := sshMonitorFixture(t, db, journal, now, func(ctx context.Context, b workspace.ServiceBinding, service string) workspace.ServiceProof {
+				if service != workspace.ServiceClaude {
+					return workspace.ServiceProof{Available: true}
+				}
+				return web.ProbeSSHRoute(ctx, guest.Open, b.WorkspaceID, b.Generation, b.PrimaryID, service, false)
+			})
+			setSSHFixtureGate(t, db, lifecycleWorkspaceID, now)
+			executeLifecycleFixture(t, db, "UPDATE operations SET status='running',created_at=$1", now.Format(time.RFC3339Nano))
+			handler := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, func() time.Time { return now }, "https://management.test", nil, monitor)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			w := postClaudeLaunch(ctx, handler, token)
@@ -161,7 +173,13 @@ func TestClaudeLaunchStoppedAdmission(t *testing.T) {
 				grantWorkspaceSSHFixture(t, db)
 			}
 			guest := claudessh.New(t, lifecycleWorkspaceID, claudeFixtureFolder)
-			handler := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, func() time.Time { return now }, "https://management.test", nil)
+			monitor, refresh := sshMonitorFixture(t, db, journal, now, func(ctx context.Context, b workspace.ServiceBinding, service string) workspace.ServiceProof {
+				if service != workspace.ServiceClaude {
+					return workspace.ServiceProof{Available: true}
+				}
+				return web.ProbeSSHRoute(ctx, guest.Open, b.WorkspaceID, b.Generation, b.PrimaryID, service, false)
+			})
+			handler := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, func() time.Time { return now }, "https://management.test", nil, monitor)
 			wait := 5 * time.Second
 			if tc.name == "timeout" {
 				wait = 300 * time.Millisecond
@@ -189,7 +207,7 @@ func TestClaudeLaunchStoppedAdmission(t *testing.T) {
 				executeLifecycleFixture(t, db, tc.change)
 			}
 			if tc.name != "cancelled" && tc.name != "timeout" {
-				executeLifecycleFixture(t, db, `UPDATE workspaces SET observed_state='running'; UPDATE operation_steps SET status='succeeded' WHERE step_key='verify_ide'`)
+				publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
 			}
 			w := <-first
 			if tc.status == 200 {
@@ -209,11 +227,14 @@ func TestClaudeDisablePreservesExistingSSH(t *testing.T) {
 	executeLifecycleFixture(t, db, `UPDATE installations SET claude_code_enabled=1`)
 	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
 	peers := make(chan net.Conn, 1)
+	monitor, refresh := sshMonitorFixture(t, db, nil, now, nil)
+	publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
+	awaitFixtureService(t, monitor, lifecycleWorkspaceID, workspace.ServiceSSH)
 	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, nil, func(context.Context, string, int64, string) (net.Conn, string, error) {
 		controller, guest := net.Pipe()
 		peers <- guest
 		return controller, "fixture-key", nil
-	}, func() time.Time { return now }, "https://management.test", nil)
+	}, func() time.Time { return now }, "https://management.test", nil, monitor)
 	server := httptest.NewTLSServer(api)
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -249,7 +270,13 @@ func TestClaudeLaunchRetryAfterDisconnect(t *testing.T) {
 	executeLifecycleFixture(t, db, `UPDATE installations SET claude_code_enabled=1`)
 	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
 	guest := claudessh.New(t, lifecycleWorkspaceID, claudeFixtureFolder)
-	handler := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, func() time.Time { return now }, "https://management.test", nil)
+	monitor, refresh := sshMonitorFixture(t, db, journal, now, func(ctx context.Context, b workspace.ServiceBinding, service string) workspace.ServiceProof {
+		if service != workspace.ServiceClaude {
+			return workspace.ServiceProof{Available: true}
+		}
+		return web.ProbeSSHRoute(ctx, guest.Open, b.WorkspaceID, b.Generation, b.PrimaryID, service, false)
+	})
+	handler := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, func() time.Time { return now }, "https://management.test", nil, monitor)
 	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	lost, cancel := context.WithCancel(ctx)
@@ -261,7 +288,65 @@ func TestClaudeLaunchRetryAfterDisconnect(t *testing.T) {
 		t.Fatalf("abandoned request returned folder: %s", w.Body)
 	}
 	retry := startClaudeRequest(ctx, handler, token)
-	executeLifecycleFixture(t, db, `UPDATE workspaces SET observed_state='running'; UPDATE operation_steps SET status='succeeded' WHERE step_key='verify_ide'`)
+	publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
 	assertClaudeFolder(t, <-retry)
 	assertSSHStartCount(t, db, 1)
+}
+
+// Desktop uses the same authorized SSH data path after prepare. Isolated
+// browser failure leaves an established byte stream and new handoffs usable.
+func TestBrowserFailurePreservesSSHAndClaude(t *testing.T) {
+	db, now := readySSHWorkspace(t)
+	executeLifecycleFixture(t, db, "UPDATE installations SET claude_code_enabled=1")
+	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
+	m, refresh := sshMonitorFixture(t, db, nil, now, nil)
+	publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
+	awaitFixtureService(t, m, lifecycleWorkspaceID, workspace.ServiceClaude)
+	awaitFixtureService(t, m, lifecycleWorkspaceID, workspace.ServiceSSH)
+	peers := make(chan net.Conn, 1)
+	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, nil, func(context.Context, string, int64, string) (net.Conn, string, error) {
+		client, guest := net.Pipe()
+		peers <- guest
+		return client, "fixture-key", nil
+	}, func() time.Time { return now }, "https://management.test", nil, m)
+	server := httptest.NewTLSServer(api)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	connect := func() (*websocket.Conn, net.Conn) {
+		t.Helper()
+		socket, _, err := dialWorkspaceSSHFixture(ctx, server, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectSSHControl(t, ctx, socket, workspacessh.Ready)
+		return socket, <-peers
+	}
+	assertClaudeFolder(t, postClaudeLaunch(ctx, api, token))
+	first, peer := connect()
+	defer first.CloseNow()
+	defer peer.Close()
+	s, err := workspace.ReadServiceStartup(ctx, db, lifecycleWorkspaceID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.TunnelID = 1
+	s.BrowserFailure = "VS Code could not start."
+	m.Update(s)
+	assertClaudeFolder(t, postClaudeLaunch(ctx, api, token))
+	second, next := connect()
+	defer second.CloseNow()
+	defer next.Close()
+	for socket, guest := range map[*websocket.Conn]net.Conn{first: peer, second: next} {
+		if err := guest.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := socket.Write(ctx, websocket.MessageBinary, []byte("edit")); err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, 4)
+		if _, err := io.ReadFull(guest, data); err != nil || string(data) != "edit" {
+			t.Fatalf("read project stream during browser failure = %q %v", data, err)
+		}
+	}
 }

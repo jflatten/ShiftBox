@@ -1,0 +1,54 @@
+.iconTarget,
+.art {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.action:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mantine-color-text);
+  pointer-events: none;
+}
+
+.art[data-muted] {
+  filter: grayscale(1);
+  opacity: 0.48;
+}
+
+.marker {
+  position: absolute;
+  inset-inline-end: 2px;
+  bottom: 4px;
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: var(--mantine-color-body);
+  box-shadow: 0 0 0 2px var(--mantine-color-body);
+  color: var(--mantine-color-dimmed);
+  display: grid;
+  place-items: center;
+}
+
+.marker::before,
+.marker[data-probe-marker='failed']::after {
+  content: '';
+  grid-area: 1 / 1;
+  width: 8px;
+  height: 2px;
+  background: currentColor;
+}
+
+.marker[data-probe-marker='failed'] {
+  color: light-dark(var(--mantine-color-red-8), var(--mantine-color-red-4));
+}
+
+.marker[data-probe-marker='failed']::before {
+  transform: rotate(45deg);
+}
+
+.marker[data-probe-marker='failed']::after {
+  transform: rotate(-45deg);
+}

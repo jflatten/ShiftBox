@@ -377,7 +377,7 @@ paths:
         - name: sortBy
           in: query
           description: Sort the entire authorized inventory. Ties use workspace ID ascending. Unknown activity sorts last in either direction.
-          schema: { type: string, enum: [name, owner, state, cpu, memory, disk, activity] }
+          schema: { type: string, enum: [name, owner, state, cpu, memory, disk, activity, services] }
         - name: direction
           in: query
           description: The direction of the selected sort. Without sortBy the inventory uses workspace ID ascending.
@@ -403,6 +403,10 @@ paths:
         - name: lifecycleMode
           in: query
           schema: { type: string, enum: [settled, transitioning, timed_out, failed] }
+        - name: service
+          in: query
+          description: Filter by fresh caller-visible service availability or an eligible stopped-workspace start.
+          schema: { type: string, enum: [code-server, ssh, claude-code, none] }
         - name: lifecycleState
           in: query
           description: Match the current lifecycle chip before pagination.
@@ -548,6 +552,53 @@ paths:
                   enum: [ssh, code-server]
       responses:
         '202': { $ref: '#/components/responses/OperationAccepted' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /workspaces/service-events:
+    get:
+      tags: [Workspaces]
+      operationId: workspaceServiceEvents
+      responses:
+        '200':
+          description: Authorized workspace invalidations. Refresh the current view on connection and reconnection.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: workspace.services.changed carries a visible workspaceId. workspace.services.refresh carries an empty object.
+        default: { $ref: '#/components/responses/Error' }
+
+  /workspaces/{workspaceId}/service-opens:
+    post:
+      tags: [Workspaces]
+      operationId: openWorkspaceService
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WorkspaceServiceOpen' }
+      responses:
+        '201':
+          description: The initiating IDE click may exchange its single-use scoped grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [exchangeUrl, expiresAt]
+                properties:
+                  exchangeUrl: { type: string, format: uri }
+                  expiresAt: { type: string, format: date-time }
+        '204': { description: The initiating SSH click may resolve its managed local alias. }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+        '504': { $ref: '#/components/responses/Error' }
         default: { $ref: '#/components/responses/Error' }
 
   /workspaces/{workspaceId}/entry-grants:
@@ -2263,6 +2314,13 @@ components:
         id: { type: string, enum: [code-server] }
         status: { type: string, enum: [healthy, error] }
 
+    WorkspaceServiceOpen:
+      type: object
+      additionalProperties: false
+      required: [service]
+      properties:
+        service: { type: string, enum: [code-server, ssh] }
+        operationId: { type: string, format: uuid, description: The provision or start observed when the caller clicked. }
     Workspace:
       type: object
       required: [id, ownerId, templateId, templateRevision, desiredState, observedState, generation, resources, lifecycle, version]
@@ -2294,6 +2352,19 @@ components:
           items: { $ref: '#/components/schemas/ProbeResult' }
         services:
           description: Service actions available to the caller for this workspace, included on list items.
+          type: array
+          items: { type: string, enum: [code-server, ssh, claude-code] }
+        serviceStates:
+          description: Current availability of enabled primary services visible to this caller.
+          type: object
+          propertyNames: { enum: [code-server, ssh, claude-code] }
+          additionalProperties: { type: string, enum: [starting, available, failed, timed_out, unknown] }
+        serviceReasons:
+          type: object
+          propertyNames: { enum: [code-server, ssh, claude-code] }
+          additionalProperties: { type: string, maxLength: 256 }
+        requestableServices:
+          description: Services this caller can deliberately start, join or open.
           type: array
           items: { type: string, enum: [code-server, ssh, claude-code] }
         canOpenPreviews: { type: boolean }

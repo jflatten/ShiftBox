@@ -12,6 +12,7 @@ import (
 
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 const claudeInstallation = "00000000-0000-4000-8000-000000000001"
@@ -87,8 +88,9 @@ func TestClaudeCodeSettings(t *testing.T) {
 
 // TestClaudeCodeDiscovery lists each workspace under its current connection and start authority without dispatching probes or power operations.
 func TestClaudeCodeDiscovery(t *testing.T) {
-	db, _ := readySSHWorkspace(t)
-	principal, request := lifecycleReads(t, db)
+	db, now := readySSHWorkspace(t)
+	monitor, refresh := sshMonitorFixture(t, db, nil, now, nil)
+	principal, request := lifecycleReads(t, db, monitor)
 	principal.InstallationID = claudeInstallation
 	check := func(name string, want bool) {
 		t.Helper()
@@ -100,6 +102,9 @@ func TestClaudeCodeDiscovery(t *testing.T) {
 	}
 	check("default off", false)
 	executeLifecycleFixture(t, db, `UPDATE installations SET claude_code_enabled=1`)
+	check("enabled before route proof", false)
+	publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
+	awaitFixtureService(t, monitor, lifecycleWorkspaceID, workspace.ServiceClaude)
 	check("running owner", true)
 	principal.User.ID, principal.Session.UserID, principal.User.Role = "ssh-admin", "ssh-admin", "administrator"
 	check("ungranted administrator", false)

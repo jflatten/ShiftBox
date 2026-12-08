@@ -45,6 +45,7 @@ func TestDevContainerReleaseFixtures(t *testing.T) {
 			defer cancel()
 			root := t.TempDir()
 			copyDevContainerReleaseFixture(t, root, distro)
+			configureReleaseFixtureGate(t, root, distro)
 			// The volume name is shared by both builds of this disposable
 			// workspace but unique across test runs.
 			t.Setenv("SHIFTBOX_FIXTURE_VOLUME", "shiftbox-release-"+distro+"-"+filepath.Base(filepath.Dir(root)))
@@ -82,11 +83,55 @@ func TestDevContainerReleaseFixtures(t *testing.T) {
 			}
 
 			first := up()
+			// Mirror the guest's checkout preparation before invoking hooks. The
+			// release runner may be root while the configured developer is vscode.
+			identity := run(t, ctx, cli, append([]string{"exec"}, append(args, "sh", "-ec",
+				`printf '%s:%s\n%s' "$(id -u)" "$(id -g)" "$PWD"`)...)...)
+			owner, workspace, ok := strings.Cut(identity, "\n")
+			if !ok || !filepath.IsAbs(workspace) || workspace == "/" {
+				t.Fatalf("invalid fixture developer and workspace: %q", identity)
+			}
+			run(t, ctx, "docker", "exec", "--user", "0", first, "chown", "-R", "--", owner, workspace)
+			check("test -w . && test -x . && printf writable", "writable")
 			commands := append([]string{"run-user-commands", "--skip-non-blocking-commands"}, args...)
 			if err := os.WriteFile(filepath.Join(root, "fail-hook"), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			out, err := exec.CommandContext(ctx, cli, commands...).Output()
+			// Hold the chosen required command. The CLI invocation cannot return
+			// success while it is held, even when the initial container exists.
+			if err := os.WriteFile(filepath.Join(root, "hold-hook"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var out []byte
+			finished := make(chan error, 1)
+			go func() {
+				var err error
+				out, err = exec.CommandContext(ctx, cli, commands...).Output()
+				finished <- err
+			}()
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if _, err := os.Stat(filepath.Join(root, "hook-entered")); err == nil {
+					break
+				}
+				select {
+				case err := <-finished:
+					var exit *exec.ExitError
+					if errors.As(err, &exit) {
+						t.Logf("Required hook output: %s", exit.Stderr)
+					}
+					t.Fatalf("CLI completed before entering required hook: %s, %v", out, err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-ticker.C:
+				}
+			}
+			check("test ! -e ready && test ! -e later && cat /etc/os-release | sed -n 's/^ID=//p'", distro)
+			if err := os.Remove(filepath.Join(root, "hold-hook")); err != nil {
+				t.Fatal(err)
+			}
+			err := <-finished
 			var failed struct {
 				Outcome string `json:"outcome"`
 			}
@@ -99,14 +144,58 @@ func TestDevContainerReleaseFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			check("printf dirty > unfinished.txt", "")
 			if second := up("--remove-existing-container"); first == second {
 				t.Fatal("fixture retained the original container across rebuild")
 			}
 			run(t, ctx, cli, commands...)
-			check("test -e ready && test ! -e later && cat /var/lib/shiftbox-fixture/value", "retained")
+			check("test -w . && test -e ready && test ! -e later && cat unfinished.txt /var/lib/shiftbox-fixture/value", "dirtyretained")
 			run(t, ctx, cli, append([]string{"run-user-commands", "--skip-post-attach"}, args...)...)
-			check("cat later", "later")
+			if distro == "debian" {
+				check("cat later", "later")
+			}
+			if distro == "ubuntu" {
+				// The explicit postStartCommand must gate the retained container
+				// again after a real stop/start. Keep both the edit and the mount.
+				check("rm ready && touch fail-hook", "")
+				run(t, ctx, "docker", "stop", run(t, ctx, "docker", "ps", "-q", "--filter", "label="+label))
+				up()
+				if err := exec.CommandContext(ctx, cli, commands...).Run(); err == nil {
+					t.Fatal("resumed container skipped a failing required postStartCommand")
+				}
+				check("test ! -e ready && cat unfinished.txt /var/lib/shiftbox-fixture/value", "dirtyretained")
+			}
 		})
+	}
+}
+
+// configureReleaseFixtureGate retains the original image, local Feature and
+// mount, and selects the default or explicit hook for this ordering scenario.
+func configureReleaseFixtureGate(t *testing.T, root, distro string) {
+	t.Helper()
+	path := filepath.Join(root, ".devcontainer", "devcontainer.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	delete(config, "postCreateCommand")
+	delete(config, "waitFor")
+	stage := "updateContentCommand"
+	if distro == "ubuntu" {
+		stage = "postStartCommand"
+		config["waitFor"] = stage
+	}
+	config[stage] = "touch hook-entered && while test -e hold-hook; do sleep 0.1; done && test ! -e fail-hook && touch ready"
+	data, err = json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

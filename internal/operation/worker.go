@@ -67,6 +67,7 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+		case <-w.Wake:
 		}
 	}
 }

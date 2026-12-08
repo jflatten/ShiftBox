@@ -16,11 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/testsupport"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 	_ "modernc.org/sqlite"
 )
 
@@ -173,4 +175,116 @@ func TestInvalidEventCursor(t *testing.T) {
 			t.Errorf("cursor %q returned %d, want rejection", cursor, response.Code)
 		}
 	}
+}
+
+// Two signed-in views receive the same workspace invalidation as soon as the
+// controller changes its observation, without a user open or another poll.
+func TestWorkspaceServiceEventSubscribers(t *testing.T) {
+	db := keepAliveDatabase(t)
+	now := time.Now().UTC()
+	token := serviceViewerSession(t, db, "user", now)
+	m := workspace.NewServiceMonitor(nil)
+	defer m.Close()
+	h := web.WorkspaceServiceEventsHandler(db, "https://management.test", func() time.Time { return now }, &proxy.Registry{}, m)
+	server := httptest.NewServer(&h)
+	defer server.Close()
+	var views []*bufio.Reader
+	for range 2 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
+		client := http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("open stream = %d, want 200", resp.StatusCode)
+		}
+		views = append(views, bufio.NewReader(resp.Body))
+	}
+	m.Update(workspace.ServiceStartup{ServiceBinding: workspace.ServiceBinding{WorkspaceID: lifecycleWorkspaceID}, Starting: true, AdmittedAt: now})
+	for _, view := range views {
+		_, data := readEvent(t, view)
+		if data != `{"workspaceId":"`+lifecycleWorkspaceID+`"}` {
+			t.Errorf("service invalidation = %s, want visible ID only", data)
+		}
+	}
+}
+
+// A committed policy mutation invalidates the authorized inventory without
+// waiting for a health change. Session revocation closes this response and a
+// reconnect must authenticate again before it can subscribe to later changes.
+func TestWorkspaceServicePolicyAndSessionEvents(t *testing.T) {
+	db := keepAliveDatabase(t)
+	now := time.Now().UTC()
+	const origin = "https://management.test"
+	clock := func() time.Time { return now }
+	executeLifecycleFixture(t, db, `UPDATE users SET role='administrator' WHERE id='user';
+		UPDATE installations SET claude_code_enabled=1`)
+	token := serviceViewerSession(t, db, "user", now)
+	monitor := workspace.NewServiceMonitor(nil)
+	defer monitor.Close()
+	registry := &proxy.Registry{}
+	events := web.WorkspaceServiceEventsHandler(db, origin, clock, registry, monitor)
+	server := httptest.NewServer(&events)
+	defer server.Close()
+	connect := func(token string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
+		client := http.Client{Timeout: 3 * time.Second}
+		resp, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	stream := connect(token)
+	if stream.StatusCode != 200 {
+		t.Fatalf("stream = %d", stream.StatusCode)
+	}
+	reader := bufio.NewReader(stream.Body)
+	_, change := web.ClaudeCodeSettingsHandlers(db, origin, clock)
+	change = web.RefreshServiceViewsOnCommit(change, monitor)
+	request := httptest.NewRequest(change.Route.Method, origin+"/api/v1/admin/settings/claude-code", strings.NewReader(`{"enabled":false}`))
+	request.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
+	request.Header.Set("Origin", origin)
+	request.Header.Set("X-CSRF-Token", auth.CSRFToken(token))
+	request.Header.Set("If-Match", `"1"`)
+	recorder := httptest.NewRecorder()
+	change.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("change = %d: %s", recorder.Code, recorder.Body)
+	}
+	if _, data := readEvent(t, reader); data != "{}" {
+		t.Fatalf("policy change sent %q, want scope-wide refresh", data)
+	}
+	executeLifecycleFixture(t, db, `DELETE FROM sessions WHERE id='session-user'`)
+	if err := registry.CloseMatching(func(scope proxy.Scope) bool { return scope.SessionID == "session-user" }); err != nil {
+		t.Fatal(err)
+	}
+	// A disconnected stream sends no payload beyond its revocation point.
+	if tail, err := io.ReadAll(reader); len(tail) != 0 || (err != nil && !errors.Is(err, io.ErrUnexpectedEOF)) {
+		t.Fatalf("revoked stream: tail=%q, err=%v", tail, err)
+	}
+	if rejected := connect(token); rejected.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired-session reconnect = %d", rejected.StatusCode)
+	}
+	resumed := connect(serviceViewerSession(t, db, "user", now))
+	if resumed.StatusCode != 200 {
+		t.Fatalf("new session = %d", resumed.StatusCode)
+	}
+	monitor.Refresh()
+	if _, data := readEvent(t, bufio.NewReader(resumed.Body)); data != "{}" {
+		t.Fatalf("reconnected view = %q", data)
+	}
+	resumed.Body.Close()
 }

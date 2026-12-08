@@ -141,3 +141,37 @@ func TestInventoryFilterValidation(t *testing.T) {
 		}
 	}
 }
+
+// Candidates beyond the first SQL page can enter a service filter. Changing
+// a stopped row's eligibility also removes its action from the sorted results.
+func TestInventoryServiceFilterBeforePagination(t *testing.T) {
+	db := keepAliveDatabase(t)
+	executeLifecycleFixture(t, db, `WITH RECURSIVE offsets(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM offsets WHERE n<56)
+		INSERT INTO workspaces(id,name,installation_id,owner_user_id,template_id,template_revision,platform_artifact_id,
+			repository_url,devcontainer_path,cpu_count,memory_mib,disk_mib,network_policy_snapshot_json,desired_state,observed_state,
+			generation,ownership_marker,provider_instance_id,created_at,updated_at,version)
+		SELECT printf('00000000-0000-4000-8000-%012d',n+200),printf('Workspace %02d',n),installation_id,owner_user_id,
+			template_id,template_revision,platform_artifact_id,repository_url,devcontainer_path,cpu_count,memory_mib,disk_mib,network_policy_snapshot_json,
+			'stopped','stopped',generation,printf('fixture-%d',n),CASE WHEN n>=51 THEN printf('vm-%d',n) END,created_at,updated_at,version
+			FROM workspaces CROSS JOIN offsets`)
+	_, request := lifecycleReads(t, db)
+	var p lifecyclePage
+	decodeLifecycleRead(t, request("?service=ssh&sortBy=services"), &p)
+	if len(p.Items) != 6 || p.NextCursor != nil || p.Items[0].ID != "00000000-0000-4000-8000-000000000251" {
+		t.Fatalf("SSH-filtered inventory = %+v, want six eligible stopped rows beyond original first page", p)
+	}
+	executeLifecycleFixture(t, db, "UPDATE workspaces SET provider_instance_id=NULL WHERE id=$1", p.Items[0].ID)
+	decodeLifecycleRead(t, request("?service=ssh&sortBy=services"), &p)
+	if len(p.Items) != 5 {
+		t.Fatalf("SSH filter after VM removal = %d, want five rows", len(p.Items))
+	}
+	decodeLifecycleRead(t, request("?sortBy=services&direction=desc"), &p)
+	if len(p.Items) != 50 || p.NextCursor == nil || p.Items[0].ID != "00000000-0000-4000-8000-000000000252" {
+		t.Fatalf("descending service page = %+v, want available first and a cursor", p)
+	}
+	var last lifecyclePage
+	decodeLifecycleRead(t, request("?sortBy=services&direction=desc&cursor="+url.QueryEscape(*p.NextCursor)), &last)
+	if len(last.Items) != 7 || last.NextCursor != nil {
+		t.Fatalf("service continuation = %+v, want last seven rows", last)
+	}
+}

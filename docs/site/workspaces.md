@@ -18,22 +18,26 @@ Open **Workspaces** to return to your editor, check a deployment or start a stop
 | A deployment that needs attention | Set **Lifecycle mode** to **Timed out** or **Failed**. Use **Next state** to narrow the results to a particular transition. |
 | Workspaces of a given size | Enter a minimum or maximum for vCPU, memory or disk. Memory and disk are in MiB (1 GiB = 1,024 MiB). |
 | Workspaces by last activity | Choose **Activity from** or **Activity through** using local dates. Select **No recorded activity** to find workspaces without a timestamp. |
-| A workspace you can open in VS Code | Set **Available service** to **VS Code**. |
+| A workspace you can open in a particular tool | Set **Available service** to **VS Code**, **SSH** or **Claude Code**. Running workspaces enter or leave the results as their service checks change. |
 | A deleted workspace | Select **Show deleted workspaces** above the table, then choose **Deleted** under **Current state**. |
 
 Select a column heading once for ascending order, again for descending order, and a third time to restore the default order. For **Resources**, choose **CPU**, **Memory** or **Disk**. Filters and sorting apply across pages and survive a reload in the same tab. Remove a chip under **Applied filters** or choose **Clear all** to broaden the list.
 
 ## Opening services and checking progress
 
-Find the workspace by **name**, especially if you have several workspaces for the same repository. Under **Services**, select the icon for the tool you want. On a stopped workspace, the available icons stay visible if you have permission to start it and use the service. Selecting an icon starts that workspace and continues opening the tool.
+Find the workspace by **name**, especially if you have several workspaces for the same repository. Start a stopped workspace with **Start workspace**. The inventory and workspace detail show icons for Claude Code, VS Code, and SSH. Select an available icon to open the service.
 
 | Service | What opens |
 | --- | --- |
 | VS Code | The workspace editor opens in a new browser tab. |
 | SSH | **Connect with SSH** shows a command to copy into PowerShell or your Mac terminal. It uses the workspace alias maintained by your paired helper. |
-| Claude Code | **Open in Claude Code** opens the workspace in Claude Desktop on your paired computer. |
+| Claude Code | **Open in Claude Code** asks the paired local helper to prepare the workspace. Confirm the SSH target in Claude Desktop to open the project folder. |
 
-A spinner replaces the service icons while the workspace starts or stops. Open **Actions → View progress** to follow the operation. Select the workspace name for details. The **Performance** tab shows launch or start timings, and the workspace owner can open **Logs** to investigate a failed step. [Read the launch timings]({{ '/first-workspace/' | relative_url }}#check-a-launch-or-start)
+A muted icon with a minus indicates that the service is unavailable. A red X indicates a failed probe. Open the workspace detail and look under **Probes** for each reported status and failure reason. **Starting** means ShiftBox is waiting for required project setup or checking that service. **Available** means the check passed. SSH and Claude can become available while VS Code is still starting. The workspace **Ready** milestone means ShiftBox verified the browser workbench and its connection.
+
+**Failed** shows the service’s reason. **Timed out** means the twelve-minute startup deadline passed. **Status unknown** means ShiftBox needs fresh evidence. Both views update as checks complete. If a service recovers after a failed or timed-out open, select it again. Helper pairing or Desktop setup guidance applies to the computer that initiated the request.
+
+Open **Actions → View progress** to follow the operation. The **Performance** tab shows launch and start timings. Workspace owners can open **Logs** for remaining setup hooks and requested VS Code extensions, including installation failures. Healthy services remain usable during optional setup. [Read the launch timings]({{ '/first-workspace/' | relative_url }}#check-a-launch-or-start)
 
 <a id="claude-code-on-a-paired-mac"></a>
 

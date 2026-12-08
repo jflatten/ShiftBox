@@ -2,15 +2,15 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"github.com/jflatten/ShiftBox/internal/auth"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 	"io"
-	"net"
 	"net/http"
-	"time"
 
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
-	"golang.org/x/crypto/ssh"
 )
 
 var (
@@ -30,7 +30,6 @@ func (s workspaceSSH) prepareClaudeLaunch(w http.ResponseWriter, r *http.Request
 	}
 	// Only this request applies the launch toggle. Desktop's later SSH
 	// connection authorizes independently through the regular helper route.
-	s.claudeLaunch = true
 	target, err := s.prepareClaudeTarget(r.Context(), id, token)
 	if err != nil {
 		switch {
@@ -49,81 +48,23 @@ func (s workspaceSSH) prepareClaudeLaunch(w http.ResponseWriter, r *http.Request
 }
 
 func (s workspaceSSH) prepareClaudeTarget(ctx context.Context, id, token string) (workspacessh.ClaudeTarget, error) {
-	var empty workspacessh.ClaudeTarget
-	admission, err := s.admit(ctx, id, token, nil, sshAuthorize)
+	caller := s.helperCaller(token)
+	click, err := s.admitHelperClick(ctx, caller, id, workspace.ServiceClaude, nil, false)
+	var target workspacessh.ClaudeTarget
 	if err != nil {
-		return empty, err
+		return target, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, admission.deadline.Sub(s.now()))
-	defer cancel()
-	unregister, err := s.registry.Register(admission.scope, func() error {
-		_, err := s.admit(ctx, id, token, &admission, sshAuthorize)
-		return err
-	}, func() error { cancel(); return nil })
-	if err != nil {
-		return empty, err
-	}
-	defer unregister()
-	if s.open == nil {
-		return empty, sshUnavailable
-	}
-	if !admission.ready {
-		admission, err = s.admit(ctx, id, token, &admission, sshStart)
-		if err != nil {
-			return empty, err
+	err = s.waitForService(ctx, click, caller, func(ctx context.Context, tx *sql.Tx, actor auth.Principal, authority AuthorizationTarget, proof workspace.ServiceObservation) error {
+		if proof.ProjectFolder == "" {
+			return claudeGuestIncompatible
 		}
-	}
-	conn, key, err := s.awaitSSHGuest(ctx, nil, token, admission)
-	if err != nil {
-		return empty, err
-	}
-	defer conn.Close()
-	if _, err := s.admit(ctx, id, token, &admission, sshForward); err != nil {
-		return empty, err
-	}
-	target, err := readClaudeGuestFolder(ctx, conn, id, key)
-	if err != nil {
-		return empty, err
-	}
-	if _, err := s.admit(ctx, id, token, &admission, sshCheckReady); err != nil {
-		return empty, err
-	}
-	return target, nil
-}
-
-func readClaudeGuestFolder(ctx context.Context, conn net.Conn, id, key string) (workspacessh.ClaudeTarget, error) {
-	var empty workspacessh.ClaudeTarget
-	// Closing the connection interrupts both SSH negotiation and the remote
-	// command, even if the guest ignores a channel close during revocation.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key))
-	if err != nil || conn.SetDeadline(time.Now().Add(10*time.Second)) != nil {
-		return empty, sshUnavailable
-	}
-	transport, channels, requests, err := ssh.NewClientConn(conn, id, &ssh.ClientConfig{User: "shiftbox-claude-target", HostKeyCallback: ssh.FixedHostKey(pub)})
-	if err != nil {
-		return empty, sshUnavailable
-	}
-	client := ssh.NewClient(transport, channels, requests)
-	defer client.Close()
-	session, err := client.NewSession()
-	if err != nil {
-		return empty, claudeGuestIncompatible
-	}
-	defer session.Close()
-	out, err := session.StdoutPipe()
-	if err != nil {
-		return empty, claudeGuestIncompatible
-	}
-	if err := session.RequestSubsystem(workspacessh.ClaudeTargetSubsystem); err != nil {
-		return empty, claudeGuestIncompatible
-	}
-	target, err := workspacessh.ReadClaudeTarget(out)
-	// The fixed subsystem completes its reply at EOF. RequestSubsystem does
-	// not start an exec command for Session.Wait.
-	if err != nil {
-		return empty, claudeGuestIncompatible
-	}
-	return target, nil
+		if click.scope.GrantID != "" {
+			if err := recordConnectionAudit(ctx, tx, actor, authority, s.now()); err != nil {
+				return err
+			}
+		}
+		target.ProjectFolder = proof.ProjectFolder
+		return nil
+	})
+	return target, err
 }

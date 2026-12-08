@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,9 @@ exit 1
 `
 
 func (d devContainer) startIDE(ctx context.Context, id string, customizations []vsCodeCustomization) error {
+	if !dockerContainerID.MatchString(id) {
+		return errBrowserIDE
+	}
 	started := time.Now()
 	mounted, err := d.codeServerMounted(ctx, id)
 	d.measurePhase("ide_mount", started, err)
@@ -64,16 +68,31 @@ func (d devContainer) startIDE(ctx context.Context, id string, customizations []
 			return err
 		}
 	}
-	d.applyVSCodeCustomizations(ctx, id, customizations)
+	if err := d.applyEditorSettings(ctx, id, customizations); err != nil {
+		if d.earlyReceipt {
+			return errors.Join(errBrowserIDE, ctx.Err())
+		}
+		slog.WarnContext(ctx, "Could not apply Dev Container VS Code settings")
+	}
+	start := startCodeServer
+	if d.earlyReceipt {
+		start = strings.Replace(start, proxy.IDESocket, primaryBrowserSocket(id), 1)
+	} else if err := d.installExtensions(ctx, id, requestedExtensions(ctx, customizations)); err != nil {
+		slog.WarnContext(ctx, "Could not install all Dev Container VS Code extensions")
+	}
 	startCtx, cancel := context.WithTimeout(ctx, codeServerStartTimeout)
 	defer cancel()
 	started = time.Now()
-	_, err = d.command(startCtx, "exec", "--container-id", id, "/bin/sh", "-c", startCodeServer)
+	_, err = d.command(startCtx, "exec", "--container-id", id, "/bin/sh", "-c", start)
 	d.measurePhase("ide_start", started, err)
 	if err != nil {
 		return errors.Join(errBrowserIDE, startCtx.Err())
 	}
 	return nil
+}
+
+func primaryBrowserSocket(id string) string {
+	return filepath.Join(ideDirectory, id+".sock")
 }
 
 func (d devContainer) codeServerBundle() string {
@@ -93,8 +112,15 @@ func (d devContainer) codeServerDocker() (string, error) {
 	}
 	mount := "type=bind,source=" + d.codeServerBundle() + ",target=" + codeServerDir + ",readonly"
 	mount = "'" + strings.ReplaceAll(mount, "'", "'\\''") + "'"
+	condition := `[ "${1-}" = run ]`
+	if d.earlyReceipt {
+		// An absent optional guest bundle must not make Docker reject the
+		// primary's creation. Browser preparation reports this failure later.
+		source := strings.ReplaceAll(d.codeServerBundle(), "'", "'\\''")
+		condition += " && [ -d '" + source + "' ]"
+	}
 	_, writeErr := file.WriteString(`#!/bin/sh
-if [ "${1-}" = run ]; then
+if ` + condition + `; then
     previous=
     for argument do
         case "$previous:$argument" in

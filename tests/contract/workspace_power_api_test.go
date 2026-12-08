@@ -11,10 +11,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jflatten/ShiftBox/internal/auth"
+	"github.com/jflatten/ShiftBox/internal/config"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 // TestWorkspacePowerAPI exercises version checks, replay, and transactional
@@ -167,4 +169,82 @@ func TestWorkspacePowerAPI(t *testing.T) {
 	request("stop", `"8"`, "workspace-stop-key-two", "", 202, "")
 	exec("UPDATE users SET membership_state='disabled' WHERE id='member'")
 	request("start", `"5"`, startKey, "", 401, "auth.required")
+}
+
+// Each deliberate open must produce a single selected handoff with fresh proof
+// and current authority. Stale, failed and timeout responses remain bounded.
+func TestWorkspaceServiceOpenWire(t *testing.T) {
+	f := newServiceAPIFixture(t)
+	clock := func() time.Time { return f.now }
+	hosts, err := config.NewServiceHosts(f.origin, "{workspace}.ide.test", "{service}--{workspace}.preview.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := web.WorkspaceServiceOpenHandler(f.db, f.origin, clock, operation.NewJournal(f.db, clock, uuid.NewString), &proxy.Registry{}, hosts, f.monitor)
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/v1/workspaces/{workspaceId}/service-opens", &h)
+	csrf := auth.CSRFToken(f.token)
+	var operationID string
+	request := func(key, service, version, csrf string, status int) {
+		t.Helper()
+		body := map[string]string{"service": service}
+		if operationID != "" {
+			body["operationId"] = operationID
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, f.origin+"/api/v1/workspaces/"+f.id+"/service-opens", strings.NewReader(string(raw)))
+		r.Header.Set("Origin", f.origin)
+		r.Header.Set("If-Match", version)
+		r.Header.Set("X-CSRF-Token", csrf)
+		r.Header.Set("Idempotency-Key", key)
+		r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: f.token})
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("open %s with key %s = %d %s, want %d", service, key, w.Code, w.Body, status)
+		}
+		switch status {
+		case 201:
+			var g struct {
+				ExchangeURL string
+				ExpiresAt   time.Time
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &g); err != nil || g.ExchangeURL == "" || g.ExpiresAt.IsZero() {
+				t.Fatalf("IDE handoff = %s %v, want exchange URL and expiry", w.Body, err)
+			}
+		case 204:
+			if w.Body.Len() != 0 {
+				t.Errorf("SSH handoff returned unexpected body %s", w.Body)
+			}
+		default:
+			var p web.Problem
+			if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || p.Title == "" || p.Code == "" || w.Body.Len() > 4096 {
+				t.Fatalf("open problem = %s %v, want bounded reason", w.Body, err)
+			}
+		}
+	}
+	request("service-open-csrf", "ssh", `"1"`, "bad-csrf", 403)
+	request("service-open-stale", "ssh", `"2"`, csrf, 412)
+	start := f.prepare(t)
+	operationID = start.OperationID
+	request("service-open-ssh", "ssh", `"1"`, csrf, 204)
+	request("service-open-ide", "code-server", `"1"`, csrf, 201)
+	request("service-open-ide", "code-server", `"1"`, csrf, 409)
+	request("service-open-ide", "ssh", `"1"`, csrf, 409)
+	var grants int
+	if err := f.db.QueryRow("SELECT count(*) FROM origin_grants").Scan(&grants); err != nil || grants != 1 {
+		t.Fatalf("origin grants after duplicate = %d %v, want one", grants, err)
+	}
+	start.BrowserFailure = "VS Code could not start."
+	f.monitor.Update(start)
+	request("service-open-failure", "code-server", `"1"`, csrf, 503)
+	expiredAdmission := f.now.Add(-workspace.ServiceStartupTimeout - time.Second)
+	f.exec(t, `UPDATE guest_dispatches SET status='pending',container_id=''; UPDATE operations SET created_at=$1`, expiredAdmission.Format(time.RFC3339Nano))
+	f.monitor.Remove(f.id)
+	start.BrowserFailure, start.PrimaryID, start.Probeable, start.AdmittedAt = "", "", false, expiredAdmission
+	f.monitor.Update(start)
+	request("service-open-timeout", "ssh", `"1"`, csrf, 504)
 }

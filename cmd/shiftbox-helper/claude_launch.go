@@ -18,7 +18,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
 )
 
-const claudePrepareTimeout = 5 * time.Minute
+const claudePrepareTimeout = 15 * time.Minute
 
 var (
 	errWindowsOpenSSHMissing = errors.New("ShiftBox requires the Windows OpenSSH Client. Ask a Windows administrator to install it, then reopen ShiftBox Local Helper.")
@@ -160,7 +160,24 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	}
 	alias := s.paths.activeAlias(s.origin, input.Account, input.Workspace)
 	if alias == "" {
-		return pairingRequired()
+		// A newly provisioned workspace can be authorized before periodic
+		// discovery has written its SSH stanza. Refresh once for this click.
+		if err := syncHelperAliases(ctx, s.client, s.paths, s.origin, session, s.now); err != nil {
+			if ctx.Err() != nil {
+				return launchInterrupted()
+			}
+			if errors.Is(err, errSSHSignInRequired) {
+				return pairingRequired()
+			}
+			return launchProblem(503, "helper.discovery_unavailable", "The helper could not refresh workspace aliases. Retry the launch.")
+		}
+		alias = s.paths.activeAlias(s.origin, input.Account, input.Workspace)
+		if alias == "" {
+			return pairingRequired()
+		}
+	}
+	if ctx.Err() != nil {
+		return launchInterrupted()
 	}
 	app, version, err := s.desktop(ctx)
 	switch {

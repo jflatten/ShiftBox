@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jflatten/ShiftBox/internal/workspacessh"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -165,6 +166,9 @@ func serveWorkspaceSSH(ctx context.Context, conn net.Conn, runtime devContainer,
 		return
 	}
 	defer server.Close()
+	if primary, probe := strings.CutPrefix(server.User(), workspacessh.ProbeUserPrefix); probe && primary != target.id {
+		return
+	}
 	_ = conn.SetDeadline(time.Time{})
 	var workers sync.WaitGroup
 	workers.Go(func() { ssh.DiscardRequests(requests) })

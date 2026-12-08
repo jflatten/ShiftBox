@@ -518,3 +518,9 @@ func TestInterruptDeployment(t *testing.T) {
 		})
 	}
 }
+
+// A resumed VM can reuse its generation, but only its current primary's
+// workbench and WebSocket proof can complete the resumed verify_ide step.
+func TestResumeUsesSharedBrowserProof(t *testing.T) {
+	testVerificationProof(t, "start", "workspace.start")
+}

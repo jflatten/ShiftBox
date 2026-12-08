@@ -325,6 +325,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/service-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["workspaceServiceEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/service-opens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["openWorkspaceService"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces/{workspaceId}/entry-grants": {
         parameters: {
             query?: never;
@@ -1404,6 +1436,15 @@ export interface components {
             /** @enum {string} */
             status: "healthy" | "error";
         };
+        WorkspaceServiceOpen: {
+            /** @enum {string} */
+            service: "code-server" | "ssh";
+            /**
+             * Format: uuid
+             * @description The provision or start observed when the caller clicked.
+             */
+            operationId?: string;
+        };
         Workspace: {
             /** Format: uuid */
             id: string;
@@ -1438,6 +1479,15 @@ export interface components {
             probes?: components["schemas"]["ProbeResult"][];
             /** @description Service actions available to the caller for this workspace, included on list items. */
             services?: ("code-server" | "ssh" | "claude-code")[];
+            /** @description Current availability of enabled primary services visible to this caller. */
+            serviceStates?: {
+                [key: string]: "starting" | "available" | "failed" | "timed_out" | "unknown";
+            };
+            serviceReasons?: {
+                [key: string]: string;
+            };
+            /** @description Services this caller can deliberately start, join or open. */
+            requestableServices?: ("code-server" | "ssh" | "claude-code")[];
             canOpenPreviews?: boolean;
             canEditPreviewPorts?: boolean;
             /** @description Included on workspace detail. The caller can use the stop action to cancel an active deployment and start shutdown. */
@@ -2511,7 +2561,7 @@ export interface operations {
                 owner?: string;
                 state?: string;
                 /** @description Sort the entire authorized inventory. Ties use workspace ID ascending. Unknown activity sorts last in either direction. */
-                sortBy?: "name" | "owner" | "state" | "cpu" | "memory" | "disk" | "activity";
+                sortBy?: "name" | "owner" | "state" | "cpu" | "memory" | "disk" | "activity" | "services";
                 /** @description The direction of the selected sort. Without sortBy the inventory uses workspace ID ascending. */
                 direction?: "asc" | "desc";
                 /** @description Case-insensitive substring of the workspace display name. */
@@ -2537,6 +2587,8 @@ export interface operations {
                 /** @description Match the next lifecycle transition. */
                 nextState?: components["schemas"]["WorkspaceLifecycleMilestone"] | "failed";
                 lifecycleMode?: "settled" | "transitioning" | "timed_out" | "failed";
+                /** @description Filter by fresh caller-visible service availability or an eligible stopped-workspace start. */
+                service?: "code-server" | "ssh" | "claude-code" | "none";
                 /** @description Match the current lifecycle chip before pagination. */
                 lifecycleState?: components["schemas"]["WorkspaceLifecycleMilestone"];
                 /** @description Exclude workspaces with confirmed observed state deleted before pagination. In-progress deletion remains visible. */
@@ -2707,6 +2759,75 @@ export interface operations {
         };
         responses: {
             202: components["responses"]["OperationAccepted"];
+            default: components["responses"]["Error"];
+        };
+    };
+    workspaceServiceEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace invalidations. Refresh the current view on connection and reconnection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    openWorkspaceService: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceServiceOpen"];
+            };
+        };
+        responses: {
+            /** @description The initiating IDE click may exchange its single-use scoped grant. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uri */
+                        exchangeUrl: string;
+                        /** Format: date-time */
+                        expiresAt: string;
+                    };
+                };
+            };
+            /** @description The initiating SSH click may resolve its managed local alias. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            412: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+            504: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };

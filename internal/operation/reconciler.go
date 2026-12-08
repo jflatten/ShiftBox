@@ -52,6 +52,8 @@ type Worker struct {
 	Executor      Executor
 	// Actions optionally limits the worker to the admission actions it owns.
 	Actions []string
+	// Wake signals newly available evidence between scheduled passes.
+	Wake <-chan struct{}
 	// TransitionLimit supplies the deadline for an entered lifecycle transition.
 	// A zero duration leaves ordinary journal steps outside deadline tracking.
 	TransitionLimit func(Operation, int) TransitionLimit
@@ -60,7 +62,7 @@ type Worker struct {
 }
 
 // RunOnce always observes before applying, including after a lost response.
-func (w *Worker) RunOnce(ctx context.Context, id string) error {
+func (w *Worker) RunOnce(ctx context.Context, id string) (result error) {
 	claim, err := w.Journal.claim(ctx, id, w.Name, w.LeaseDuration, w.Actions)
 	if err != nil {
 		return err
@@ -68,6 +70,9 @@ func (w *Worker) RunOnce(ctx context.Context, id string) error {
 	op, err := w.Journal.Get(ctx, id)
 	if err != nil {
 		return err
+	}
+	if op.WorkspaceID != nil && w.Journal.WorkspaceChanged != nil {
+		defer func() { result = errors.Join(result, w.Journal.WorkspaceChanged(ctx, *op.WorkspaceID)) }()
 	}
 	index := -1
 	for i, step := range op.Steps {

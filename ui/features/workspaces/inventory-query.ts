@@ -1,4 +1,5 @@
-import type { QueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { readControllerJSON } from '../../lib/api-problem';
 import { applyInventoryCapabilities } from './inventory-capabilities';
 import type { InventoryFilters, InventorySort } from './inventory-controls';
@@ -17,7 +18,7 @@ export interface InventoryView {
 }
 
 export function usesCapabilityIndex({ filters, sort }: InventoryView) {
-  return !!(filters.action || filters.service || sort?.by === 'actions' || sort?.by === 'services');
+  return !!(filters.action || sort?.by === 'actions');
 }
 
 function activityBoundary(date: string, nextDay: boolean) {
@@ -42,7 +43,8 @@ export async function readInventoryPage(view: InventoryView, owner: string | nul
   }
   if (filters.activityFrom) params.set('activityFrom', activityBoundary(filters.activityFrom, false));
   if (filters.activityBefore) params.set('activityBefore', activityBoundary(filters.activityBefore, true));
-  const capabilitySort = sort?.by === 'services' || sort?.by === 'actions' ? sort.by : undefined;
+  if (filters.service) params.set('service', filters.service === 'ide' ? 'code-server' : filters.service);
+  const capabilitySort = sort?.by === 'actions' ? sort.by : undefined;
   if (sort && !capabilitySort) {
     params.set('sortBy', sort.by);
     params.set('direction', sort.direction);
@@ -54,8 +56,7 @@ export async function readInventoryPage(view: InventoryView, owner: string | nul
   }
   if (!usesCapabilityIndex(view)) return readPage(cursor);
 
-  // SSH reachability belongs to this browser's helper and menu commands depend
-  // on the signed-in account. Collect all server matches before comparing them.
+  // Menu commands also depend on authorized detail. Compare all server matches.
   const rows = new Map<string, Workspace>();
   const seenCursors = new Set<string>();
   let page = await readPage();
@@ -67,8 +68,39 @@ export async function readInventoryPage(view: InventoryView, owner: string | nul
     page = await readPage(page.nextCursor);
   }
   const items = await applyInventoryCapabilities([...rows.values()], {
-    accountId, client, signal, service: filters.service, action: filters.action,
+    accountId, client, signal, action: filters.action,
     sort: capabilitySort, direction: sort?.direction ?? 'asc',
   });
   return { items, nextCursor: null };
+}
+
+
+// Subscribe before the first view read. An event can move a workspace onto
+// an entirely different filtered page. Only its detail and active lists refetch.
+export function useWorkspaceServiceEvents(accountId: string) {
+  const client = useQueryClient();
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const source = new EventSource('/api/v1/workspaces/service-events');
+    const lists = () => void client.invalidateQueries({ queryKey: ['workspaces', 'list', accountId] });
+    function refresh() {
+      void client.invalidateQueries({ queryKey: ['workspaces', 'detail'],
+        predicate: query => query.queryKey[3] === accountId });
+      lists();
+    }
+    source.addEventListener('workspace.services.changed', (event: MessageEvent<string>) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch { return; }
+      if (typeof data?.workspaceId !== 'string') return;
+      void client.invalidateQueries({ queryKey: ['workspaces', 'detail', data.workspaceId, accountId] });
+      lists();
+    });
+    source.addEventListener('workspace.services.refresh', refresh);
+    source.addEventListener('open', refresh);
+    source.addEventListener('error', () => {
+      if (source.readyState === EventSource.CLOSED) void client.invalidateQueries({ queryKey: ['session'] });
+      refresh();
+    });
+    return () => source.close();
+  }, [accountId, client]);
 }

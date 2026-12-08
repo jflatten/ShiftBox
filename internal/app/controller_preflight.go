@@ -23,6 +23,7 @@ import (
 
 // ControllerState carries the active database and trust material loaded at startup.
 type ControllerState struct {
+	PrimaryServices    *PrimaryServices
 	DB                 *sql.DB
 	localCredentials   sync.Mutex
 	Installation       ActiveInstallation

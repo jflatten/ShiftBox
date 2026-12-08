@@ -10,6 +10,8 @@ import { providerLabel } from '../../lib/provider-label';
 import { useOperation } from '../../lib/use-operation';
 import { consumeWorkspaceLaunchFocus, workspaceName, workspaceState, type Workspace } from './workspace';
 import { WorkspaceLifecycleStatus, WorkspaceStatus, WorkspaceTime } from './workspace-summary';
+import { useWorkspaceServices, WorkspaceProbes, WorkspaceServiceFeedback, WorkspaceServices } from './workspace-services';
+import { useWorkspaceServiceEvents } from './inventory-query';
 import { RetentionWarning } from './retention';
 import { WorkspaceConnectionGrants } from './connection-grants';
 import { WorkspaceKeepAlive } from './keep-alive';
@@ -19,14 +21,16 @@ import { availableWorkspaceCommands, openWorkspaceEntry, useWorkspaceCommand, us
 
 const probeNames = { 'code-server': 'Code-server' } satisfies Record<NonNullable<Workspace['probes']>[number]['id'], string>;
 
-export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; userId: string; csrfToken: string; admin: boolean }) {
+export function WorkspaceDetail({ id, userId, csrfToken, admin, showLogs = false }: { id: string; userId: string; csrfToken: string; admin: boolean; showLogs?: boolean }) {
   const unavailable = useControllerUnavailable();
   const client = useQueryClient();
+  useWorkspaceServiceEvents(userId);
   const workspace = useWorkspaceDetail(id, userId);
   const readUnavailable = workspace.error instanceof ControllerUnavailableError;
   const data = !workspace.isError || readUnavailable ? workspace.data : undefined;
+  const entry = useWorkspaceServices(data, userId, csrfToken);
   const repairDescriptionId = useId();
-  const [section, setSection] = useState<string | null>('overview');
+  const [section, setSection] = useState<string | null>(showLogs ? 'logs' : 'overview');
   const [operationId, setOperationId] = useState<string>();
   const [operationBusy, setOperationBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -40,6 +44,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
   const { lifecycle: action, rebuild, interrupt, update, delete: canDelete } = availableWorkspaceCommands(data);
   const { run: requestAction, submitting, error, setError } = useWorkspaceCommand(data, csrfToken, workspace.refetch,
     (action, acceptedId, trigger) => {
+      if (action === 'stop' || action === 'delete') entry.cancel();
       if (action === 'start') {
         client.setQueryData<Workspace>(workspaceDetailOptions(id, userId).queryKey, current =>
           current ? { ...current, launchOperationId: acceptedId } : current);
@@ -96,12 +101,13 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
         <Stack gap="lg">
           <Paper component="section" aria-label="Workspace controls" withBorder radius="md" p="md">
             <Stack gap="md">
-              <Group align="flex-end" justify="space-between" gap="md">
-                <Box style={{ flex: '1 1 16rem', minWidth: 0 }}>
+              <Group align="center" justify="space-between" gap="md">
+                <Box style={{ flex: '1 1 auto', minWidth: 0 }}>
                   <WorkspaceLifecycleStatus lifecycle={data.lifecycle} />
                 </Box>
-                <Group align="flex-start">
-                  {data.canOpenIde ? <WorkspaceEntryButton id={id} csrfToken={csrfToken} /> : null}
+                <WorkspaceServices row={data} entry={entry} />
+                <Group align="center">
+                  {!data.serviceStates && data.canOpenIde ? <WorkspaceEntryButton id={id} csrfToken={csrfToken} /> : null}
                   {data.canOpenRepair ? <WorkspaceEntryButton id={id} csrfToken={csrfToken} service="repair" describedBy={repairDescriptionId} /> : null}
                   {interrupt ? (
                     <Button variant="default" loading={submitting === 'stop'} disabled={!!submitting}
@@ -135,6 +141,12 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
                   ) : null}
                 </Group>
               </Group>
+              <WorkspaceServiceFeedback row={data} entry={entry} />
+              {entry.opening.filter(service => service === 'ide' || service === 'ssh').map(service =>
+                <Button key={service} variant="subtle" onClick={() => entry.cancel(service)}>
+                  Cancel opening {service === 'ide' ? 'VS Code' : 'SSH'}
+                </Button>)}
+              {entry.claude.state?.phase === 'pending' ? <Button variant="subtle" onClick={entry.claude.cancel}>Cancel Claude launch</Button> : null}
               {error !== undefined && !confirmDelete ? <APIProblemView error={error} /> : null}
               {data.observedState === 'stopped' && data.desiredState === 'stopped' && data.canStart === false ? (
                 <Text size="sm">This deployment stopped before a VM was created. Launch a new workspace from Projects.</Text>
@@ -145,6 +157,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
               ) : null}
             </Stack>
           </Paper>
+          <WorkspaceProbes row={data} />
           <RetentionWarning workspace={data} />
           <WorkspaceImageCache cache={data.imageCache} />
           {maintenance ? <Alert title="Scheduled maintenance" color={maintenance.state === 'failed' ? 'red' : 'yellow'}>
@@ -157,7 +170,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
               ) : null}
             </Stack>
           </Alert> : null}
-          <Tabs value={section} onChange={setSection} keepMounted={false} keepMountedMode="display-none">
+          <Tabs value={section === 'logs' && !canViewLogs ? 'overview' : section} onChange={setSection} keepMounted={false} keepMountedMode="display-none">
             <Tabs.List aria-label="Workspace details">
               <Scroller>
                 <Tabs.Tab value="overview">Overview</Tabs.Tab>
@@ -201,7 +214,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
                     </SimpleGrid>
                   </Stack>
                 </Paper>
-                <Paper component="section" aria-label="Probes" withBorder radius="md" p="md">
+                {!data.serviceStates && <Paper component="section" aria-label="Probes" withBorder radius="md" p="md">
                   <Stack gap="md">
                     <Title order={2} size="h3">Probes</Title>
                     {probes.length ? (
@@ -213,7 +226,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin }: { id: string; 
                       </Group>
                     ) : <Text size="sm" c="dimmed">No recent probe results.</Text>}
                   </Stack>
-                </Paper>
+                </Paper>}
               </Stack>
             </Tabs.Panel>
             <Tabs.Panel value="performance" pt="lg" tabIndex={0}>

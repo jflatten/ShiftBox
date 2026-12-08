@@ -42,22 +42,22 @@ func (s serviceProxy) humanActivity(w http.ResponseWriter, r *http.Request, auth
 	}
 	err := database.Transaction(r.Context(), s.db, func(tx *sql.Tx) error {
 		ctx := r.Context()
-		resource, generation, err := serviceWorkspace(ctx, tx, authority.Scope.WorkspaceID, authority.Scope.Service)
+		stamp := s.now()
+		resource, scope, err := browserEntryScope(ctx, tx, authority.Scope.WorkspaceID, authority.Scope.Service, origin, stamp, s.monitor)
 		if err != nil {
 			return err
 		}
-		stamp := s.now()
 		current, err := proxy.ReadOriginCookie(ctx, tx, authority.Scope, cookie, stamp)
 		if err != nil {
 			return err
 		}
-		if current != authority || generation != authority.Scope.Generation {
+		if current != authority || scope != authority.Scope {
 			return proxy.ErrOriginGrant
 		}
 		if _, err := authorizeService(ctx, tx, current, resource, stamp); err != nil {
 			return err
 		}
-		return workspace.RecordHumanActivity(ctx, tx, authority.Scope.WorkspaceID, generation, stamp)
+		return workspace.RecordHumanActivity(ctx, tx, authority.Scope.WorkspaceID, scope.Generation, stamp)
 	})
 	if err != nil {
 		writeServiceDenial(w, r, err)

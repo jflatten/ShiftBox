@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jflatten/ShiftBox/internal/proxy"
 )
 
 // TestBrowserIDEAppliesDevContainerCustomizations checks that project settings
@@ -350,5 +354,285 @@ server=$1; socket=$1/missing; marker=$1/spawned; export marker; ! socket_ready`,
 	}
 	if _, err := os.Stat(filepath.Join(dir, "spawned")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("absent socket: Node marker stat = %v, want absent", err)
+	}
+}
+
+// TestNegotiatedBrowserPreparation holds each prerequisite to make sure the
+// current primary cannot serve stale settings or wait for optional extensions.
+func TestNegotiatedBrowserPreparation(t *testing.T) {
+	id := strings.Repeat("e", 64)
+	c := []vsCodeCustomization{{Settings: map[string]json.RawMessage{"editor.tabSize": json.RawMessage("2")}, Extensions: []string{"demo.extension"}}}
+	for _, failure := range []string{"", "settings", "bundle", "start", "legacy copy"} {
+		t.Run("failure="+failure, func(t *testing.T) {
+			var steps []string
+			d := devContainer{earlyReceipt: true, workspace: t.TempDir(), codeServerSource: testCodeServerPackage(t)}
+			d.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				var step string
+				switch {
+				case args[0] == "container":
+					if failure == "legacy copy" {
+						return []byte("[]"), nil
+					}
+					if failure != "bundle" {
+						return []byte(`[{"Type":"bind","Source":"` + d.codeServerSource + `","Destination":"` + codeServerDir + `","RW":false}]`), nil
+					}
+					step = "bundle"
+				case args[0] == "cp":
+					step = "legacy copy"
+				case slices.Contains(args, applyCodeServerSettings):
+					step = "settings"
+				case slices.Contains(args, "--install-extension=demo.extension"):
+					step = "extension"
+				default:
+					step = "start"
+					if !strings.Contains(strings.Join(args, " "), ideDirectory+"/"+id+".sock") {
+						t.Error("startup could reuse a socket served by a different retained primary")
+					}
+				}
+				steps = append(steps, step)
+				if failure == step {
+					return nil, errors.New("injected failure")
+				}
+				return nil, nil
+			}
+			err := d.startIDE(t.Context(), id, c)
+			if (err != nil) != (failure != "") || slices.Contains(steps, "extension") {
+				t.Fatalf("startIDE() = %v; steps = %v", err, steps)
+			}
+			if failure == "" && !slices.Equal(steps, []string{"settings", "start"}) || failure == "settings" && slices.Contains(steps, "start") {
+				t.Fatalf("preparation order = %v", steps)
+			}
+		})
+	}
+}
+
+// TestVerifiedBrowserExtensions holds Machine settings over a retained backend,
+// then verifies one optional install on authoritative acknowledgement. Replacing
+// the primary cancels a running install without advertising the old socket.
+func TestVerifiedBrowserExtensions(t *testing.T) {
+	for _, outcome := range []string{"installed", "failure", "replaced"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			journal, err := loadLocalJournal(filepath.Join(t.TempDir(), "operation.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer journal.stopPostGateWork()
+			dispatch := ensureDispatch()
+			id := strings.Repeat("a", 64)
+			op := localOperation{guestDispatch: dispatch, Attempt: 1, Phase: localWaitReached, IndependentStartup: true,
+				Connection: containerConnection{ID: id, WaitFor: "updateContentCommand"},
+				EditorSettings: []vsCodeCustomization{{Settings: map[string]json.RawMessage{"editor.tabSize": json.RawMessage("2")},
+					Extensions: []string{"demo.extension@1.2", "skip.this", "-skip.this"}}}}
+			if err := journal.saveOperation(op); err != nil {
+				t.Fatal(err)
+			}
+			setting := make(chan struct{})
+			releaseSettings := make(chan struct{})
+			installs := make(chan struct{}, 2)
+			finishInstall := make(chan struct{})
+			cancelled := make(chan struct{})
+			runtime := devContainer{workspace: t.TempDir(), ide: true, earlyReceipt: true, run: func(ctx context.Context, _ string, args ...string) ([]byte, error) {
+				switch {
+				case args[0] == "container":
+					return []byte(`[{"Type":"bind","Source":"` + codeServerPackage + `","Destination":"` + codeServerDir + `","RW":false}]`), nil
+				case args[0] == "run-user-commands":
+					return []byte(`{"outcome":"success"}`), nil
+				case slices.Contains(args, applyCodeServerSettings):
+					close(setting)
+					select {
+					case <-releaseSettings:
+						return nil, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				case slices.Contains(args, "--install-extension=demo.extension@1.2"):
+					if slices.Contains(args, "--install-extension=skip.this") {
+						t.Error("excluded extension installed")
+					}
+					installs <- struct{}{}
+					select {
+					case <-finishInstall:
+						if outcome == "failure" {
+							return nil, errors.New("registry failed")
+						}
+						return nil, nil
+					case <-ctx.Done():
+						close(cancelled)
+						return nil, ctx.Err()
+					}
+				}
+				return nil, nil
+			}}
+			if _, err := journal.ensureDevelopment(ctx, dispatch, runtime); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-setting:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if target := journal.browserTarget(); target != "" {
+				t.Fatalf("IDE while settings held = %q", target)
+			}
+			close(releaseSettings)
+			for journal.browserTarget() == "" {
+				select {
+				case <-journal.postGateWake():
+					if err := journal.collectPostGateResults(); err != nil {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			wantSocket := filepath.Join(ideDirectory, id+".sock")
+			if journal.browserTarget() != wantSocket {
+				t.Fatalf("prepared socket = %q", journal.browserTarget())
+			}
+			if err := journal.startVerifiedExtensions(ctx, runtime, BrowserVerification(dispatch.ID, dispatch.Version+1, dispatch.Generation, id)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-installs:
+				t.Fatal("extensions started without current controller verification")
+			default:
+			}
+			ack := BrowserVerification(dispatch.ID, dispatch.Version, dispatch.Generation, id)
+			for range 2 {
+				if err := journal.startVerifiedExtensions(ctx, runtime, ack); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-installs:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if journal.browserTarget() != wantSocket {
+				t.Fatal("ongoing installation disabled prepared browser")
+			}
+			if outcome == "replaced" {
+				stop := dispatch
+				stop.ID = "00000000-0000-4000-8000-000000000002"
+				stop.Command = "shutdown-for-stop"
+				if err := journal.accept(stop); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-cancelled:
+				default:
+					t.Fatal("obsolete installation still running")
+				}
+				if journal.browserTarget() != "" {
+					t.Fatal("stale primary is still selectable")
+				}
+				return
+			}
+			close(finishInstall)
+			for journal.setup != nil {
+				select {
+				case <-journal.postGateWake():
+					if err := journal.collectPostGateResults(); err != nil {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			got := journal.report()
+			if !got.Evidence.WaitForReached || got.Evidence.ContainerID != id || journal.browserTarget() != wantSocket ||
+				(outcome == "failure") != (got.Problem == problemRemaining) || (outcome == "installed") != (got.Status == "succeeded") {
+				t.Fatalf("optional outcome: %+v", got)
+			}
+			restarted, err := loadLocalJournal(journal.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.stopPostGateWork()
+			if err := restarted.startVerifiedExtensions(ctx, runtime, ack); err != nil {
+				t.Fatal(err)
+			}
+			if restarted.setup != nil || restarted.browserTarget() != wantSocket {
+				t.Fatal("restart replayed completed install or lost prepared socket")
+			}
+		})
+	}
+}
+
+// TestPreparedBrowserForwarding sends successive real streams over the same
+// registration while a retained Unix listener is held back, enabled and revoked.
+func TestPreparedBrowserForwarding(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "sb-browser-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	socket := filepath.Join(dir, "primary.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	served := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			_, err = conn.Write([]byte("prepared"))
+			conn.Close()
+		}
+		served <- err
+	}()
+	allowlist, err := proxy.NewServiceAllowlist("local", 1, []proxy.Service{{Key: "ide", Protocols: []string{"http"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"", socket, ""} {
+		client, guest := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			serveTunnelStream(t.Context(), guest, 1, allowlist, map[string]string{"ide": proxy.IDESocket}, nil, func() string { return target })
+		}()
+		client.SetDeadline(time.Now().Add(2 * time.Second))
+		err := proxy.WriteTunnelFrame(client, proxy.StreamHeader{ServiceKey: "ide", RequestID: "browser-test", Protocol: "http"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(client)
+		client.Close()
+		<-done
+		if err != nil || (target == socket) != (string(data) == "prepared") {
+			t.Fatalf("forwarding %q = %q, %v", target, data, err)
+		}
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMissingBrowserBundleLeavesSharedGateUsable exercises the Docker wrapper
+// with a missing guest package. Docker rejects a bind from a nonexistent source.
+func TestMissingBrowserBundleLeavesSharedGateUsable(t *testing.T) {
+	state := t.TempDir()
+	runtime := devContainer{earlyReceipt: true, workspace: filepath.Join(state, "project"), codeServerSource: filepath.Join(state, "missing")}
+	wrapper, err := runtime.codeServerDocker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(wrapper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Replace(string(content), `exec /usr/bin/docker "$@"`, `printf '%s\n' "$@"`, 1)
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script, wrapper, "run", "-l", developmentLabel, "image")
+	out, err := cmd.Output()
+	if err != nil || strings.Contains(string(out), "--mount") {
+		t.Fatalf("shared Docker run with missing browser package = %q, %v", out, err)
 	}
 }

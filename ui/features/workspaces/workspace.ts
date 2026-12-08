@@ -25,6 +25,9 @@ export interface Workspace {
   imageCache?: components['schemas']['WorkspaceImageCache'];
   probes?: components['schemas']['ProbeResult'][];
   services?: components['schemas']['Workspace']['services'];
+  serviceStates?: components['schemas']['Workspace']['serviceStates'];
+  serviceReasons?: components['schemas']['Workspace']['serviceReasons'];
+  requestableServices?: components['schemas']['Workspace']['requestableServices'];
   previewPorts?: number[];
   canOpenPreviews?: boolean;
   canEditPreviewPorts?: boolean;

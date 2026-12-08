@@ -14,6 +14,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 // ManagementServices groups the handlers built from one active installation.
@@ -28,7 +29,7 @@ type ManagementServices struct {
 // services to shared controller state. The active router checks its catalog
 // separately from the protected setup listener.
 func NewManagementServices(state *ControllerState, journal *operation.Journal,
-	registry *proxy.Registry, launchPolicy web.WorkspaceLaunchPolicy, github *identity.GitHub, passwords identity.PasswordAdmin, now func() time.Time,
+	registry *proxy.Registry, launchPolicy web.WorkspaceLaunchPolicy, github *identity.GitHub, passwords identity.PasswordAdmin, now func() time.Time, tunnels ...*proxy.Tunnels,
 ) (ManagementServices, error) {
 	if state == nil || state.DB == nil || journal == nil || registry == nil || now == nil {
 		return ManagementServices{}, errors.New("management services are incompletely configured")
@@ -44,7 +45,12 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	if err != nil {
 		return ManagementServices{}, err
 	}
-	listWorkspaces, getWorkspace := web.WorkspaceReadHandlers(db, origin, now, state.workspaceRetentionStatus)
+	var monitor *workspace.ServiceMonitor
+	if len(tunnels) == 1 {
+		state.PrimaryServices = newPrimaryServices(db, tunnels[0], hosts, now)
+		monitor = state.PrimaryServices.Monitor
+	}
+	listWorkspaces, getWorkspace := web.WorkspaceReadHandlers(db, origin, now, state.workspaceRetentionStatus, monitor)
 	getOperation, streamEvents := web.OperationHandlers(db, origin, now, journal, registry)
 	listTemplates, createTemplate, reviseTemplate := web.TemplateHandlers(db, origin, now, uuid.NewString)
 	grantTemplate, revokeTemplate := web.TemplateGrantHandlers(db, origin, now)
@@ -96,6 +102,8 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	listConnectionGrants, revokeConnectionGrant := web.WorkspaceConnectionGrantHandlers(db, origin, now, registry)
 	for _, handler := range []web.AuthorizedHandler{
 		listConnectionGrants, revokeConnectionGrant,
+		web.WorkspaceServiceOpenHandler(db, origin, now, journal, registry, hosts, monitor),
+		web.WorkspaceServiceEventsHandler(db, origin, now, registry, monitor),
 		web.WorkspaceLogsHandler(db, origin, now, registry, &state.workspaceLogs),
 		listWorkspaces, getWorkspace, getOperation, streamEvents, listTemplates, createTemplate, reviseTemplate, budget, resourceProfile,
 		web.TemplateCatalogHandler(db, origin, now, launchPolicy),
@@ -120,8 +128,18 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 		web.WorkspaceLaunchHandler(db, origin, now, journal, launchPolicy),
 		web.WorkspacePowerHandler(db, origin, now, journal, registry),
 		web.WorkspacePolicyHandler(db, origin, now, launchPolicy, registry),
-		*web.WorkspaceEntryGrantHandler(db, origin, now, hosts),
+		*web.WorkspaceEntryGrantHandler(db, origin, now, hosts, monitor),
 	} {
+		switch handler.Route.OperationID {
+		case "updateMembership", "updateClaudeCodeSettings":
+			if monitor != nil {
+				handler = web.RefreshServiceViewsOnCommit(handler, monitor, state.PrimaryServices.restore)
+			}
+		case "revokeWorkspaceConnectionGrant":
+			if monitor != nil {
+				handler = web.RefreshServiceViewsOnCommit(handler, monitor)
+			}
+		}
 		handlers[handler.Route.OperationID] = handler
 	}
 	callbacks := http.NewServeMux()
