@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,6 +208,9 @@ func TestManualMacAgentStart(t *testing.T) {
 	}{
 		{name: "already running", wantKicks: 1},
 		{name: "booted out", firstKick: missing, wantRepairs: 1, wantKicks: 2},
+		{name: "macOS accepted launch but could not spawn helper", firstKick: errMacAgentSpawnFailed, wantRepairs: 1, wantKicks: 2},
+		{name: "spawn still fails after repair", firstKick: errMacAgentSpawnFailed, nextKick: errMacAgentSpawnFailed, wantRepairs: 1, wantKicks: 2, wantErr: errMacAgentSpawnFailed},
+		{name: "startup confirmation timed out", firstKick: context.DeadlineExceeded, wantKicks: 1, wantErr: context.DeadlineExceeded},
 		{name: "requires approval", initial: errMacLoginApproval, wantErr: errMacLoginApproval},
 		{name: "disabled during repair", firstKick: missing, repair: errMacLoginApproval, wantRepairs: 1, wantKicks: 1, wantErr: errMacLoginApproval},
 		{name: "unrelated launch failure", firstKick: denied, wantKicks: 1, wantErr: denied},
@@ -223,6 +227,43 @@ func TestManualMacAgentStart(t *testing.T) {
 			}, func() error { repairs++; return tc.repair })
 			if !errors.Is(err, tc.wantErr) || kicks != tc.wantKicks || repairs != tc.wantRepairs {
 				t.Errorf("startInstalledMacAgent() = %v, %d kicks, %d repairs; want %v, %d kicks, %d repairs", err, kicks, repairs, tc.wantErr, tc.wantKicks, tc.wantRepairs)
+			}
+		})
+	}
+}
+
+// launchd can acknowledge kickstart before xpcproxy resolves the installed
+// bundle. Confirm the executable, and only repair the observed EX_CONFIG failure.
+func TestMacAgentLaunchConfirmation(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err = filepath.EvalSymlinks(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := fmt.Sprintf("\tpid = %d\n", os.Getpid())
+	const failed = "\tstate = spawn scheduled\n\tlast exit code = 78: EX_CONFIG\n\tjob state = spawn failed\n"
+	for _, tc := range []struct {
+		name, fields, path string
+		want               error
+	}{
+		{"installed process", pid + "\tjob state = running\n", executable, nil},
+		{"old exit code with current process", pid + "\tlast exit code = 78: EX_CONFIG\n", executable, nil},
+		{"missing background item", failed, executable, errMacAgentSpawnFailed},
+		{"different executable", pid + "\tjob state = running\n", "/usr/libexec/xpcproxy", context.DeadlineExceeded},
+		{"previous exit code during ordinary startup", "\tlast exit code = 78: EX_CONFIG\n", executable, context.DeadlineExceeded},
+		{"unrelated spawn failure", "\tjob state = spawn failed\n\tlast exit code = 1\n", executable, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := waitMacAgentProcess(ctx, tc.path, func(context.Context) ([]byte, error) {
+				return []byte("gui/501/com.shiftbox.local-helper = {\n" + tc.fields + "}\n"), nil
+			})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("waitMacAgentProcess(%q, %q) = %v, want %v", tc.path, tc.fields, err, tc.want)
 			}
 		})
 	}
