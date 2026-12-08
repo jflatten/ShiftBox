@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var errMacKeychainAccess = errors.New("macOS Keychain access requires user interaction")
+
 var errMacDisconnectRequired = errors.New("switching would disconnect active workspace connections")
 
 // The committed selection is the decision record. While this journal exists,
@@ -57,10 +59,12 @@ func commitMacSwitch(ctx context.Context, dir string, paths sshConfigPaths, stor
 		// A pre-menu pairing stored the account only in Keychain. It may
 		// already have live leases under its original origin-based slot.
 		s, err := store.Load(old.KeychainSlot)
-		if err != nil && !errors.Is(err, errNoHelperCredential) {
+		if err != nil && !errors.Is(err, errNoHelperCredential) && !errors.Is(err, errMacKeychainAccess) {
 			return err
 		}
-		oldAccount = s.AccountID
+		if err == nil {
+			oldAccount = s.AccountID
+		}
 	}
 	active, err := gate.active()
 	if err != nil {
@@ -152,9 +156,11 @@ func (g *macAdmission) finishSwitch(ctx context.Context, paths sshConfigPaths, s
 		if _, err := loadProxySession(store, selected.KeychainSlot, account, now()); errors.Is(err, errSSHSignInRequired) {
 			// The browser approval can expire across an interrupted commit.
 			account, eligible = "", nil
-		} else if err != nil {
+		} else if err != nil && !errors.Is(err, errMacKeychainAccess) {
 			return err
 		}
+		// A locked item leaves the previously approved aliases in place.
+		// Each new connection still requires the selected account's credential.
 		if err := reconcileSSHConfig(paths, selected.Origin, account, eligible); err != nil {
 			return err
 		}
@@ -170,7 +176,7 @@ func (g *macAdmission) finishSwitch(ctx context.Context, paths sshConfigPaths, s
 			s, err := store.Load(record.Old.KeychainSlot)
 			if errors.Is(err, errNoHelperCredential) || (err == nil && !s.validAt(now())) {
 				block = nil
-			} else if err != nil {
+			} else if err != nil && !errors.Is(err, errMacKeychainAccess) {
 				return err
 			}
 		}
@@ -181,7 +187,13 @@ func (g *macAdmission) finishSwitch(ctx context.Context, paths sshConfigPaths, s
 		return errors.New("pending controller change does not match the saved pairing")
 	}
 	if retired != "" {
-		if err := store.Remove(retired); err != nil && !errors.Is(err, errNoHelperCredential) {
+		// A prior ad-hoc build may own this item. The new selection already
+		// points elsewhere; leave the protected credential in its Keychain.
+		_, err := store.Load(retired)
+		if err == nil {
+			err = store.Remove(retired)
+		}
+		if err != nil && !errors.Is(err, errNoHelperCredential) && !errors.Is(err, errMacKeychainAccess) {
 			return err
 		}
 	}

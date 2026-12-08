@@ -13,6 +13,51 @@ import (
 	"time"
 )
 
+type deniedMacCredentialStore struct{ helperCredentialStore }
+
+func (deniedMacCredentialStore) Load(string) (helperSession, error) {
+	return helperSession{}, errMacKeychainAccess
+}
+
+// An older app's Keychain entry can exist before its account is known.
+// Startup and wake must keep the menu usable until the pairing is readable.
+func TestMacRefreshDeniedKeychain(t *testing.T) {
+	const origin = "https://legacy.test"
+	paths := sshConfigFixture(t)
+	if err := reconcileSSHConfig(paths, origin, "owner", []sshAliasWorkspace{{ID: "live", Name: "Live"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := readSSHConfigFixture(t, paths.ConfigFile)
+	h := macHelper{
+		selected: helperSelection{Origin: origin, KeychainSlot: origin},
+		store:    deniedMacCredentialStore{}, paths: paths, dataDir: t.TempDir(), now: time.Now,
+		startupNotice: "Enable ShiftBox in Login Items.", loginSettings: true,
+	}
+	requests := 0
+	h.client = &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("network is unavailable")
+	})}
+	h.refresh(t.Context())
+	h.action(t.Context(), "wake", "")
+	got := h.menu.snapshot()
+	if got.Pairing != "Pairing required" || !got.NeedsAttention || got.PairAction != "Pair Helper…" ||
+		!strings.Contains(got.Detail, got.PairAction) || !strings.Contains(got.Detail, "browser") ||
+		!got.LoginSettings || !strings.Contains(got.Detail, h.startupNotice) {
+		t.Errorf("refresh with inaccessible legacy pairing = %+v, want pairing guidance and login settings", got)
+	}
+	if requests != 0 || readSSHConfigFixture(t, paths.ConfigFile) != before || h.selected.Generation != 0 {
+		t.Fatalf("denied refresh made %d requests or changed the saved state, want untouched aliases and selection", requests)
+	}
+	h.store = &memoryHelperStore{origin: origin, session: helperSession{
+		AccountID: "owner", Credential: strings.Repeat("A", 43), ExpiresAt: time.Now().Add(time.Hour),
+	}}
+	h.refresh(t.Context())
+	if got := h.menu.snapshot(); got.Pairing != "Paired" || requests == 0 || h.selected.Generation == 0 {
+		t.Errorf("refresh after Keychain access returns = %+v, requests %d, want existing pairing adopted", got, requests)
+	}
+}
+
 // TestMacLoginNeedsApprovalQuietly covers revoked and expired sessions at
 // login. Neither case may surprise a user by opening a sign-in browser tab.
 func TestMacLoginNeedsApprovalQuietly(t *testing.T) {

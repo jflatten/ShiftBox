@@ -170,6 +170,11 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 		return
 	}
 	session, err := h.store.Load(sel.KeychainSlot)
+	if errors.Is(err, errMacKeychainAccess) {
+		o.Pairing = "Pairing required"
+		o.Detail = strings.TrimSpace(o.Detail + " ShiftBox could not access the saved pairing in Keychain. Choose Pair Helper… to connect through your browser.")
+		return
+	}
 	if err != nil {
 		if !errors.Is(err, errNoHelperCredential) {
 			o.Detail = strings.TrimSpace(o.Detail + " " + err.Error())

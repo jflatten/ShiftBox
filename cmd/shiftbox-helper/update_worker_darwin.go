@@ -45,7 +45,7 @@ func startMacUpdateWorker(ctx context.Context, gate *macAdmission, exe, dest, st
 	if err := verifyMacIncumbent(ctx, old); err != nil {
 		return err
 	}
-	s, err := readMacKeychain(sel.KeychainSlot, true)
+	s, err := readMacKeychain(sel.KeychainSlot)
 	if err != nil {
 		return fmt.Errorf("read the current pairing without Keychain interaction: %w", err)
 	}
@@ -412,7 +412,7 @@ func publishMacUpdateReadiness(exe, dir string, paths sshConfigPaths) {
 	if err != nil || selected != r.nextSelection() {
 		return
 	}
-	session, err := readMacKeychain(selected.KeychainSlot, true)
+	session, err := readMacKeychain(selected.KeychainSlot)
 	if err != nil || session.AccountID != selected.AccountID || !session.validAt(time.Now()) {
 		return
 	}

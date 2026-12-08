@@ -8,13 +8,12 @@ package main
 #include <stdint.h>
 #include <stdlib.h>
 
-int32_t shiftbox_keychain_read(const char *origin, int quiet, void **value, size_t *length);
+int32_t shiftbox_keychain_read(const char *origin, void **value, size_t *length);
 int32_t shiftbox_keychain_add_slot(const char *slot, const void *value, size_t length);
 int shiftbox_unregister_login(void);
 int shiftbox_pid_executable(int pid, const char *expected);
 int32_t shiftbox_keychain_save(const char *origin, const void *value, size_t length);
 int32_t shiftbox_keychain_remove(const char *origin);
-int32_t shiftbox_keychain_remove_quiet(const char *origin);
 int shiftbox_login_item(int supervised, char **message);
 void shiftbox_open_login_settings(void);
 void shiftbox_installed_release(char **release, int *build, int *protocol, char **osVersion);
@@ -35,24 +34,29 @@ import (
 type nativeHelperStore struct{}
 
 func (nativeHelperStore) Load(origin string) (helperSession, error) {
-	return readMacKeychain(origin, false)
+	return readMacKeychain(origin)
 }
 
-func readMacKeychain(origin string, quiet bool) (helperSession, error) {
-	var flag C.int
-	if quiet {
-		flag = 1
+func macKeychainError(operation string, status C.int32_t) error {
+	switch status {
+	case C.errSecInteractionNotAllowed, C.errSecAuthFailed, C.errSecUserCanceled:
+		return fmt.Errorf("%s: %w (status %d)", operation, errMacKeychainAccess, status)
+	default:
+		return fmt.Errorf("%s (status %d)", operation, status)
 	}
+}
+
+func readMacKeychain(origin string) (helperSession, error) {
 	account := C.CString(origin)
 	defer C.free(unsafe.Pointer(account))
 	var value unsafe.Pointer
 	var length C.size_t
-	status := C.shiftbox_keychain_read(account, flag, &value, &length)
+	status := C.shiftbox_keychain_read(account, &value, &length)
 	if status == C.errSecItemNotFound {
 		return helperSession{}, errNoHelperCredential
 	}
 	if status != C.errSecSuccess {
-		return helperSession{}, fmt.Errorf("read workspace credential from macOS Keychain (status %d)", status)
+		return helperSession{}, macKeychainError("read workspace credential from macOS Keychain", status)
 	}
 	defer C.free(value)
 	// The native bridge rejects oversized values and returns owned memory.
@@ -75,7 +79,7 @@ func (nativeHelperStore) Save(origin string, session helperSession) error {
 	defer C.free(unsafe.Pointer(account))
 	status := C.shiftbox_keychain_save(account, unsafe.Pointer(unsafe.SliceData(data)), C.size_t(len(data)))
 	if status != C.errSecSuccess {
-		return fmt.Errorf("save workspace credential in macOS Keychain (status %d)", status)
+		return macKeychainError("save workspace credential in macOS Keychain", status)
 	}
 	return nil
 }
@@ -85,7 +89,7 @@ func (nativeHelperStore) Remove(origin string) error {
 	defer C.free(unsafe.Pointer(account))
 	status := C.shiftbox_keychain_remove(account)
 	if status != C.errSecSuccess && status != C.errSecItemNotFound {
-		return fmt.Errorf("remove workspace credential from macOS Keychain (status %d)", status)
+		return macKeychainError("remove workspace credential from macOS Keychain", status)
 	}
 	return nil
 }
@@ -152,9 +156,9 @@ func saveMacUpdateSlot(slot string, session helperSession) error {
 	defer C.free(unsafe.Pointer(name))
 	status := C.shiftbox_keychain_add_slot(name, unsafe.Pointer(unsafe.SliceData(data)), C.size_t(len(data)))
 	if status != C.errSecSuccess {
-		return fmt.Errorf("create successor Keychain item (status %d)", status)
+		return macKeychainError("create successor Keychain item", status)
 	}
-	result, err := readMacKeychain(slot, true)
+	result, err := readMacKeychain(slot)
 	if err != nil || result.Credential != session.Credential || result.AccountID != session.AccountID || !result.ExpiresAt.Equal(session.ExpiresAt) {
 		return errors.Join(errors.New("the updated helper could not read its pairing without Keychain interaction"), removeMacUpdateSlot(slot))
 	}
@@ -175,11 +179,5 @@ func macPIDHasExecutable(pid int, path string) bool {
 }
 
 func removeMacUpdateSlot(slot string) error {
-	account := C.CString(slot)
-	defer C.free(unsafe.Pointer(account))
-	status := C.shiftbox_keychain_remove_quiet(account)
-	if status != C.errSecSuccess && status != C.errSecItemNotFound {
-		return fmt.Errorf("remove retired Keychain item (status %d)", status)
-	}
-	return nil
+	return (nativeHelperStore{}).Remove(slot)
 }

@@ -173,3 +173,100 @@ func TestMacSwitchExpiredCandidatePreservesCurrent(t *testing.T) {
 		t.Errorf("expired commit changed SSH config to %q", after)
 	}
 }
+
+type lockedMacSwitchSlots struct {
+	switchTestSlots
+	locked string
+}
+
+func (s lockedMacSwitchSlots) Load(slot string) (helperSession, error) {
+	if slot == s.locked {
+		return helperSession{}, errMacKeychainAccess
+	}
+	return s.switchTestSlots.Load(slot)
+}
+
+// A browser-approved re-pair can replace an unreadable pre-menu pairing. An
+// unknown account still needs disconnect consent while a legacy relay is active.
+func TestMacRePairLockedLegacyItem(t *testing.T) {
+	f := newMacSwitchFixture(t)
+	if err := os.Remove(filepath.Join(f.dir, "selection.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.old = helperSelection{Origin: f.old.Origin, KeychainSlot: f.old.Origin}
+	f.next.Generation, f.next.Origin = 1, f.old.Origin
+	store := lockedMacSwitchSlots{f.slots, f.old.KeychainSlot}
+	store.switchTestSlots[store.locked] = f.slots["old-slot"]
+
+	lease, err := claimMacSharedLock(t.Context(), f.dir, "access-lifetime.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = commitMacSwitch(t.Context(), f.dir, f.paths, store, f.old, f.next, f.eligible, false, time.Now)
+	if closeErr := lease.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !errors.Is(err, errMacDisconnectRequired) {
+		t.Errorf("commitMacSwitch(active relay, locked legacy item) = %v, want disconnect consent", err)
+	}
+	if err := commitMacSwitch(t.Context(), f.dir, f.paths, store, f.old, f.next, f.eligible, false, time.Now); err != nil {
+		t.Fatalf("commitMacSwitch(locked legacy item) = %v, want success", err)
+	}
+	if got, err := committedMacSelection(f.dir); err != nil || got != f.next {
+		t.Errorf("committedMacSelection(re-pair) = %+v, %v, want %+v", got, err, f.next)
+	}
+	if _, ok := store.switchTestSlots[store.locked]; !ok {
+		t.Error("re-pair removed a Keychain item it could not read")
+	}
+}
+
+// Recovery before the durable selection write restores the exact saved aliases
+// even when macOS cannot grant silent access to the incumbent credential.
+func TestMacSwitchRecoveryPreservesLockedIncumbent(t *testing.T) {
+	f := newMacSwitchFixture(t)
+	store := lockedMacSwitchSlots{f.slots, f.old.KeychainSlot}
+	before := readSSHConfigFixture(t, f.paths.ConfigFile)
+	record := macSwitchRecord{Old: f.old, Candidate: f.next, PreviousBlock: f.oldBlock, Eligible: f.eligible}
+	if err := writeHelperState(filepath.Join(f.dir, "switch.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileSSHConfig(f.paths, f.next.Origin, f.next.AccountID, f.eligible); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverMacSwitch(t.Context(), f.dir, f.paths, store, time.Now); err != nil {
+		t.Fatalf("recoverMacSwitch(locked incumbent) = %v, want success", err)
+	}
+	if got := readSSHConfigFixture(t, f.paths.ConfigFile); got != before {
+		t.Errorf("SSH config after rollback = %q, want %q", got, before)
+	}
+	if _, ok := store.switchTestSlots[store.locked]; !ok {
+		t.Error("rollback removed the locked incumbent")
+	}
+}
+
+// If Keychain locks after commit, retain the already-published selection and
+// aliases. Finishing the journal lets the menu show that re-pairing is needed.
+func TestMacSwitchRecoveryAfterCommittedKeychainLocks(t *testing.T) {
+	f := newMacSwitchFixture(t)
+	store := lockedMacSwitchSlots{f.slots, f.next.KeychainSlot}
+	record := macSwitchRecord{Old: f.old, Candidate: f.next, PreviousBlock: f.oldBlock, Eligible: f.eligible}
+	if err := writeHelperState(filepath.Join(f.dir, "switch.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileSSHConfig(f.paths, f.next.Origin, f.next.AccountID, f.eligible); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveHelperSelection(f.dir, f.next); err != nil {
+		t.Fatal(err)
+	}
+	before := readSSHConfigFixture(t, f.paths.ConfigFile)
+	if err := recoverMacSwitch(t.Context(), f.dir, f.paths, store, time.Now); err != nil {
+		t.Fatalf("recoverMacSwitch(locked committed pairing) = %v, want success", err)
+	}
+	if got := readSSHConfigFixture(t, f.paths.ConfigFile); got != before {
+		t.Errorf("SSH config after committed recovery = %q, want %q", got, before)
+	}
+	if _, err := readMacSwitchRecord(f.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("readMacSwitchRecord(after committed recovery) = %v, want missing", err)
+	}
+}

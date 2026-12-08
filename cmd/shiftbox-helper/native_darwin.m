@@ -12,24 +12,34 @@
 
 // One generic password per installation origin belongs to the macOS login
 // keychain. The account ID and expiry travel with the scoped credential.
-static NSDictionary *helper_query(const char *origin) {
-    return @{
+static NSMutableDictionary *helper_query(const char *origin) {
+    // File-based login Keychains use legacy ACLs. Deny UI for this process
+    // as well as for the query so a background poll cannot display an ACL dialog.
+    static dispatch_once_t once;
+    static OSStatus policy;
+    dispatch_once(&once, ^{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        policy = SecKeychainSetUserInteractionAllowed(false);
+#pragma clang diagnostic pop
+    });
+    if (policy != errSecSuccess) return nil;
+    LAContext *context = [[[LAContext alloc] init] autorelease];
+    if (context == nil) return nil;
+    context.interactionNotAllowed = YES;
+    if (!context.interactionNotAllowed) return nil;
+    return [NSMutableDictionary dictionaryWithDictionary:@{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: @"com.shiftbox.local-helper.workspace-ssh",
         (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:origin],
-    };
+        (__bridge id)kSecUseAuthenticationContext: context,
+    }];
 }
 
-static void disable_authentication_ui(NSMutableDictionary *query) {
-    LAContext *context = [[[LAContext alloc] init] autorelease];
-    context.interactionNotAllowed = YES;
-    query[(__bridge id)kSecUseAuthenticationContext] = context;
-}
-
-int32_t shiftbox_keychain_read(const char *origin, int quiet, void **value, size_t *length) {
+int32_t shiftbox_keychain_read(const char *origin, void **value, size_t *length) {
     @autoreleasepool {
-        NSMutableDictionary *query = [NSMutableDictionary dictionaryWithDictionary:helper_query(origin)];
-        if (quiet) disable_authentication_ui(query);
+        NSMutableDictionary *query = helper_query(origin);
+        if (query == nil) return errSecInteractionNotAllowed;
         query[(__bridge id)kSecReturnData] = @YES;
         query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
         CFTypeRef item = NULL;
@@ -65,6 +75,7 @@ int32_t shiftbox_keychain_read(const char *origin, int quiet, void **value, size
 int32_t shiftbox_keychain_save(const char *origin, const void *value, size_t length) {
     @autoreleasepool {
         NSDictionary *query = helper_query(origin);
+        if (query == nil) return errSecInteractionNotAllowed;
         NSData *data = [NSData dataWithBytes:value length:length];
         NSDictionary *update = @{(__bridge id)kSecValueData: data};
         OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)update);
@@ -79,7 +90,9 @@ int32_t shiftbox_keychain_save(const char *origin, const void *value, size_t len
 
 int32_t shiftbox_keychain_remove(const char *origin) {
     @autoreleasepool {
-        return SecItemDelete((__bridge CFDictionaryRef)helper_query(origin));
+        NSDictionary *query = helper_query(origin);
+        if (query == nil) return errSecInteractionNotAllowed;
+        return SecItemDelete((__bridge CFDictionaryRef)query);
     }
 }
 
@@ -208,9 +221,9 @@ void shiftbox_installed_release(char **release, int *build, int *protocol, char 
 
 int32_t shiftbox_keychain_add_slot(const char *slot, const void *value, size_t length) {
     @autoreleasepool {
-        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:helper_query(slot)];
+        NSMutableDictionary *entry = helper_query(slot);
+        if (entry == nil) return errSecInteractionNotAllowed;
         entry[(__bridge id)kSecValueData] = [NSData dataWithBytes:value length:length];
-        disable_authentication_ui(entry);
         return SecItemAdd((__bridge CFDictionaryRef)entry, NULL);
     }
 }
@@ -229,12 +242,4 @@ int shiftbox_unregister_login(void) {
 int shiftbox_pid_executable(int pid, const char *expected) {
     char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
     return proc_pidpath(pid, path, sizeof(path)) > 0 && strcmp(path, expected) == 0;
-}
-
-int32_t shiftbox_keychain_remove_quiet(const char *origin) {
-    @autoreleasepool {
-        NSMutableDictionary *query = [NSMutableDictionary dictionaryWithDictionary:helper_query(origin)];
-        disable_authentication_ui(query);
-        return SecItemDelete((__bridge CFDictionaryRef)query);
-    }
 }
