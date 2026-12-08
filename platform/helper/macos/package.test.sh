@@ -46,7 +46,17 @@ mount_installer() {
     hdiutil verify "$image" -quiet
     hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount" -quiet
     mounted=true
-    # The installed Mac resolves its user's Applications folder at first open.
+    # Finder users can read the installation steps before opening the app.
+    guide="$mount/How to Install.txt"
+    if [ ! -s "$guide" ]; then
+        echo 'The disk image is missing its Finder installation instructions.' >&2
+        exit 1
+    fi
+    cmp "$packaging/How to Install.txt" "$guide"
+    grep -Fq '~/Applications' "$guide"
+    grep -Fq 'Drag ShiftBox Local Helper' "$guide"
+    grep -Fq 'Pair Helper' "$guide"
+    # A global Applications alias would install for all users.
     test ! -L "$mount/Applications"
     test -s "$mount/ShiftBox Local Helper.app/Contents/Resources/ShiftBoxMenuMark.png"
     check_agent "$mount/ShiftBox Local Helper.app/Contents/Library/LaunchAgents/com.shiftbox.local-helper.plist"

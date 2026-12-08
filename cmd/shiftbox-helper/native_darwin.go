@@ -19,6 +19,7 @@ int shiftbox_login_item(int supervised, char **message);
 void shiftbox_open_login_settings(void);
 void shiftbox_installed_release(char **release, int *build, int *protocol, char **osVersion);
 int shiftbox_offer_install(const char *destination);
+void shiftbox_install_guide(const char *destination);
 void shiftbox_show_install_error(const char *message);
 */
 import "C"
@@ -27,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"unsafe"
 )
 
@@ -110,6 +112,12 @@ func macLoginRegistration(supervised bool) error {
 }
 
 func openMacLoginSettings() { C.shiftbox_open_login_settings() }
+
+func showMacInstallGuide(destination string) {
+	text := C.CString(filepath.Dir(destination))
+	defer C.free(unsafe.Pointer(text))
+	C.shiftbox_install_guide(text)
+}
 
 func offerMacInstall(destination string) bool {
 	text := C.CString(destination)

@@ -43,7 +43,7 @@ function json(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body, headers: { get: () => "application/json" } } as unknown as Response;
 }
 
-// The installer links to the authenticated macOS download and explains per-user installation and deliberate menu pairing.
+// Opening the app inside the DMG can translocate it. Guide the user to copy it with Finder before launching.
 test('offers the internal macOS artifact to the signed-in account', async () => {
   restoreBrowser.push(browserProperty('platform', 'MacIntel'));
   globalThis.fetch = jest.fn().mockResolvedValue(json(current));
@@ -51,7 +51,9 @@ test('offers the internal macOS artifact to the signed-in account', async () => 
   expect(await screen.findByRole('heading', { name: 'Install Local Helper' })).toBeVisible();
   const download = await screen.findByRole('link', { name: 'Download for macOS' });
   expect(download).toHaveAttribute('href', '/api/v1/ssh/helper/download');
-  expect(screen.getByText(/your Applications folder/i)).toBeVisible();
+  expect(screen.getByText(/drag ShiftBox Local Helper from the disk image to your Applications folder/i)).toBeVisible();
+  expect(screen.getByText(/create an Applications folder in your home folder/i)).toBeVisible();
+  expect(screen.getByText(/open the installed copy from.+Applications/i)).toBeVisible();
   expect(screen.getByText(/menu bar.+Pair Helper/i)).toBeVisible();
 });
 

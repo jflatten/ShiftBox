@@ -1,0 +1,10 @@
+Install ShiftBox Local Helper
+
+1. In Finder, open a new window and choose Go > Home. Open the Applications
+   folder in your home folder (~/Applications). If it is missing, choose
+   File > New Folder, name it Applications, and open it.
+2. Drag ShiftBox Local Helper from the disk image into that folder.
+3. When the copy finishes, eject the disk image. Double-click ShiftBox Local
+   Helper in your Applications folder.
+4. Click the ShiftBox icon in the menu bar and choose Pair Helper… to connect
+   to your controller.

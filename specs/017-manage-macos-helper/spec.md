@@ -100,7 +100,7 @@ A standard Mac user chooses **Update Helper** and continues working. The helper 
 - **FR-010** — Before replacement, the helper MUST obtain the package over HTTPS from the configured controller, match its SHA-256 digest to the value advertised by that controller, verify the expected app bundle identity, and validate its ad-hoc signature. All checks MUST pass.
 - **FR-011** — Updates MUST preserve the saved URL, valid pairing, and workspace aliases, protect active workspace connections, and complete a deferred installation automatically once the last affected connection closes.
 - **FR-012** — A failed update MUST leave the previous helper usable, explain the failure in the menu, and offer **Retry**. A successful update MUST show the installed version after relaunch.
-- **FR-013** — New installations MUST default to the user’s Applications folder and support standard users. Existing installations in the shared Applications folder MUST support in-place updates when writable and otherwise offer the one-time move described in Story 4.
+- **FR-013** — For a fresh install, a standard user MUST be able to drag the app from the disk image to their home Applications folder in Finder and open that copy. Only the installed copy may register the background service. Existing installations in the shared Applications folder MUST support in-place updates when writable and otherwise offer the one-time move described in Story 4.
 
 ### Key Entities
 

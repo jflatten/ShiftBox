@@ -11,6 +11,44 @@ import (
 	"testing"
 )
 
+// Only a helper the user opened from an Applications folder can own the login
+// agent. A writable Downloads folder and a Gatekeeper mount are first-open cases.
+func TestMacInstalledLaunchPath(t *testing.T) {
+	home := t.TempDir()
+	for _, tc := range []struct {
+		location string
+		want     bool
+	}{
+		{filepath.Join(home, "Applications"), true},
+		{"/Applications", true},
+		{filepath.Join(home, "Downloads"), false},
+		{"/Volumes/ShiftBox Local Helper", false},
+		{"/private/var/folders/test/T/AppTranslocation/example/d", false},
+	} {
+		app := filepath.Join(tc.location, macHelperAppName)
+		if got := isInstalledMacBundle(app, home); got != tc.want {
+			t.Errorf("isInstalledMacBundle(%q) = %t, want %t", app, got, tc.want)
+		}
+	}
+}
+
+// A missing incumbent can never turn a legacy upgrade into a fresh self-install.
+func TestMacLegacyAdoptionRequiresIncumbent(t *testing.T) {
+	dest := macInstallDestination(t.TempDir())
+	source := filepath.Join(t.TempDir(), macHelperAppName)
+	_ = macBundleFixture(t, source, "com.shiftbox.local-helper", "shiftbox-helper")
+	err := installAndOpenMacBundle(t.Context(), source, dest, func(context.Context, string) error {
+		t.Error("unexpected launch for fresh installation")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("legacy adoption accepted a fresh installation")
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Stat(%q) after refused adoption = %v, want missing", dest, err)
+	}
+}
+
 // A mounted installer must resolve the signed-in user's home even if that user has no Applications directory yet.
 func TestMacInstallDestination(t *testing.T) {
 	home := t.TempDir()
@@ -41,8 +79,8 @@ func TestMacInstallCollision(t *testing.T) {
 // A supervised launch cannot copy software or change background-item approval.
 func TestSupervisedLaunchSkipsInstall(t *testing.T) {
 	done, err := prepareMacHelperLaunch(context.Background(), "/missing.app/Contents/MacOS/shiftbox-helper", true)
-	if done || err == nil {
-		t.Fatalf("prepareMacHelperLaunch(missing supervised bundle) = %t, %v; want no handoff and registration unavailable", done, err)
+	if !done || err == nil {
+		t.Fatalf("prepareMacHelperLaunch(missing supervised bundle) = %t, %v; want exit before registration", done, err)
 	}
 }
 

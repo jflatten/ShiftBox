@@ -134,14 +134,26 @@ void shiftbox_open_login_settings(void) {
     }
 }
 
+void shiftbox_install_guide(const char *directory) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+        alert.messageText = @"Install ShiftBox Local Helper with Finder";
+        alert.informativeText = [NSString stringWithFormat:@"In Finder, drag ShiftBox Local Helper from the disk image into %@. Create the Applications folder in your home folder if needed. Eject the disk image, then open the app from Applications.", [NSString stringWithUTF8String:directory]];
+        [alert addButtonWithTitle:@"OK"];
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+    }
+}
+
 int shiftbox_offer_install(const char *destination) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"Install ShiftBox Local Helper?";
-        alert.informativeText = [NSString stringWithFormat:@"Install in %@ to keep ShiftBox in your menu bar when you sign in.",
+        alert.messageText = @"Upgrade your previous ShiftBox Local Helper?";
+        alert.informativeText = [NSString stringWithFormat:@"Replace the previous helper at %@ and open the updated app.",
                                  [NSString stringWithUTF8String:destination]];
-        [alert addButtonWithTitle:@"Install"];
+        [alert addButtonWithTitle:@"Upgrade"];
         [[alert addButtonWithTitle:@"Cancel"] setKeyEquivalent:@"\e"];
         [NSApp activateIgnoringOtherApps:YES];
         return [alert runModal] == NSAlertFirstButtonReturn;
