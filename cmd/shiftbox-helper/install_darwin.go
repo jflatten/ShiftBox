@@ -38,10 +38,7 @@ func prepareMacHelperLaunch(ctx context.Context, executable string, supervised b
 		if supervised {
 			return false, macLoginRegistration(true)
 		}
-		err := startInstalledMacAgent(registerHelperLogin, func() error {
-			target := fmt.Sprintf("gui/%d/com.shiftbox.local-helper", os.Getuid())
-			return runMacBundleTool(ctx, "/bin/launchctl", "kickstart", target)
-		})
+		err := ensureMacAgentStarted(ctx, app, false)
 		// An approval or startup failure leaves the explicit menu available for help.
 		return err == nil, err
 	}
@@ -69,12 +66,90 @@ func prepareMacHelperLaunch(ctx context.Context, executable string, supervised b
 	return true, nil
 }
 
-func startInstalledMacAgent(register, kickstart func() error) error {
+var errMacUninstalledRegistration = errors.New("open the installed ShiftBox Local Helper to register login startup")
+
+// Finder and the updater both enter from the installed bundle. Older workers
+// also issue their own no-restart kick after this command returns successfully.
+func ensureMacAgentStarted(ctx context.Context, app string, relocating bool) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if !isInstalledMacBundle(app, home) {
+		return errMacUninstalledRegistration
+	}
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	checkOverride := func() error {
+		output, err := exec.CommandContext(ctx, "/bin/launchctl", "print-disabled", domain).Output()
+		if err != nil {
+			return err
+		}
+		return checkMacLoginOverride(string(output))
+	}
+	return withMacRegistrationLock(app, func() error {
+		if relocating {
+			if err := checkOverride(); err != nil {
+				return err
+			}
+			if err := unregisterMacUpdateLogin(); err != nil {
+				return err
+			}
+		}
+		return startInstalledMacAgent(registerHelperLogin, func() error {
+			return runMacBundleTool(ctx, "/bin/launchctl", "kickstart", domain+"/com.shiftbox.local-helper")
+		}, func() error {
+			if err := checkOverride(); err != nil {
+				return err
+			}
+			return repairMacLoginRegistration()
+		})
+	})
+}
+
+// Serialize explicit opens of the same installed bundle. Another opener must
+// observe the repaired job before deciding whether to unregister it.
+func withMacRegistrationLock(app string, start func() error) error {
+	dir, err := os.Open(app)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	return start()
+}
+
+func startInstalledMacAgent(register, kickstart, repair func() error) error {
 	if err := register(); err != nil {
 		return err
 	}
-	// Without -k a live helper keeps its PID and all ongoing work.
+	// Without -k a live helper keeps its PID and all ongoing work. launchctl
+	// returns 113 when the approved service is missing from this GUI domain.
+	err := kickstart()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 113 {
+		return err
+	}
+	if err := repair(); err != nil {
+		return err
+	}
 	return kickstart()
+}
+
+// An explicit "launchctl disable" is a separate override from Login Items.
+func checkMacLoginOverride(output string) error {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "disabled services = {" || strings.TrimSpace(lines[len(lines)-1]) != "}" {
+		return errors.New("could not read the login service override")
+	}
+	for _, line := range lines {
+		key, value, ok := strings.Cut(line, "=>")
+		if ok && strings.TrimSpace(key) == `"com.shiftbox.local-helper"` && strings.TrimSpace(value) != "enabled" {
+			return errMacLoginApproval
+		}
+	}
+	return nil
 }
 
 func claimMacRunner(file *os.File, supervised bool) (bool, error) {

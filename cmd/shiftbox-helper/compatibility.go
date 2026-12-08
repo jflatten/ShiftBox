@@ -126,7 +126,11 @@ func checkHelperRelease(ctx context.Context, client *http.Client, origin string,
 	if report.Compatibility == "Helper update required" {
 		report.Detail = "This controller has no suitable helper update for this Mac."
 	} else if report.Detail == "" {
-		report.Detail = "No newer compatible helper is available from this controller."
+		if p != nil && p.Build <= installed.Build {
+			report.Detail = "Helper is up to date"
+		} else {
+			report.Detail = "No compatible update available for this Mac"
+		}
 	}
 	return report
 }

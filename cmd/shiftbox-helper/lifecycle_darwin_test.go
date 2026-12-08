@@ -31,7 +31,7 @@ func TestMacRefreshDeniedKeychain(t *testing.T) {
 	h := macHelper{
 		selected: helperSelection{Origin: origin, KeychainSlot: origin},
 		store:    deniedMacCredentialStore{}, paths: paths, dataDir: t.TempDir(), now: time.Now,
-		startupNotice: "Enable ShiftBox in Login Items.", loginSettings: true,
+		startupStatus: "Allow ShiftBox in Login Items to start at login", loginSettings: true,
 	}
 	requests := 0
 	h.client = &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -43,7 +43,7 @@ func TestMacRefreshDeniedKeychain(t *testing.T) {
 	got := h.menu.snapshot()
 	if got.Pairing != "Pairing required" || !got.NeedsAttention || got.PairAction != "Pair Helper…" ||
 		!strings.Contains(got.Detail, got.PairAction) || !strings.Contains(got.Detail, "browser") ||
-		!got.LoginSettings || !strings.Contains(got.Detail, h.startupNotice) {
+		!got.LoginSettings || got.StartupStatus != h.startupStatus {
 		t.Errorf("refresh with inaccessible legacy pairing = %+v, want pairing guidance and login settings", got)
 	}
 	if requests != 0 || readSSHConfigFixture(t, paths.ConfigFile) != before || h.selected.Generation != 0 {
@@ -130,14 +130,17 @@ func TestMacWakeRestoresConnection(t *testing.T) {
 // TestMacPortableMenuPairingAndStartupNotice verifies that an unconfigured
 // install stays interactive on launch failures and opens only the chosen URL.
 func TestMacPortableMenuPairingAndStartupNotice(t *testing.T) {
-	for _, notice := range []string{"Enable ShiftBox in Login Items", "Browser connection port is already in use"} {
+	for _, tc := range []struct{ startup, browser string }{
+		{startup: "Allow ShiftBox in Login Items to start at login"},
+		{browser: "Browser connection port is already in use"},
+	} {
 		var opens []string
-		h := macHelper{store: &memoryHelperStore{}, paths: sshConfigFixture(t), dataDir: t.TempDir(), now: time.Now, startupNotice: notice,
+		h := macHelper{store: &memoryHelperStore{}, paths: sshConfigFixture(t), dataDir: t.TempDir(), now: time.Now, startupStatus: tc.startup, browserNotice: tc.browser,
 			openBrowser: func(_ context.Context, target string) error { opens = append(opens, target); return context.Canceled },
 		}
 		h.refresh(t.Context())
 		h.action(t.Context(), macMenuCommand("pair"), "")
-		if got := h.menu.snapshot(); !got.NeedsAttention || !strings.Contains(got.Detail, notice) || len(opens) != 0 {
+		if got := h.menu.snapshot(); !got.NeedsAttention || got.StartupStatus != tc.startup || got.Detail != tc.browser || len(opens) != 0 {
 			t.Fatalf("portable menu after cancel = %+v, browser opens %d; want attention, startup guidance and zero opens", got, len(opens))
 		}
 		h.action(t.Context(), macMenuCommand("pair"), "https://portable.test")

@@ -146,12 +146,7 @@ func runMacUpdateMaintenance(ctx context.Context, mode string) error {
 	}
 	switch mode {
 	case "mac-update-register", "mac-update-register-move":
-		if mode == "mac-update-register-move" {
-			if err := unregisterMacUpdateLogin(); err != nil {
-				return err
-			}
-		}
-		return registerHelperLogin()
+		return ensureMacAgentStarted(ctx, macUpdateApp(exe), mode == "mac-update-register-move")
 	case "mac-update-handoff":
 		var in macWorkerInput
 		if err := readPrivateHandoff(&in); err != nil {

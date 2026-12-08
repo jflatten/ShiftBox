@@ -68,6 +68,8 @@ Claude runs shell commands, reads and writes files, and runs workspace-configure
 
 Open the ShiftBox icon in the menu bar to see your current controller, pairing, and installed helper version. **Change Controller…** lets you enter another controller’s HTTPS address. **Re-pair Helper…** renews the pairing at the current address. Check the proposed controller and account in the browser before approving. Each Mac user has their own selection.
 
+**Starts automatically at login** means the signed-in user’s background service is running the menu. If the menu says **Running manually — check Login Items**, open **Login Items Settings…** to check approval. A separate update line says **Helper is up to date** when the controller offers the current build.
+
 If changing the controller or account would close workspace connections, choose **Keep Current Controller** to carry on with your existing session. Choose **Switch and Disconnect** when you are ready to close those connections. After switching, use the aliases from the newly selected controller.
 
 **Compatible** means this helper speaks a protocol the controller accepts. **Helper update required** and **Controller update required** identify the component to update. Older controllers may show **Compatibility unknown**. When offline, the menu labels a previously observed controller version **last seen**. Reconnect to check for an update.

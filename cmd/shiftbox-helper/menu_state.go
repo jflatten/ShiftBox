@@ -16,6 +16,7 @@ type helperMenuObservation struct {
 	ObservedAt        time.Time
 	lastSeen          time.Time
 	Compatibility     string
+	StartupStatus     string
 	Detail            string
 	UpdateAvailable   bool
 	UpdateStatus      string

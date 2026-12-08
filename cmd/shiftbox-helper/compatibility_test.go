@@ -55,6 +55,9 @@ func TestHelperReleaseCompatibility(t *testing.T) {
 				installed.Protocol = 2
 			}
 			got := checkHelperRelease(context.Background(), client, "https://controller.example", session, now, installed)
+			if tc.name == "equal build" && got.Detail != "Helper is up to date" {
+				t.Errorf("checkHelperRelease(equal build).Detail = %q, want Helper is up to date", got.Detail)
+			}
 			if !tc.offer && got.Detail == "" {
 				t.Errorf("disabled update at %q is missing its reason", tc.name)
 			}

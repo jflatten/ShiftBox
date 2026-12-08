@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/jflatten/ShiftBox/internal/helperrelease"
@@ -29,7 +28,6 @@ func (h *macHelper) refreshRelease(ctx context.Context, sel helperSelection, ses
 	h.releaseReport = report
 	o.Compatibility = report.Compatibility
 	o.UpdateAvailable = report.Offer != nil
-	o.Detail = strings.TrimSpace(o.Detail + " " + report.Detail)
 	switch {
 	case report.Offline:
 		o.Connection = "Offline"

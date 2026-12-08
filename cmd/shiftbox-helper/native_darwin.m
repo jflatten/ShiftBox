@@ -104,29 +104,39 @@ static int startup_error(char **message, NSString *description) {
 }
 
 // Register from the installed bundle. A supervised run only observes its registration.
-int shiftbox_login_item(int supervised, char **message) {
+int shiftbox_login_item(int supervised, int repair, char **message) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
             SMAppService *agent = [SMAppService agentServiceWithPlistName:@"com.shiftbox.local-helper.plist"];
             SMAppService *legacy = [SMAppService mainAppService];
-            NSString *approval = @"Enable ShiftBox Local Helper in System Settings → General → Login Items.";
             if (agent.status == SMAppServiceStatusRequiresApproval ||
                 (agent.status != SMAppServiceStatusEnabled && legacy.status == SMAppServiceStatusRequiresApproval)) {
-                return startup_error(message, approval);
+                return 2;
             }
-            if (agent.status != SMAppServiceStatusEnabled) {
+            if (repair) {
+                // Only renew a service still approved by the user. A bootout can
+                // remove the launchd job while Service Management retains approval.
+                if (agent.status != SMAppServiceStatusEnabled)
+                    return startup_error(message, @"Login registration changed. Reopen the installed helper.");
+                NSError *error = nil;
+                if (![agent unregisterAndReturnError:&error] && agent.status != SMAppServiceStatusNotRegistered) {
+                    if (agent.status == SMAppServiceStatusRequiresApproval) return 2;
+                    return startup_error(message, error.localizedDescription ?: @"Could not refresh the login item.");
+                }
+            }
+            if (repair || agent.status != SMAppServiceStatusEnabled) {
                 if (supervised) {
-                    return startup_error(message, approval);
+                    return 2;
                 }
                 NSError *error = nil;
                 if (![agent registerAndReturnError:&error] && agent.status != SMAppServiceStatusEnabled) {
                     if (agent.status == SMAppServiceStatusRequiresApproval) {
-                        return startup_error(message, approval);
+                        return 2;
                     }
                     return startup_error(message, error.localizedDescription ?: @"Unable to register the ShiftBox login item.");
                 }
                 if (agent.status != SMAppServiceStatusEnabled) {
-                    return startup_error(message, approval);
+                    return 2;
                 }
             }
             if (!supervised && legacy.status == SMAppServiceStatusEnabled) {
@@ -232,6 +242,7 @@ int shiftbox_unregister_login(void) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
             SMAppService *agent = [SMAppService agentServiceWithPlistName:@"com.shiftbox.local-helper.plist"];
+            if (agent.status == SMAppServiceStatusRequiresApproval) return 2;
             if (agent.status == SMAppServiceStatusNotRegistered || agent.status == SMAppServiceStatusNotFound) return 0;
             return [agent unregisterAndReturnError:NULL] ? 0 : 1;
         }

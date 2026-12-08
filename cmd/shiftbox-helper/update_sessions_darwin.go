@@ -83,7 +83,10 @@ func (h *macHelper) updateProgress(message string, running, retry bool) {
 	h.menu.publish(o)
 }
 func (h *macHelper) applyUpdateStatus(o *helperMenuObservation) {
-	o.UpdateStatus = h.updateStatus
+	o.UpdateStatus = h.releaseReport.Detail
+	if h.updateStatus != "" {
+		o.UpdateStatus = h.updateStatus
+	}
 	o.RetryAvailable = h.updateRetry && !h.updateRunning
 	o.UpdateAvailable = h.releaseReport.Offer != nil && !h.updateRunning && !h.pairing
 }

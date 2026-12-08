@@ -77,8 +77,50 @@ func TestMacMenuDiscoveryAuthorization(t *testing.T) {
 			}
 			h.refresh(t.Context())
 			got := h.menu.snapshot()
-			if got.Pairing != tc.pairing || got.Connection != "Connected" || got.UpdateAvailable || !strings.Contains(got.Detail, tc.detail) {
+			if got.Pairing != tc.pairing || got.Connection != "Connected" || got.UpdateAvailable || !strings.Contains(got.UpdateStatus, tc.detail) {
 				t.Fatalf("discovery 401 + metadata %d rendered %+v", tc.status, got)
+			}
+		})
+	}
+}
+
+// A successful version check and a failed login-agent launch need separate
+// menu rows. Only a supervised, registered runner may promise login startup.
+func TestMacMenuLoginAndUpdateRows(t *testing.T) {
+	currentPackage := `{"release":"A2","build":2,"protocol":1,"architectures":["arm64"],"minimumMacOS":"13.0","sizeBytes":512,"sha256":"` + strings.Repeat("a", 64) + `"}`
+	for _, tc := range []struct {
+		name       string
+		supervised bool
+		notice     error
+		want       string
+	}{
+		{"manual after launch failure", false, errors.New("launchctl: exit status 113"), "Running manually — check Login Items"},
+		{"approval required", false, errMacLoginApproval, "Allow ShiftBox in Login Items to start at login"},
+		{"supervised", true, nil, "Starts automatically at login"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := macHelper{
+				selected: helperSelection{Generation: 1, Origin: "https://controller.test", KeychainSlot: "slot", AccountID: "owner"},
+				store:    &memoryHelperStore{origin: "slot", session: helperSession{AccountID: "owner", Credential: strings.Repeat("A", 43), ExpiresAt: time.Now().Add(time.Hour)}},
+				dataDir:  t.TempDir(), paths: sshConfigFixture(t), now: time.Now,
+				installInfo: helperInstallInfo{Build: 2, Protocol: 1, Architecture: "arm64", OSVersion: "13.6"},
+				client: &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+					body := `{"items":[]}`
+					if r.URL.Path == helperReleasePath {
+						body = `{"controllerVersion":"A3","helperProtocols":{"min":1,"max":1},"package":` + currentPackage + `}`
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})},
+			}
+			h.setLoginStatus(tc.supervised, tc.notice)
+			h.refresh(t.Context())
+			got := h.menu.snapshot()
+			if got.StartupStatus != tc.want || got.UpdateStatus != "Helper is up to date" || got.Detail != "" || got.LoginSettings != (tc.notice != nil) {
+				t.Errorf("refresh(%s) = startup %q, update %q, detail %q, settings %t; want %q, Helper is up to date, empty detail, settings %t", tc.name, got.StartupStatus, got.UpdateStatus, got.Detail, got.LoginSettings, tc.want, tc.notice != nil)
+			}
+			h.updateProgress("Verifying helper update…", true, false)
+			if got := h.menu.snapshot(); got.StartupStatus != tc.want || got.UpdateStatus != "Verifying helper update…" {
+				t.Errorf("updateProgress(%s) = startup %q, update %q; want persistent startup and current progress", tc.name, got.StartupStatus, got.UpdateStatus)
 			}
 		})
 	}

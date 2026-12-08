@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Only a helper the user opened from an Applications folder can own the login
@@ -192,21 +194,121 @@ func TestAdoptPackagedLegacyMac(t *testing.T) {
 	}
 }
 
-// Reopening an enabled installation should also restart a previously stopped
-// job. A user-disabled background item must never receive a kickstart.
+// Finder may open an app whose login item is approved but whose job was
+// removed from launchd. Only that failure should renew the registration.
 func TestManualMacAgentStart(t *testing.T) {
-	for _, disabled := range []bool{false, true} {
-		kicks := 0
-		register := func() error {
-			if disabled {
-				return errors.New("login item disabled")
+	missing := exec.Command("/bin/sh", "-c", "exit 113").Run()
+	denied := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	for _, tc := range []struct {
+		name                                 string
+		initial, firstKick, repair, nextKick error
+		wantRepairs, wantKicks               int
+		wantErr                              error
+	}{
+		{name: "already running", wantKicks: 1},
+		{name: "booted out", firstKick: missing, wantRepairs: 1, wantKicks: 2},
+		{name: "requires approval", initial: errMacLoginApproval, wantErr: errMacLoginApproval},
+		{name: "disabled during repair", firstKick: missing, repair: errMacLoginApproval, wantRepairs: 1, wantKicks: 1, wantErr: errMacLoginApproval},
+		{name: "unrelated launch failure", firstKick: denied, wantKicks: 1, wantErr: denied},
+		{name: "still missing", firstKick: missing, nextKick: missing, wantRepairs: 1, wantKicks: 2, wantErr: missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var repairs, kicks int
+			err := startInstalledMacAgent(func() error { return tc.initial }, func() error {
+				kicks++
+				if kicks == 1 {
+					return tc.firstKick
+				}
+				return tc.nextKick
+			}, func() error { repairs++; return tc.repair })
+			if !errors.Is(err, tc.wantErr) || kicks != tc.wantKicks || repairs != tc.wantRepairs {
+				t.Errorf("startInstalledMacAgent() = %v, %d kicks, %d repairs; want %v, %d kicks, %d repairs", err, kicks, repairs, tc.wantErr, tc.wantKicks, tc.wantRepairs)
 			}
-			return nil
+		})
+	}
+}
+
+// launchctl can keep a disabled override even if the agent remains approved in
+// Service Management. Repair must respect that explicit choice.
+func TestMacLoginRepairOverride(t *testing.T) {
+	for _, tc := range []struct {
+		entry   string
+		allowed bool
+	}{
+		{`"com.shiftbox.local-helper" => disabled`, false},
+		{`"com.shiftbox.local-helper" => enabled`, true},
+		{`"com.example.other" => disabled`, true},
+		{`"com.shiftbox.local-helper" => unknown`, false},
+	} {
+		output := "disabled services = {\n\t" + tc.entry + "\n}"
+		err := checkMacLoginOverride(output)
+		if (err == nil) != tc.allowed {
+			t.Errorf("checkMacLoginOverride(%q) = %v, want allowed %v", tc.entry, err, tc.allowed)
 		}
-		kick := func() error { kicks++; return nil }
-		err := startInstalledMacAgent(register, kick)
-		if disabled && (err == nil || kicks != 0) || !disabled && (err != nil || kicks != 1) {
-			t.Errorf("disabled=%t: kickstarts=%d, err=%v", disabled, kicks, err)
+	}
+}
+
+// Two Finder opens that race after bootout must renew the service just once.
+// The second open should see the repaired job and keep its runner alive.
+func TestMacConcurrentLoginRepair(t *testing.T) {
+	app := t.TempDir()
+	missing := exec.Command("/bin/sh", "-c", "exit 113").Run()
+	var repairs atomic.Int32
+	var ready atomic.Bool
+	duplicate := make(chan struct{})
+	entered, finish := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 2)
+	open := func() {
+		result <- withMacRegistrationLock(app, func() error {
+			return startInstalledMacAgent(func() error { return nil }, func() error {
+				if !ready.Load() {
+					return missing
+				}
+				return nil
+			}, func() error {
+				if repairs.Add(1) == 1 {
+					close(entered)
+				} else {
+					close(duplicate)
+				}
+				<-finish
+				ready.Store(true)
+				return nil
+			})
+		})
+	}
+	go open()
+	select {
+	case <-entered:
+	case err := <-result:
+		t.Fatalf("first open exited before repair: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first open did not start repairing the missing job")
+	}
+	go open()
+	select {
+	case <-duplicate:
+		t.Error("second open renewed the job during the first repair")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(finish)
+	for range 2 {
+		if err := <-result; err != nil {
+			t.Errorf("open error = %v, want nil", err)
+		}
+	}
+	if got := repairs.Load(); got != 1 {
+		t.Errorf("concurrent login repairs = %d, want one", got)
+	}
+}
+
+// A worker invokes the successor's register command directly. Neither a DMG
+// nor a standalone executable should be allowed to register a temporary job
+// or unregister the real installation during relocation.
+func TestUpdateRegistrationRequiresInstalledBundle(t *testing.T) {
+	for _, mode := range []string{"mac-update-register", "mac-update-register-move"} {
+		if err := runMacUpdateMaintenance(t.Context(), mode); !errors.Is(err, errMacUninstalledRegistration) {
+			t.Errorf("runMacUpdateMaintenance(%q) outside installed app = %v, want refused registration", mode, err)
 		}
 	}
 }

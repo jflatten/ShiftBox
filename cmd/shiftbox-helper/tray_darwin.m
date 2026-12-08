@@ -95,6 +95,7 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     addRow(menu, [NSString stringWithFormat:@"Controller version: %@", controller]);
     addRow(menu, [NSString stringWithFormat:@"Helper version: %@", helper]);
     addRow(menu, [s[@"Compatibility"] length] ? s[@"Compatibility"] : @"Compatibility unknown");
+    if ([s[@"StartupStatus"] length]) addRow(menu, s[@"StartupStatus"]);
     if ([s[@"Detail"] length]) addRow(menu, s[@"Detail"]);
     if ([s[@"UpdateStatus"] length]) addRow(menu, s[@"UpdateStatus"]);
     [menu addItem:[NSMenuItem separatorItem]];

@@ -32,7 +32,8 @@ type macHelper struct {
 	now           func() time.Time
 	openBrowser   func(context.Context, string) error
 	menu          helperMenuState
-	startupNotice string
+	startupStatus string
+	browserNotice string
 	loginSettings bool
 	release       string
 	installInfo   helperInstallInfo
@@ -72,13 +73,10 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	}
 	h := &macHelper{selected: selection, paths: paths, dataDir: dir, store: nativeHelperStore{}, now: time.Now, openBrowser: openHelperBrowser}
 	h.readInstalledRelease()
-	if notice != nil {
-		h.startupNotice = notice.Error()
-		h.loginSettings = true
-	}
+	h.setLoginStatus(supervised, notice)
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", helperBrowserAddress)
 	if err != nil {
-		h.startupNotice = strings.TrimSpace(h.startupNotice + " Browser connection unavailable: " + err.Error())
+		h.browserNotice = "Browser connection unavailable: " + err.Error()
 	} else {
 		server := &http.Server{Handler: http.HandlerFunc(h.browserStatus), ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second}
 		defer server.Close()
@@ -89,7 +87,7 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	h.updateStatus = macUpdateRetry(dir)
 	h.updateRetry = h.updateStatus != ""
 	defer cancel()
-	h.menu.publish(helperMenuObservation{Origin: selection.Origin, Pairing: "Checking pairing", HelperVersion: h.release, Detail: h.startupNotice, LoginSettings: h.loginSettings})
+	h.menu.publish(helperMenuObservation{Origin: selection.Origin, Pairing: "Checking pairing", HelperVersion: h.release, StartupStatus: h.startupStatus, Detail: h.browserNotice, LoginSettings: h.loginSettings})
 	go func() {
 		// Read the successor slot without interaction before letting ordinary
 		// discovery rewrite aliases or open the user’s Keychain.
@@ -115,6 +113,20 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 			publishMacUpdateReadiness(exe, dir, paths)
 		}
 	})
+}
+
+func (h *macHelper) setLoginStatus(supervised bool, notice error) {
+	h.loginSettings = notice != nil
+	switch {
+	case errors.Is(notice, errMacLoginApproval):
+		h.startupStatus = "Allow ShiftBox in Login Items to start at login"
+	case !supervised:
+		h.startupStatus = "Running manually — check Login Items"
+	case notice != nil:
+		h.startupStatus = "Could not verify login startup — check Login Items"
+	default:
+		h.startupStatus = "Starts automatically at login"
+	}
 }
 
 type selectedMacStore struct {
@@ -158,7 +170,7 @@ func (h *macHelper) refresh(ctx context.Context) {
 func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	sel := h.selected
 	h.releaseReport = helperReleaseReport{}
-	o := helperMenuObservation{Origin: sel.Origin, HelperVersion: h.release, Pairing: "Unpaired", Detail: strings.TrimSpace(h.startupNotice + " " + detail), LoginSettings: h.loginSettings}
+	o := helperMenuObservation{Origin: sel.Origin, HelperVersion: h.release, Pairing: "Unpaired", StartupStatus: h.startupStatus, Detail: strings.TrimSpace(h.browserNotice + " " + detail), LoginSettings: h.loginSettings}
 	defer func() {
 		h.applyUpdateStatus(&o)
 		if h.pairing {

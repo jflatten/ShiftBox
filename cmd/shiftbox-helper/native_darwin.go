@@ -14,7 +14,7 @@ int shiftbox_unregister_login(void);
 int shiftbox_pid_executable(int pid, const char *expected);
 int32_t shiftbox_keychain_save(const char *origin, const void *value, size_t length);
 int32_t shiftbox_keychain_remove(const char *origin);
-int shiftbox_login_item(int supervised, char **message);
+int shiftbox_login_item(int supervised, int repair, char **message);
 void shiftbox_open_login_settings(void);
 void shiftbox_installed_release(char **release, int *build, int *protocol, char **osVersion);
 int shiftbox_offer_install(const char *destination);
@@ -94,17 +94,29 @@ func (nativeHelperStore) Remove(origin string) error {
 	return nil
 }
 
+var errMacLoginApproval = errors.New("Enable ShiftBox Local Helper in System Settings → General → Login Items.")
+
 func registerHelperLogin() error {
 	return macLoginRegistration(false)
 }
 
 func macLoginRegistration(supervised bool) error {
-	var flag C.int
 	if supervised {
-		flag = 1
+		return manageMacLoginRegistration(1, 0)
 	}
+	return manageMacLoginRegistration(0, 0)
+}
+
+func repairMacLoginRegistration() error {
+	return manageMacLoginRegistration(0, 1)
+}
+
+func manageMacLoginRegistration(supervised, repair C.int) error {
 	var message *C.char
-	result := C.shiftbox_login_item(flag, &message)
+	result := C.shiftbox_login_item(supervised, repair, &message)
+	if result == 2 {
+		return errMacLoginApproval
+	}
 	if message != nil {
 		defer C.free(unsafe.Pointer(message))
 		return errors.New(C.GoString(message))
@@ -166,10 +178,14 @@ func saveMacUpdateSlot(slot string, session helperSession) error {
 }
 
 func unregisterMacUpdateLogin() error {
-	if C.shiftbox_unregister_login() != 0 {
+	switch C.shiftbox_unregister_login() {
+	case 0:
+		return nil
+	case 2:
+		return errMacLoginApproval
+	default:
 		return errors.New("could not move the registered ShiftBox login item")
 	}
-	return nil
 }
 
 func macPIDHasExecutable(pid int, path string) bool {
