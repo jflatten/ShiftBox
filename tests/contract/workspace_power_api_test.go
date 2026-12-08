@@ -16,6 +16,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 // TestWorkspacePowerAPI exercises version checks, replay, and transactional
@@ -240,9 +241,10 @@ func TestWorkspaceServiceOpenWire(t *testing.T) {
 	start.BrowserFailure = "VS Code could not start."
 	f.monitor.Update(start)
 	request("service-open-failure", "code-server", `"1"`, csrf, 503)
-	f.exec(t, `UPDATE guest_dispatches SET status='pending',container_id=''; UPDATE operations SET created_at=$1`, f.now.Add(-5*time.Minute).Format(time.RFC3339Nano))
+	expiredAdmission := f.now.Add(-workspace.ServiceStartupTimeout - time.Second)
+	f.exec(t, `UPDATE guest_dispatches SET status='pending',container_id=''; UPDATE operations SET created_at=$1`, expiredAdmission.Format(time.RFC3339Nano))
 	f.monitor.Remove(f.id)
-	start.BrowserFailure, start.PrimaryID, start.Probeable, start.AdmittedAt = "", "", false, f.now.Add(-5*time.Minute)
+	start.BrowserFailure, start.PrimaryID, start.Probeable, start.AdmittedAt = "", "", false, expiredAdmission
 	f.monitor.Update(start)
 	request("service-open-timeout", "ssh", `"1"`, csrf, 504)
 }
