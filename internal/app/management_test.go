@@ -40,7 +40,7 @@ func TestManagementServices(t *testing.T) {
 		catalog[route.OperationID] = route
 	}
 	for _, id := range []string{"listWorkspaces", "getWorkspace", "launchWorkspace", "requestWorkspaceAction",
-		"createWorkspaceEntryGrant", "listWorkspaceConnectionGrants", "revokeWorkspaceConnectionGrant",
+		"openWorkspaceService", "workspaceServiceEvents", "createWorkspaceEntryGrant", "listWorkspaceConnectionGrants", "revokeWorkspaceConnectionGrant",
 		"getOperation", "streamOperationEvents", "listTemplates", "listTemplateCatalog", "createTemplate",
 		"createTemplateRevision", "updateTemplate", "grantTemplateLaunch", "revokeTemplateLaunch",
 		"listGroups", "createGroup", "updateGroup", "deleteGroup", "getTemplateSharing", "updateTemplateSharing",

@@ -18,6 +18,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
 )
 
@@ -50,6 +51,9 @@ func TestWorkspaceConnectionGrantListAndRevokeSSH(t *testing.T) {
 	}
 	token := issueWorkspaceSSHFixtureCredential(t, db, now, connectionGrantee, "grantee-helper")
 	peer := make(chan net.Conn, 1)
+	monitor, refresh := sshMonitorFixture(t, db, nil, now, nil)
+	publishSSHFixture(t, db, connectionGrantWorkspace, now, refresh)
+	awaitFixtureService(t, monitor, connectionGrantWorkspace, workspace.ServiceSSH)
 	api := web.NewWorkspaceSSHAPI(db, registry, nil, func(_ context.Context, id string, generation int64, _ string) (net.Conn, string, error) {
 		if id != connectionGrantWorkspace || generation != 1 {
 			return nil, "", fmt.Errorf("unexpected SSH workspace %s, generation %d", id, generation)
@@ -57,7 +61,7 @@ func TestWorkspaceConnectionGrantListAndRevokeSSH(t *testing.T) {
 		controller, guest := net.Pipe()
 		peer <- guest
 		return controller, "fixture-key", nil
-	}, clock, connectionGrantOrigin, nil)
+	}, clock, connectionGrantOrigin, nil, monitor)
 	server := httptest.NewTLSServer(api)
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -4,13 +4,13 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"encoding/json"
+	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/config"
-	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
 )
@@ -18,29 +18,11 @@ import (
 // TestIDEHumanActivity requires current IDE authority and a same-origin input
 // notification. Script loads, idle connections, previews and revoked cookies cannot renew inactivity.
 func TestIDEHumanActivity(t *testing.T) {
-	db, err := database.Open(t.Context(), database.Config{Profile: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "input.db")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	if err := database.Migrate(t.Context(), db, "sqlite"); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 11, 17, 22, 0, 0, 0, time.UTC)
-	const id = "00000000-0000-4000-8000-000000000004"
-	const templateID = "00000000-0000-4000-8000-000000000003"
-	seedWorkspaceLaunch(t, db, templateID, strings.Repeat("A", 43), now)
-	seedStoppedAPIWorkspace(t, db, templateID, id)
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec("UPDATE workspaces SET desired_state='running',observed_state='running',preview_ports_json='[8080]' WHERE id=$1", id)
-	exec(`INSERT INTO operations(id,workspace_id,type,generation,requested_by,request_key,status,created_at,version,originating_action)
-		VALUES('boot',$1,'start',1,'member','human-activity-boot','succeeded',$2,1,'workspace.start')`, id, now.Format(time.RFC3339Nano))
-	exec(`INSERT INTO operation_steps(operation_id,step_index,step_key,label,status) VALUES('boot',0,'verify_ide','Verify IDE','succeeded')`)
+	f := newServiceAPIFixture(t)
+	f.prepare(t)
+	db, now, id := f.db, f.now, f.id
+	exec := func(query string, args ...any) { t.Helper(); f.exec(t, query, args...) }
+	exec("UPDATE workspaces SET preview_ports_json='[8080]' WHERE id=$1", id)
 	hosts, err := config.NewServiceHosts("https://management.test", "{workspace}.ide.test", "{service}--{workspace}.preview.test")
 	if err != nil {
 		t.Fatal(err)
@@ -49,24 +31,27 @@ func TestIDEHumanActivity(t *testing.T) {
 	service := web.ServiceProxyHandler(db, hosts, &proxy.Registry{}, func() time.Time { return now }, func(w http.ResponseWriter, _ *http.Request, _ string, _ int64, _, _ string) {
 		forwarded++
 		w.WriteHeader(204)
-	})
+	}, f.monitor)
+	entry := web.WorkspaceEntryGrantHandler(db, f.origin, func() time.Time { return now }, hosts, f.monitor)
 	issue := func(name string) (string, *http.Cookie) {
 		t.Helper()
 		origin := "https://" + id + ".ide.test"
 		if name != "ide" {
 			origin = "https://" + name + "--" + id + ".preview.test"
 		}
-		var token string
-		err := database.Transaction(t.Context(), db, func(tx *sql.Tx) error {
-			var err error
-			token, _, err = proxy.IssueOriginGrant(t.Context(), tx, proxy.OriginAuthority{Scope: proxy.OriginScope{WorkspaceID: id, Generation: 1, Service: name, Origin: origin}, UserID: "member", SessionID: "launch-session", Permission: "workspace.connect_owner"}, now)
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
+		req := httptest.NewRequest(http.MethodPost, f.origin+"/api/v1/workspaces/"+id+"/entry-grants", strings.NewReader(`{"service":"`+name+`"}`))
+		req.SetPathValue("workspaceId", id)
+		req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: f.token})
+		req.Header.Set("Origin", f.origin)
+		req.Header.Set("X-CSRF-Token", auth.CSRFToken(f.token))
+		w := httptest.NewRecorder()
+		entry.ServeHTTP(w, req)
+		var grant struct{ ExchangeURL string }
+		if err := json.Unmarshal(w.Body.Bytes(), &grant); err != nil || w.Code != 201 {
+			t.Fatalf("entry grant = %d %s %v", w.Code, w.Body, err)
 		}
 		response := httptest.NewRecorder()
-		service.ServeHTTP(response, httptest.NewRequest("GET", origin+web.ServiceEntryPath+"?grant="+token, nil))
+		service.ServeHTTP(response, httptest.NewRequest("GET", grant.ExchangeURL, nil))
 		cookies := response.Result().Cookies()
 		if response.Code != 200 || len(cookies) != 1 {
 			t.Fatalf("entry=%d, cookies=%d, want 200 and one cookie", response.Code, len(cookies))

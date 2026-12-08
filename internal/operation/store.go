@@ -86,12 +86,12 @@ func readOperation(ctx context.Context, tx *sql.Tx, id string) (Operation, error
 	return op, rows.Err()
 }
 
-func appendEvent(ctx context.Context, tx *sql.Tx, op Operation, evidence string, now time.Time) error {
+func appendEvent(ctx context.Context, tx *sql.Tx, op Operation, evidence string, now time.Time, workspaceVersion int64) error {
 	var id int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(event_id),0)+1 FROM operation_events WHERE operation_id=$1`, op.ID).Scan(&id); err != nil {
 		return err
 	}
-	event := Event{ID: id, Operation: op, Evidence: evidence, OccurredAt: now}
+	event := Event{WorkspaceVersion: workspaceVersion, ID: id, Operation: op, Evidence: evidence, OccurredAt: now}
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -125,5 +125,5 @@ func saveOperation(ctx context.Context, tx *sql.Tx, op *Operation, evidence stri
 			return err
 		}
 	}
-	return appendEvent(ctx, tx, *op, evidence, now)
+	return appendEvent(ctx, tx, *op, evidence, now, 0)
 }

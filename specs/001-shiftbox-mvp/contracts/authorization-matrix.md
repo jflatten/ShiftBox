@@ -63,15 +63,15 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `logout` | `session.logout` |
 | `changeOwnPassword` | `session.change_password` |
 | `beginExternalReauthorization` | `session.external_reauthorize` |
-| `listWorkspaces` | `workspace.list` |
+| `listWorkspaces`, `workspaceServiceEvents` | `workspace.list` |
 | `launchWorkspace` | `workspace.launch` |
 | `getWorkspace` | `workspace.view` |
 | `streamWorkspaceLogs` | `workspace.view` | Workspace owner only. |
 | `updateWorkspacePolicy` | `workspace.update_policy` |
 | `requestWorkspaceAction` with `start`, `stop`, `rebuild`, `repair`, `delete`, or `update` | Corresponding `workspace.<action>` |
 | `requestWorkspaceAction` with `retry` | The action of the failed operation being retried; retry never grants new authority |
-| `createWorkspaceEntryGrant` for owner | `workspace.connect_owner` |
-| `createWorkspaceEntryGrant` for non-owner administrator | `workspace.connect_admin` |
+| `createWorkspaceEntryGrant`, `openWorkspaceService` for owner | `workspace.connect_owner` |
+| `createWorkspaceEntryGrant`, `openWorkspaceService` for non-owner administrator | `workspace.connect_admin` |
 | `listWorkspaceConnectionGrants`, `revokeWorkspaceConnectionGrant` | `workspace.manage_connection_grants` |
 | `getOperation`, `streamOperationEvents` | Same permission required to view the operation's bound resource; installation-wide operations require their originating administrative action |
 | `listTemplates` | `template.view` |

@@ -88,6 +88,12 @@ func WorkspaceLaunchHandler(db *sql.DB, origin string, now func() time.Time, jou
 				return nil, err
 			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if op.WorkspaceID != nil && journal.WorkspaceChanged != nil {
+					if err := journal.WorkspaceChanged(r.Context(), *op.WorkspaceID); err != nil {
+						WriteProblem(w, RequestID(r.Context()), err)
+						return
+					}
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusAccepted)
 				_ = json.NewEncoder(w).Encode(op)

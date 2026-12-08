@@ -28,6 +28,7 @@ import (
 
 // GuestListenerConfig assigns distinct binds and the guest-reachable TLS host.
 type GuestListenerConfig struct {
+	PrimaryServices       *PrimaryServices
 	EnrollmentAddress     string
 	PollAddress           string
 	PublicHost            string
@@ -215,6 +216,9 @@ func ListenGuests(config GuestListenerConfig, enrollment *guest.Enrollment, auth
 			}
 		}
 		contact, command, err := enrollment.Exchange(ctx, leaf, stamp, report)
+		if err == nil && config.PrimaryServices != nil {
+			contact.BrowserVerified, err = config.PrimaryServices.polled(ctx, contact, report)
+		}
 		if err == nil && config.OfferImageCache != nil && contact.DesiredState == "running" {
 			contact.ImageCacheOffer = config.OfferImageCache(ctx, contact)
 		}

@@ -137,7 +137,7 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 		"https://"+net.JoinHostPort(settings.GuestHost, pollPort), time.Now); err != nil {
 		return err
 	}
-	services, err := app.NewManagementServices(state, journal, tunnels.Registry, policy, github, passwords, time.Now)
+	services, err := app.NewManagementServices(state, journal, tunnels.Registry, policy, github, passwords, time.Now, tunnels)
 	if err != nil {
 		return err
 	}
@@ -213,7 +213,7 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 	if err != nil {
 		return err
 	}
-	workstation := web.NewWorkspaceSSHAPI(state.DB, tunnels.Registry, journal, tunnels.OpenSSH, time.Now, origin, helperFiles)
+	workstation := web.NewWorkspaceSSHAPI(state.DB, tunnels.Registry, journal, tunnels.OpenSSH, time.Now, origin, helperFiles, state.PrimaryServices.Monitor)
 	site, err := app.NewManagementSite(api, signIn, dex, assets, workstation)
 	if err != nil {
 		return err

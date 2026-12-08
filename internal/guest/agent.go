@@ -306,8 +306,12 @@ func agentEnrollmentKey(path, grantDigest string) ([]byte, *ecdsa.PrivateKey, er
 }
 
 func decodeAgentJSON(input io.Reader, value any) error {
-	raw, err := io.ReadAll(io.LimitReader(input, agentPayloadLimit+1))
-	if err != nil || len(raw) > agentPayloadLimit {
+	return decodeAgentJSONLimit(input, value, agentPayloadLimit)
+}
+
+func decodeAgentJSONLimit(input io.Reader, value any, limit int64) error {
+	raw, err := io.ReadAll(io.LimitReader(input, limit+1))
+	if err != nil || int64(len(raw)) > limit {
 		return errors.New("invalid guest payload")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))

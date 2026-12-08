@@ -12,7 +12,7 @@ const error = '#da1e28';
 const unreachable = '#ff832b';
 const chipHeight = 23;
 const statusColors = new Map([
-  ['ready', healthy], ['repair-ready', healthy], ['updated', healthy], ['healthy', healthy],
+  ['available', healthy], ['starting', progress], ['ready', healthy], ['repair-ready', healthy], ['updated', healthy], ['healthy', healthy],
   ['provisioned', progress], ['vm-running', progress], ['container-ready', progress],
   ['stopped', inactive], ['deleted', inactive],
   ['unreachable', unreachable], ['timed_out', unreachable], ['failed', error], ['error', error],

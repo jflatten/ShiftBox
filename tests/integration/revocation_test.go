@@ -34,6 +34,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/provider"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 const (
@@ -89,6 +90,33 @@ func TestDisableClosesBrowserAndTunnelConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := func() time.Time { return fixture.now }
+	fixture.exec(t, "INSERT INTO guest_dispatches(operation_id,dispatch_version,status,container_id) VALUES($1,1,'succeeded',$2)", boot.OperationID, strings.Repeat("a", 64))
+	startup, err := workspace.ReadServiceStartup(ctx, fixture.db, fixture.ref.WorkspaceID, fixture.now)
+	if err != nil || !startup.Probeable {
+		t.Fatalf("enrolled primary = %+v %v, want eligible", startup, err)
+	}
+	startup.TunnelID = fixture.tunnels.Binding(fixture.ref.WorkspaceID, fixture.ref.Generation)
+	monitor := workspace.NewServiceMonitor(func(context.Context, workspace.ServiceBinding, string) workspace.ServiceProof {
+		return workspace.ServiceProof{Available: true}
+	})
+	t.Cleanup(monitor.Close)
+	changed := make(chan struct{}, 1)
+	unsubscribe := monitor.Subscribe(func(string) {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	defer unsubscribe()
+	monitor.Update(startup)
+	for monitor.Snapshot(fixture.ref.WorkspaceID)[workspace.ProbeCodeServer].State != workspace.ServiceAvailable {
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatal("enrolled primary did not return current browser proof")
+		}
+	}
+	entry := web.WorkspaceEntryGrantHandler(fixture.db, revocationManagementOrigin, now, hosts, monitor)
 	_, events := web.OperationHandlers(fixture.db, revocationManagementOrigin, now, fixture.journal, fixture.tunnels.Registry)
 	management := http.NewServeMux()
 	management.Handle("GET /api/v1/operations/{operationId}/events", &events)
@@ -106,7 +134,7 @@ func TestDisableClosesBrowserAndTunnelConnections(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	serviceServer := httptest.NewTLSServer(web.ServiceProxyHandler(fixture.db, hosts, fixture.tunnels.Registry, now, forward))
+	serviceServer := httptest.NewTLSServer(web.ServiceProxyHandler(fixture.db, hosts, fixture.tunnels.Registry, now, forward, monitor))
 	t.Cleanup(serviceServer.Close)
 
 	ideHost, err := hosts.ServiceAuthority(fixture.ref.WorkspaceID, "ide")
@@ -117,8 +145,8 @@ func TestDisableClosesBrowserAndTunnelConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ideCookie := fixture.serviceCookie(t, ctx, serviceServer, ideHost, "ide")
-	previewCookie := fixture.serviceCookie(t, ctx, serviceServer, previewHost, preview)
+	ideCookie := fixture.serviceCookie(t, ctx, entry, serviceServer, ideHost, "ide")
+	previewCookie := fixture.serviceCookie(t, ctx, entry, serviceServer, previewHost, preview)
 	type openStream struct {
 		name string
 		body io.Reader
@@ -291,7 +319,6 @@ type revocationFixture struct {
 	db                            *sql.DB
 	now                           time.Time
 	owner, ownerToken, adminToken string
-	ownerSession                  auth.Session
 	ref                           provider.WorkspaceRef
 	journal                       *operation.Journal
 	tunnels                       *proxy.Tunnels
@@ -318,7 +345,7 @@ func newRevocationFixture(t *testing.T) *revocationFixture {
 	fixture.exec(t, `INSERT INTO users(id,primary_email,role,membership_state,credential_mode,created_by,created_at,updated_at,version) VALUES
 		($1,'member@example.test','member','active','local','setup',$3,$3,1),
 		($2,'admin@example.test','administrator','active','local','setup',$3,$3,1)`, fixture.owner, adminID, stamp)
-	fixture.ownerSession, fixture.ownerToken = fixture.saveSession(t, fixture.owner)
+	_, fixture.ownerToken = fixture.saveSession(t, fixture.owner)
 	_, fixture.adminToken = fixture.saveSession(t, adminID)
 	fixture.exec(t, `INSERT INTO platform_artifacts(id,release_id,architecture,platform_version,guest_release,protocol_version,owned_resources_json,
 		digests_json,provenance_json,manifest_json,manifest_sha256,bundle_name,imported_by,imported_at,state)
@@ -384,20 +411,25 @@ func (f *revocationFixture) disableRequest(t *testing.T, ctx context.Context, ba
 	return request
 }
 
-func (f *revocationFixture) serviceCookie(t *testing.T, ctx context.Context, server *httptest.Server, host, service string) *http.Cookie {
+func (f *revocationFixture) serviceCookie(t *testing.T, ctx context.Context, entry http.Handler, server *httptest.Server, host, service string) *http.Cookie {
 	t.Helper()
-	var token string
-	if err := database.Transaction(ctx, f.db, func(tx *sql.Tx) error {
-		var err error
-		token, _, err = proxy.IssueOriginGrant(ctx, tx, proxy.OriginAuthority{
-			Scope:  proxy.OriginScope{WorkspaceID: f.ref.WorkspaceID, Generation: f.ref.Generation, Service: service, Origin: "https://" + host},
-			UserID: f.owner, SessionID: f.ownerSession.ID, Permission: "workspace.connect_owner",
-		}, f.now)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	issue := httptest.NewRequestWithContext(ctx, http.MethodPost, revocationManagementOrigin+"/api/v1/workspaces/"+f.ref.WorkspaceID+"/entry-grants",
+		strings.NewReader(fmt.Sprintf(`{"service":%q}`, service)))
+	issue.SetPathValue("workspaceId", f.ref.WorkspaceID)
+	issue.Header.Set("Origin", revocationManagementOrigin)
+	issue.Header.Set("X-CSRF-Token", auth.CSRFToken(f.ownerToken))
+	issue.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: f.ownerToken})
+	result := httptest.NewRecorder()
+	entry.ServeHTTP(result, issue)
+	var grant struct{ ExchangeURL string }
+	if err := json.Unmarshal(result.Body.Bytes(), &grant); err != nil || result.Code != http.StatusCreated {
+		t.Fatalf("issue %s grant = %d %s %v", service, result.Code, result.Body, err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+web.ServiceEntryPath+"?grant="+url.QueryEscape(token), nil)
+	exchange, err := url.Parse(grant.ExchangeURL)
+	if err != nil || exchange.Host != host {
+		t.Fatalf("issued %s exchange host = %v %v, want %s", service, exchange, err, host)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+exchange.RequestURI(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

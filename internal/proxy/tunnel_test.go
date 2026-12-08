@@ -1,13 +1,21 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/yamux"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -108,5 +116,73 @@ func TestTunnelServicesRejectRemoteTargets(t *testing.T) {
 	}
 	if err := WriteTunnelFrame(io.Discard, StreamHeader{ServiceKey: "ide", RequestID: "fixture", Protocol: "http"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestWorkbenchStartingUpgrade serves real workbench HTML on the guest stream.
+// The controller must keep waiting when the same backend declines the upgrade.
+func TestWorkbenchStartingUpgrade(t *testing.T) {
+	a, b := net.Pipe()
+	controller, err := yamux.Server(a, TunnelYamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controller.Close()
+	guest, err := yamux.Client(b, TunnelYamuxConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guest.Close()
+	auth := TunnelAuthority{WorkspaceID: "workspace", Generation: 1, OwnerID: "owner", ExpiresAt: time.Now().Add(time.Minute)}
+	allowed, err := NewServiceAllowlist("workspace", 1, []Service{{Key: "ide", Protocols: []string{"http", "websocket"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnels := Tunnels{active: map[string]*activeTunnel{"workspace": {authority: auth, allowlist: allowed, session: controller, check: func(context.Context) (TunnelAuthority, error) { return auth, nil }}}}
+	done := make(chan error, 1)
+	go func() {
+		for _, protocol := range []string{"http", "websocket"} {
+			stream, err := guest.AcceptStream()
+			if err != nil {
+				done <- err
+				return
+			}
+			var header StreamHeader
+			err = ReadTunnelFrame(stream, &header)
+			if err == nil && header.Protocol != protocol {
+				err = fmt.Errorf("guest received %q, want %q", header.Protocol, protocol)
+			}
+			if err == nil {
+				_, err = http.ReadRequest(bufio.NewReader(stream))
+			}
+			if err == nil {
+				reply := "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+				if protocol == "http" {
+					body := `<meta id="vscode-workbench-web-configuration">`
+					reply = fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+				}
+				_, err = io.WriteString(stream, reply)
+			}
+			stream.Close()
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err = tunnels.ProbeIDE(ctx, "workspace", 1, "ide.test")
+	if !errors.Is(err, ErrTunnelServiceUnavailable) {
+		t.Errorf("ProbeIDE(HTML, refused upgrade) = %v, want expected startup miss", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

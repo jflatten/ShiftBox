@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/provider"
@@ -13,6 +14,30 @@ var errIDEProbePending = errors.New("waiting for a working browser IDE proxy")
 
 // IDEProbe verifies a workbench on the authenticated workspace tunnel.
 type IDEProbe func(context.Context, string, int64) error
+
+// MonitorIDEProbe lets both lifecycle executors consume the same authenticated
+// workbench and WebSocket observation used by entry. The final journal and
+// tunnel comparisons fence a replacement that has yet to wake the monitor.
+func MonitorIDEProbe(db *sql.DB, monitor *ServiceMonitor, now func() time.Time, tunnel func(string, int64) uint64) IDEProbe {
+	return func(ctx context.Context, id string, generation int64) error {
+		current, err := ReadServiceStartup(ctx, db, id, now())
+		if err != nil {
+			return err
+		}
+		o := monitor.Snapshot(id)[ProbeCodeServer]
+		if !current.Probeable || generation != current.Generation || o.State != ServiceAvailable ||
+			!now().Before(o.ExpiresAt) || o.TunnelID == 0 || o.TunnelID != tunnel(id, generation) {
+			return errIDEProbePending
+		}
+		// Negotiation and authenticated tunnel IDs are process-local. The
+		// remaining fields must exactly match the primary in the journal.
+		current.EarlyReceipt, current.TunnelID = o.EarlyReceipt, o.TunnelID
+		if current.ServiceBinding != o.ServiceBinding {
+			return errIDEProbePending
+		}
+		return nil
+	}
+}
 
 // verifyIDE probes only after the active operation recorded a configured
 // container for the current workspace generation.

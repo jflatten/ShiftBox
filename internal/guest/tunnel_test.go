@@ -331,3 +331,56 @@ func TestGuestTunnelHTTP(t *testing.T) {
 		}
 	}
 }
+
+// A restarted controller gets a new registration for the same retained guest.
+// Its first registration cannot revive the previous controller's browser scope.
+func TestTunnelRegistrationChangesAcrossControllerRestart(t *testing.T) {
+	certPEM, keyPEM, key, issuer := authorityFixture(t)
+	ca, err := guest.LoadCA(certPEM, keyPEM, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", guest.ServerTLS(leafFixture(t, key, issuer, false), ca))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client := guest.ClientTLS(leafFixture(t, key, issuer, true), ca, "controller.test")
+	var previous uint64
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		changed := make(chan struct{}, 2)
+		tunnels := &proxy.Tunnels{Registry: &proxy.Registry{}, OnChange: func(string) { changed <- struct{}{} }}
+		done := make(chan error, 2)
+		go func() {
+			conn, err := listener.Accept()
+			if err == nil {
+				err = tunnels.Serve(ctx, conn.(*tls.Conn), "1", func(_ context.Context, cert *x509.Certificate) (proxy.TunnelAuthority, error) {
+					return proxy.TunnelAuthority{WorkspaceID: "same-workspace", OwnerID: "owner", Generation: 1, ExpiresAt: cert.NotAfter}, nil
+				})
+			}
+			done <- err
+		}()
+		go func() {
+			done <- guest.ServeTunnel(ctx, listener.Addr().String(), client, "1", 1,
+				[]proxy.TunnelService{{Key: "ide", Target: proxy.IDESocket, Protocols: []string{"http"}}})
+		}()
+		select {
+		case <-changed:
+		case err := <-done:
+			cancel()
+			t.Fatalf("registration ended before setup: %v", err)
+		case <-ctx.Done():
+			cancel()
+			t.Fatal("timed out registering the retained guest")
+		}
+		binding := tunnels.Binding("same-workspace", 1)
+		if binding == 0 || binding == previous {
+			t.Errorf("retained guest repeated its old registration %d after restart", previous)
+		}
+		previous = binding
+		cancel()
+		<-done
+		<-done
+	}
+}

@@ -13,9 +13,11 @@ import (
 
 // Journal serializes durable workflow changes through the shared database.
 type Journal struct {
-	db    *sql.DB
-	now   func() time.Time
-	newID func() string
+	// WorkspaceChanged refreshes live service evidence after a lifecycle commit.
+	WorkspaceChanged func(context.Context, string) error
+	db               *sql.DB
+	now              func() time.Time
+	newID            func() string
 }
 
 // NewJournal receives clocks and identity generation explicitly for restart tests.
@@ -62,7 +64,7 @@ func (j *Journal) CreateInTx(ctx context.Context, tx *sql.Tx, request Request) (
 			return Operation{}, err
 		}
 	}
-	if err := appendEvent(ctx, tx, op, "", now); err != nil {
+	if err := appendEvent(ctx, tx, op, "", now, request.WorkspaceVersion); err != nil {
 		return Operation{}, err
 	}
 	return op, nil

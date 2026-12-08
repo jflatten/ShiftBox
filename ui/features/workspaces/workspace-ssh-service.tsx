@@ -1,49 +1,31 @@
-import type { Ref } from 'react';
 import { ActionIcon, Code, Group, Modal, Stack, Text, Tooltip, VisuallyHidden } from '@mantine/core';
 import { useClipboard } from '@mantine/hooks';
-import { queryOptions } from '@tanstack/react-query';
 
 const sshLabel = 'Connect with SSH';
 const copyLabel = 'Copy SSH command';
 const tooltipEvents = { hover: true, focus: true, touch: false };
 
-export function workspaceSSHOptions(workspaceId: string, accountId: string) {
-  return queryOptions({
-    queryKey: ['workspaces', 'ssh', accountId, workspaceId],
-    staleTime: 30_000,
-    networkMode: 'always',
-    queryFn: async ({ signal }): Promise<string | null> => {
-      const params = new URLSearchParams({ workspace: workspaceId, account: accountId });
-      const options = {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), credentials: 'omit',
-        cache: 'no-store', redirect: 'error', targetAddressSpace: 'loopback',
-      } as const;
-      try {
-        const response = await fetch(`http://127.0.0.1:48652/v1/ssh-alias?${params}`, options);
-        if (!response.ok) return null;
-        const status = await response.json() as { alias?: unknown } | null;
-        const alias = status?.alias;
-        return typeof alias === 'string' && /^shiftbox-[a-z0-9-]{1,54}$/.test(alias) && alias === alias.trim() ? alias : null;
-      } catch {
-        signal.throwIfAborted();
-        // The local helper is optional. Its absence leaves other services available.
-        return null;
-      }
-    },
-  });
+export async function workspaceSSHAlias(workspaceId: string, accountId: string, signal: AbortSignal): Promise<string | null> {
+  signal.throwIfAborted();
+  const params = new URLSearchParams({ workspace: workspaceId, account: accountId });
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]), credentials: 'omit',
+    cache: 'no-store', redirect: 'error', targetAddressSpace: 'loopback' } as const;
+  try {
+    const response = await fetch(`http://127.0.0.1:48652/v1/ssh-alias?${params}`, options);
+    if (!response.ok) return null;
+    const { alias } = await response.json();
+    return typeof alias === 'string' && /^shiftbox-[a-z0-9-]{1,54}$/.test(alias) && alias === alias.trim() ? alias : null;
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
 }
 
-export function WorkspaceSSHAction({ open, trigger }: { open: () => void; trigger: Ref<HTMLButtonElement> }) {
-  return (
-    <Tooltip label={sshLabel} events={tooltipEvents}>
-      <ActionIcon ref={trigger} variant="subtle" size={48} aria-label={sshLabel} aria-haspopup="dialog" onClick={open}>
-        <svg aria-hidden="true" width="33" height="33" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+export function WorkspaceSSHIcon() {
+  return <svg aria-hidden="true" width="33" height="33" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <rect x="2.75" y="4.75" width="18.5" height="14.5" rx="1" />
           <path d="m6.5 8.5 3 3-3 3m5.5 0h4.5" />
-        </svg>
-      </ActionIcon>
-    </Tooltip>
-  );
+        </svg>;
 }
 
 export function WorkspaceSSHDialog({ alias, close }: { alias: string; close: () => void }) {

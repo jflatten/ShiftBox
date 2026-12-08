@@ -9,6 +9,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/audit"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/provider"
+	"github.com/jflatten/ShiftBox/internal/proxy"
 )
 
 var (
@@ -73,16 +74,17 @@ func ReadSSHStart(ctx context.Context, tx *sql.Tx, id string, generation int64, 
 	err := tx.QueryRowContext(ctx, `SELECT w.version,(w.automatic_start_blocked=1 AND w.desired_state='stopped'),
 		(w.provider_instance_id IS NOT NULL AND w.desired_state='stopped' AND w.observed_state='stopped' AND NOT (`+activePowerWork+`)),
 		COALESCE((SELECT o.id FROM operations o WHERE o.workspace_id=w.id AND o.generation=w.generation
-			AND o.type='start' AND o.originating_action='workspace.start' AND o.status IN ('pending','running','waiting')
-			AND w.provider_instance_id IS NOT NULL AND w.desired_state='running'
-			AND w.observed_state IN ('stopped','starting','running','unreachable')
+			AND ((o.type='start' AND o.originating_action='workspace.start') OR
+			 (o.type='provision' AND o.originating_action='workspace.launch')) AND o.status IN ('pending','running','waiting')
+			AND w.desired_state='running' AND w.observed_state<>'deleted'
 			ORDER BY o.created_at DESC,o.id DESC LIMIT 1),''),
 		COALESCE((SELECT o.status FROM operations o WHERE $4<>'' AND o.id=$4 AND o.workspace_id=w.id AND o.generation=w.generation
-			AND o.type='start' AND o.originating_action='workspace.start' AND o.status IN ('failed','cancelled')
+			AND ((o.type='start' AND o.originating_action='workspace.start') OR
+			 (o.type='provision' AND o.originating_action='workspace.launch')) AND o.status IN ('failed','cancelled')
 			AND w.desired_state<>'deleted' AND w.observed_state<>'deleted'),'')
 		FROM workspaces w JOIN installations i ON i.id=w.installation_id JOIN users owner ON owner.id=w.owner_user_id
 		WHERE w.id=$1 AND w.generation=$3 AND i.state='active' AND owner.membership_state='active'
-			AND w.deletion_commit_at IS NULL AND (w.provider_instance_id IS NOT NULL OR $4<>'')`,
+			AND w.deletion_commit_at IS NULL`,
 		id, now.UTC().Format(maintenanceTime), generation, waitingStartID).
 		Scan(&start.Version, &start.ManualStop, &start.CanStart, &start.OperationID, &start.TerminalStatus)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -229,6 +231,13 @@ func AdmitPower(ctx context.Context, tx *sql.Tx, journal *operation.Journal, int
 			return operation.Operation{}, err
 		}
 	}
+	// Rebuilding in place keeps the EC2 generation. Retire pending exchanges
+	// and already-issued IDE cookies in the same admission transaction.
+	if intent.Action == "stop" || intent.Action == "start" || intent.Action == "rebuild" || intent.Action == "repair" || intent.Action == "retry" {
+		if err := proxy.RevokePrimaryOriginGrants(ctx, tx, intent.WorkspaceID, now); err != nil {
+			return operation.Operation{}, err
+		}
+	}
 	var steps []operation.Step
 	switch intent.Action {
 	case "stop":
@@ -262,8 +271,12 @@ func AdmitPower(ctx context.Context, tx *sql.Tx, journal *operation.Journal, int
 	case "repair":
 		steps = []operation.Step{{Key: "repair_enter", Label: label}, {Key: "verify_repair", Label: "Verify the repair IDE"}}
 	}
+	var admittedVersion int64
+	if intent.Action == "start" {
+		admittedVersion = version
+	}
 	return journal.CreateInTx(ctx, tx, operation.Request{
-		Actor: intent.ActorID, Key: intent.RequestKey, Type: kind, OriginatingAction: action,
+		WorkspaceVersion: admittedVersion, Actor: intent.ActorID, Key: intent.RequestKey, Type: kind, OriginatingAction: action,
 		WorkspaceID: &intent.WorkspaceID, Generation: generation, Steps: steps,
 	})
 }

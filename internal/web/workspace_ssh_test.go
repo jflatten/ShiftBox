@@ -1,9 +1,8 @@
 package web_test
 
 import (
+	"bufio"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,85 +24,44 @@ import (
 	"github.com/jflatten/ShiftBox/internal/web"
 	"github.com/jflatten/ShiftBox/internal/workspace"
 	"github.com/jflatten/ShiftBox/internal/workspacessh"
-	"golang.org/x/crypto/ssh"
 )
 
-// TestWorkspaceSSHReadiness exercises a real SSH handshake and verifies that
-// unauthorized requests cannot open the tunnel and non-SSH targets fail closed.
+// TestWorkspaceSSHReadiness reads the shared proof without opening a stream
+// or admitting power. Loss of the registration immediately removes eligibility.
 func TestWorkspaceSSHReadiness(t *testing.T) {
 	db, now := readySSHWorkspace(t)
 	owner := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
 	admin := issueWorkspaceSSHFixtureCredential(t, db, now, "ssh-admin", "admin")
-	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(privateKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := &ssh.ServerConfig{NoClientAuth: true}
-	config.AddHostKey(signer)
-	hostKey := string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
-	mode := "ready"
-	opens := 0
-	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, nil, func(ctx context.Context, id string, generation int64, _ string) (net.Conn, string, error) {
-		opens++
-		if id != lifecycleWorkspaceID || generation != 1 {
-			t.Errorf("SSH readiness opened %q generation %d, want the authorized guest", id, generation)
-		}
-		if mode == "offline" {
-			return nil, "", proxy.ErrTunnelServiceUnavailable
-		}
-		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		go func(nonSSH bool) {
-			guest, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			defer guest.Close()
-			_ = guest.SetDeadline(time.Now().Add(5 * time.Second))
-			if nonSSH {
-				_, _ = io.WriteString(guest, "HTTP/1.1 200 OK\r\n")
-				return
-			}
-			if server, _, _, err := ssh.NewServerConn(guest, config); err == nil {
-				_ = server.Close()
-			}
-		}(mode == "not SSH")
-		client, err := (&net.Dialer{}).DialContext(ctx, "tcp4", listener.Addr().String())
-		return client, hostKey, err
-	}, func() time.Time { return now }, "https://management.test", nil)
+	monitor, refresh := sshMonitorFixture(t, db, nil, now, nil)
+	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, nil, func(context.Context, string, int64, string) (net.Conn, string, error) {
+		t.Error("readiness opened a new stream")
+		return nil, "", proxy.ErrTunnelServiceUnavailable
+	}, func() time.Time { return now }, "https://management.test", nil, monitor)
 	check := func(token string, want int) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "https://management.test/api/v1/ssh/workspaces/"+lifecycleWorkspaceID+"/readiness", nil)
-		req.Header.Set("Authorization", "Bearer "+token)
-		response := httptest.NewRecorder()
-		api.ServeHTTP(response, req)
-		if response.Code != want {
-			t.Errorf("SSH readiness (%s) = HTTP %d, want %d", mode, response.Code, want)
+		r := httptest.NewRequest(http.MethodGet, "https://management.test/api/v1/ssh/workspaces/"+lifecycleWorkspaceID+"/readiness", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("readiness = %d %s, want %d", w.Code, w.Body, want)
 		}
 	}
-	check("expired-or-invalid", http.StatusUnauthorized)
-	check(admin, http.StatusForbidden)
-	if opens != 0 {
-		t.Errorf("denied readiness requests opened %d tunnels, want zero", opens)
-	}
-	check(owner, http.StatusNoContent)
-	mode = "not SSH"
-	check(owner, http.StatusServiceUnavailable)
-	mode = "offline"
-	check(owner, http.StatusServiceUnavailable)
+	check("invalid", 401)
+	check(admin, 403)
+	check(owner, 503)
+	publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
+	awaitFixtureService(t, monitor, lifecycleWorkspaceID, workspace.ServiceSSH)
+	check(owner, 204)
+	monitor.Remove(lifecycleWorkspaceID)
+	check(owner, 503)
 }
 
-// TestWorkspaceSSHDiscoveryUsesIDEAuthority checks that an administrator needs
+// TestWorkspaceSSHDiscoveryUsesConnectionAuthority checks that an administrator needs
 // a grant for the exact workspace and that a stale alias cannot bypass denial.
-func TestWorkspaceSSHDiscoveryUsesIDEAuthority(t *testing.T) {
+func TestWorkspaceSSHDiscoveryUsesConnectionAuthority(t *testing.T) {
 	db, now := readySSHWorkspace(t)
+	setSSHFixtureGate(t, db, lifecycleWorkspaceID, now)
 	owner := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
 	admin := issueWorkspaceSSHFixtureCredential(t, db, now, "ssh-admin", "admin")
 	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, nil, nil, func() time.Time { return now }, "https://management.test", nil)
@@ -156,6 +113,9 @@ func TestWorkspaceSSHGrantRevocationClosesRelay(t *testing.T) {
 	grantWorkspaceSSHFixture(t, db)
 	registry := &proxy.Registry{}
 	peer := make(chan net.Conn, 1)
+	monitor, refresh := sshMonitorFixture(t, db, nil, now, nil)
+	publishSSHFixture(t, db, lifecycleWorkspaceID, now, refresh)
+	awaitFixtureService(t, monitor, lifecycleWorkspaceID, workspace.ServiceSSH)
 	api := web.NewWorkspaceSSHAPI(db, registry, nil, func(_ context.Context, id string, generation int64, _ string) (net.Conn, string, error) {
 		if id != lifecycleWorkspaceID || generation != 1 {
 			t.Errorf("SSH tunnel opened for %q generation %d, want the authorized generation", id, generation)
@@ -163,7 +123,7 @@ func TestWorkspaceSSHGrantRevocationClosesRelay(t *testing.T) {
 		controller, guest := net.Pipe()
 		peer <- guest
 		return controller, "fixture-key", nil
-	}, func() time.Time { return now }, "https://management.test", nil)
+	}, func() time.Time { return now }, "https://management.test", nil, monitor)
 	server := httptest.NewTLSServer(api)
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -239,22 +199,30 @@ func TestWorkspaceSSHConcurrentStarts(t *testing.T) {
 	admin := issueWorkspaceSSHFixtureCredential(t, db, now, "ssh-admin", "admin")
 	peers := make(chan net.Conn, 2)
 	probed := make(chan struct{}, 1)
-	var available atomic.Bool
+	released := make(chan struct{})
+	monitor, refresh := sshMonitorFixture(t, db, journal, now, func(ctx context.Context, _ workspace.ServiceBinding, service string) workspace.ServiceProof {
+		if service != "ssh" {
+			return workspace.ServiceProof{Available: true}
+		}
+		select {
+		case probed <- struct{}{}:
+		default:
+		}
+		select {
+		case <-released:
+			return workspace.ServiceProof{Available: true}
+		case <-ctx.Done():
+			return workspace.ServiceProof{}
+		}
+	})
 	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, func(_ context.Context, id string, generation int64, _ string) (net.Conn, string, error) {
 		if id != lifecycleWorkspaceID || generation != 1 {
 			t.Errorf("SSH opened workspace %q generation %d, want the admitted generation", id, generation)
 		}
-		if !available.Load() {
-			select {
-			case probed <- struct{}{}:
-			default:
-			}
-			return nil, "", proxy.ErrTunnelServiceUnavailable
-		}
 		relay, peer := net.Pipe()
 		peers <- peer
 		return relay, "fixture-key", nil
-	}, func() time.Time { return now }, "https://management.test", nil)
+	}, func() time.Time { return now }, "https://management.test", nil, monitor)
 
 	checkStoppedSSHDiscovery(t, api, owner, 1)
 	checkStoppedSSHDiscovery(t, api, admin, 0)
@@ -296,9 +264,13 @@ func TestWorkspaceSSHConcurrentStarts(t *testing.T) {
 	executeLifecycleFixture(t, db, `UPDATE workspaces SET observed_state='running';
 		UPDATE operation_steps SET status='succeeded' WHERE step_key='verify_ide';
 		UPDATE operations SET status='running'`)
+	setSSHFixtureGate(t, db, lifecycleWorkspaceID, now)
+	if err := refresh(ctx, lifecycleWorkspaceID); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-probed:
-		available.Store(true)
+		close(released)
 	case <-ctx.Done():
 		t.Fatal("SSH waiter did not check for the guest after workspace readiness")
 	}
@@ -325,7 +297,7 @@ func TestWorkspaceSSHStartFailureAndAuthorityChange(t *testing.T) {
 		name, change, message string
 	}{
 		{"failed start", `UPDATE operations SET status='failed'; UPDATE operation_steps SET status='failed' WHERE step_key='configure'`, "retry"},
-		{"cancelled start", `UPDATE operations SET status='cancelled'`, "was cancelled"},
+		{"cancelled start", `UPDATE operations SET status='cancelled'`, "not permitted"},
 		{"changed grant", `UPDATE workspaces SET observed_state='running'; UPDATE operation_steps SET status='succeeded' WHERE step_key='verify_ide';
 			UPDATE resource_grants SET revoked_at='2026-11-13T23:59:59Z' WHERE id='ssh-grant'`, "not permitted"},
 		{"failed start and revoked grant", `UPDATE operations SET status='failed';
@@ -338,25 +310,12 @@ func TestWorkspaceSSHStartFailureAndAuthorityChange(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
-			// Let the fixture writer commit while the first readiness check is
-			// beginning. This clock call comes after initial admission, registry
-			// reauthorization, the deadline, start admission, and the progress frame.
-			db.SetMaxOpenConns(2)
-			transition := make(chan error, 1)
-			var clockCalls atomic.Int32
-			clock := func() time.Time {
-				if clockCalls.Add(1) == 5 {
-					transition <- database.Transaction(ctx, db, func(tx *sql.Tx) error {
-						_, err := tx.ExecContext(ctx, tc.change)
-						return err
-					})
-				}
-				return now
-			}
+			clock := func() time.Time { return now }
+			monitor, refresh := sshMonitorFixture(t, db, journal, now, nil)
 			api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, func(_ context.Context, _ string, _ int64, _ string) (net.Conn, string, error) {
 				t.Error("SSH tried to open a guest stream after the start failed or authority changed")
 				return nil, "", proxy.ErrTunnelServiceUnavailable
-			}, clock, "https://management.test", nil)
+			}, clock, "https://management.test", nil, monitor)
 			server := httptest.NewTLSServer(api)
 			defer server.Close()
 			socket, _, err := dialWorkspaceSSHFixture(ctx, server, token)
@@ -365,13 +324,12 @@ func TestWorkspaceSSHStartFailureAndAuthorityChange(t *testing.T) {
 			}
 			defer socket.CloseNow()
 			expectSSHControl(t, ctx, socket, workspacessh.Progress)
-			select {
-			case err := <-transition:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-ctx.Done():
-				t.Fatal("SSH waiter did not reach its first readiness check")
+			executeLifecycleFixture(t, db, tc.change)
+			if tc.name == "changed grant" {
+				setSSHFixtureGate(t, db, lifecycleWorkspaceID, now)
+			}
+			if err := refresh(ctx, lifecycleWorkspaceID); err != nil {
+				t.Fatal(err)
 			}
 			control := expectSSHControl(t, ctx, socket, workspacessh.Error)
 			if !strings.Contains(control.Message, tc.message) {
@@ -393,10 +351,11 @@ func TestWorkspaceSSHDisconnectedWaitKeepsStart(t *testing.T) {
 	db, now, journal := stoppedSSHWorkspace(t)
 	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
 	finished := make(chan struct{})
+	monitor, _ := sshMonitorFixture(t, db, journal, now, nil)
 	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, func(_ context.Context, _ string, _ int64, _ string) (net.Conn, string, error) {
 		t.Error("SSH tried to open a guest stream before the workspace was ready")
 		return nil, "", proxy.ErrTunnelServiceUnavailable
-	}, func() time.Time { return now }, "https://management.test", nil)
+	}, func() time.Time { return now }, "https://management.test", nil, monitor)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(finished)
 		api.ServeHTTP(w, r)
@@ -433,19 +392,16 @@ func TestManualStopDuringSSHUpgrade(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
-	var calls atomic.Int32
-	clock := func() time.Time {
-		if calls.Add(1) == 2 {
-			_, err := db.ExecContext(ctx, `UPDATE workspaces SET automatic_start_blocked=1,
-				last_manual_stop_version=version+1,version=version+1`)
+	clock := func() time.Time { return now }
+	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, nil, clock, "https://management.test", nil)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.ServeHTTP(beforeSSHHijack{w, func() {
+			_, err := db.ExecContext(ctx, `UPDATE workspaces SET automatic_start_blocked=1,last_manual_stop_version=version+1,version=version+1`)
 			if err != nil {
 				t.Error(err)
 			}
-		}
-		return now
-	}
-	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, nil, clock, "https://management.test", nil)
-	server := httptest.NewTLSServer(api)
+		}}, r)
+	}))
 	defer server.Close()
 	socket, _, err := dialWorkspaceSSHFixture(ctx, server, token)
 	if err != nil {
@@ -470,11 +426,15 @@ func TestManualStopFencesSSH(t *testing.T) {
 	token := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
 	executeLifecycleFixture(t, db, "UPDATE installations SET claude_code_enabled=1")
 	clock := func() time.Time { return now }
+	var refresh func(context.Context, string) error
 	serve := func() (*httptest.Server, http.Handler) {
-		api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, operation.NewJournal(db, clock, uuid.NewString),
+		currentJournal := operation.NewJournal(db, clock, uuid.NewString)
+		monitor, changed := sshMonitorFixture(t, db, currentJournal, now, nil)
+		refresh = changed
+		api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, currentJournal,
 			func(context.Context, string, int64, string) (net.Conn, string, error) {
 				return nil, "", proxy.ErrTunnelServiceUnavailable
-			}, clock, "https://management.test", nil)
+			}, clock, "https://management.test", nil, monitor)
 		server := httptest.NewTLSServer(api)
 		t.Cleanup(server.Close)
 		return server, api
@@ -512,6 +472,9 @@ func TestManualStopFencesSSH(t *testing.T) {
 		if !strings.Contains(message, "ShiftBox") {
 			t.Errorf("SSH(manually stopped) = %q, want ShiftBox restart guidance", message)
 		}
+	}
+	if err := refresh(ctx, lifecycleWorkspaceID); err != nil {
+		t.Fatal(err)
 	}
 	guidance(waiter)
 	// A new native reconnect during provider shutdown gets the same guidance.
@@ -641,4 +604,197 @@ func grantWorkspaceSSHFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
 	executeLifecycleFixture(t, db, `INSERT INTO resource_grants(id,subject_user_id,resource_type,resource_id,action,granted_by,granted_at)
 		VALUES('ssh-grant','ssh-admin','workspace',$1,'workspace.connect_admin','ssh-admin','2026-11-13T23:00:00Z')`, lifecycleWorkspaceID)
+}
+
+// An explicit service request can join first provisioning before EC2 has an instance ID.
+func TestServiceWaiterJoinsFreshWorkspaceLaunch(t *testing.T) {
+	db, now, _ := stoppedSSHWorkspace(t)
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='running',observed_state='unknown',provider_instance_id=NULL;
+		INSERT INTO operations(id,workspace_id,type,generation,requested_by,request_key,status,created_at,version,originating_action)
+		VALUES('first-launch',$1,'provision',1,'user','first-launch','pending','now',1,'workspace.launch')`, lifecycleWorkspaceID)
+	err := database.Transaction(t.Context(), db, func(tx *sql.Tx) error {
+		start, err := workspace.ReadSSHStart(t.Context(), tx, lifecycleWorkspaceID, 1, "", now)
+		if err == nil && (start.OperationID != "first-launch" || start.CanStart) {
+			t.Errorf("ReadSSHStart on a fresh launch = %+v, want existing operation first-launch", start)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A click from either tab can join the same stopped-row start. Cancelling
+// the callers leaves that operation admitted; a stale attempt cannot join it.
+func TestServiceOpenAdmissionFences(t *testing.T) {
+	db, _, _ := stoppedSSHWorkspace(t)
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	journal := operation.NewJournal(db, clock, uuid.NewString)
+	registry := &proxy.Registry{}
+	monitor := workspace.NewServiceMonitor(func(ctx context.Context, _ workspace.ServiceBinding, _ string) workspace.ServiceProof {
+		<-ctx.Done()
+		return workspace.ServiceProof{}
+	})
+	t.Cleanup(monitor.Close)
+	admitted := make(chan struct{}, 2)
+	journal.WorkspaceChanged = func(ctx context.Context, id string) error {
+		s, err := workspace.ReadServiceStartup(ctx, db, id, now)
+		if err != nil {
+			return err
+		}
+		monitor.Update(s)
+		select {
+		case admitted <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	open := web.WorkspaceServiceOpenHandler(db, "https://management.test", clock, journal, registry, nil, monitor)
+	owner := connectionGrantSession(t, db, now, "user", "browser")
+	admin := connectionGrantSession(t, db, now, "ssh-admin", "admin")
+	call := func(ctx context.Context, token, key, body, version string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://management.test/api/v1/workspaces/"+lifecycleWorkspaceID+"/service-opens", strings.NewReader(body))
+		r.SetPathValue("workspaceId", lifecycleWorkspaceID)
+		r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
+		r.Header.Set("Origin", "https://management.test")
+		r.Header.Set("X-CSRF-Token", auth.CSRFToken(token))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("If-Match", version)
+		r.Header.Set("Idempotency-Key", "admission-fixture-"+key)
+		w := httptest.NewRecorder()
+		open.ServeHTTP(w, r)
+		return w
+	}
+	const body = `{"service":"ssh"}`
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if w := call(ctx, admin, "admin-click", body, `"1"`); w.Code != 403 {
+		t.Fatalf("ungranted admin start = %d %s, want 403", w.Code, w.Body)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE capacity_budgets SET cpu_limit=1"); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(ctx, owner, "capacity-click", body, `"1"`); w.Code != 409 || !strings.Contains(w.Body.String(), "capacity") {
+		t.Fatalf("capacity refusal = %d %s, want capacity conflict", w.Code, w.Body)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE capacity_budgets SET cpu_limit=2"); err != nil {
+		t.Fatal(err)
+	}
+	clicks, abandon := context.WithCancel(ctx)
+	defer abandon()
+	done := make(chan *httptest.ResponseRecorder, 2)
+	for _, key := range []string{"first-click", "second-click"} {
+		go func() { done <- call(clicks, owner, key, body, `"1"`) }()
+	}
+	for range 2 {
+		select {
+		case <-admitted:
+		case w := <-done:
+			t.Fatalf("click returned before cancellation: %d %s", w.Code, w.Body)
+		case <-ctx.Done():
+			t.Fatal("both clicks did not join")
+		}
+	}
+	assertSSHStartCount(t, db, 1)
+	if w := call(ctx, owner, "stale-click", `{"service":"ssh","operationId":"00000000-0000-4000-8000-000000000099"}`, `"2"`); w.Code != 409 {
+		t.Fatalf("mismatched startup = %d %s, want conflict", w.Code, w.Body)
+	}
+	abandon()
+	for range 2 {
+		select {
+		case w := <-done:
+			if w.Code == 204 {
+				t.Error("cancelled click returned SSH handoff")
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	assertSSHStartCount(t, db, 1)
+	// A stop followed by another authorized start can reuse the container and
+	// generation. A stale stopped-row version must still be rejected.
+	executeLifecycleFixture(t, db, "UPDATE workspaces SET last_manual_stop_version=3,version=4")
+	if w := call(ctx, owner, "old-stopped-row", body, `"1"`); w.Code != 409 && w.Code != 412 {
+		t.Errorf("open from before manual stop = %d %s, want obsolete attempt", w.Code, w.Body)
+	}
+}
+
+// Fixtures publish the provider state, authenticated guest and gate separately
+// from route success, just as the live runtime refreshes its shared monitor.
+func sshMonitorFixture(t *testing.T, db *sql.DB, journal *operation.Journal, now time.Time, check func(context.Context, workspace.ServiceBinding, string) workspace.ServiceProof) (*workspace.ServiceMonitor, func(context.Context, string) error) {
+	t.Helper()
+	if check == nil {
+		check = func(context.Context, workspace.ServiceBinding, string) workspace.ServiceProof {
+			return workspace.ServiceProof{Available: true, ProjectFolder: claudeFixtureFolder}
+		}
+	}
+	m := workspace.NewServiceMonitor(check)
+	t.Cleanup(m.Close)
+	refresh := func(ctx context.Context, id string) error {
+		s, err := workspace.ReadServiceStartup(ctx, db, id, now)
+		if err != nil {
+			return err
+		}
+		if s.WorkspaceID == "" {
+			m.Remove(id)
+			return nil
+		}
+		s.TunnelID = 1
+		s.AdmittedAt = time.Now().Add(s.AdmittedAt.Sub(now))
+		m.Update(s)
+		return nil
+	}
+	if journal != nil {
+		journal.WorkspaceChanged = refresh
+	}
+	return m, refresh
+}
+func setSSHFixtureGate(t *testing.T, db *sql.DB, id string, now time.Time) {
+	t.Helper()
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET provider_instance_id='fixture',observed_state='running' WHERE id=$1;
+	INSERT INTO guest_registrations(workspace_id,generation,state,certificate_not_after)
+	SELECT id,generation,'active',$2 FROM workspaces WHERE id=$1 ON CONFLICT DO NOTHING;
+	INSERT INTO guest_dispatches(operation_id,dispatch_version,status,container_id)
+	SELECT id,1,'running',$3 FROM operations WHERE workspace_id=$1 AND type IN ('start','provision') ORDER BY created_at DESC,id DESC LIMIT 1 ON CONFLICT DO NOTHING`, id, now.Add(time.Hour).Format(time.RFC3339Nano), strings.Repeat("e", 64))
+}
+func publishSSHFixture(t *testing.T, db *sql.DB, id string, now time.Time, refresh func(context.Context, string) error) {
+	t.Helper()
+	setSSHFixtureGate(t, db, id, now)
+	if err := refresh(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A pre-existing running workspace starts unknown until its first route proof arrives.
+func awaitFixtureService(t *testing.T, monitor *workspace.ServiceMonitor, id, service string) {
+	t.Helper()
+	changes := make(chan struct{}, 1)
+	unsubscribe := monitor.Subscribe(func(string) {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	})
+	defer unsubscribe()
+	deadline := time.After(3 * time.Second)
+	for monitor.Snapshot(id)[service].State != workspace.ServiceAvailable {
+		select {
+		case <-changes:
+		case <-deadline:
+			t.Fatalf("%s never became available for %s", service, id)
+		}
+	}
+}
+
+// beforeSSHHijack injects a committed stop after initial authorization and just
+// before the upgraded stream registers its authority for the first time.
+type beforeSSHHijack struct {
+	http.ResponseWriter
+	before func()
+}
+
+func (w beforeSSHHijack) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.before()
+	return http.NewResponseController(w.ResponseWriter).Hijack()
 }

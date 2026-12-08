@@ -19,6 +19,8 @@ var ErrGuestReportConflict = errors.New("guest report conflicts with dispatched 
 // PollReport carries the last acknowledged dispatch and typed operation evidence.
 // The workspace and generation authority comes from the verified TLS leaf.
 type PollReport struct {
+	EarlyReceipt     bool
+	BrowserFailure   string
 	GuestRelease     string
 	ProtocolVersion  string
 	LastOperationID  string

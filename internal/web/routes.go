@@ -39,6 +39,8 @@ func ManagementRoutes() []ManagementRoute {
 		{Method: "PUT", Path: "/session/password", OperationID: "changeOwnPassword", Action: "session.change_password"},
 		{Method: "POST", Path: "/session/external-reauthorization", OperationID: "beginExternalReauthorization", Action: "session.external_reauthorize"},
 		{Method: "GET", Path: "/workspaces", OperationID: "listWorkspaces", Action: "workspace.list"},
+		{Method: "GET", Path: "/workspaces/service-events", OperationID: "workspaceServiceEvents", Action: "workspace.list"},
+		{Method: "POST", Path: "/workspaces/{workspaceId}/service-opens", OperationID: "openWorkspaceService", Resolver: "workspace_entry"},
 		{Method: "POST", Path: "/workspaces", OperationID: "launchWorkspace", Action: "workspace.launch"},
 		{Method: "GET", Path: "/workspaces/{workspaceId}", OperationID: "getWorkspace", Action: "workspace.view"},
 		{Method: "GET", Path: "/workspaces/{workspaceId}/logs", OperationID: "streamWorkspaceLogs", Action: "workspace.view"},

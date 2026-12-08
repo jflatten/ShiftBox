@@ -48,6 +48,7 @@ func (identity AgentIdentity) pollClient(serverName string) *http.Client {
 }
 
 type guestPollRequest struct {
+	BrowserFailure       string                     `json:"-"`
 	ProtocolVersion      string                     `json:"protocolVersion"`
 	GuestRelease         string                     `json:"guestRelease"`
 	LastOperationID      string                     `json:"lastOperationId,omitempty"`
@@ -66,6 +67,11 @@ func newGuestPollRequest(protocol, release string, journal *localJournal) guestP
 	}
 	op := journal.state.Operation
 	switch op.Phase {
+	case localRemaining:
+		if !op.IndependentStartup {
+			break
+		}
+		fallthrough
 	case localWaitReached, localSucceeded, localFailed:
 		report := journal.report()
 		input.LastOperationID = report.ID
@@ -82,7 +88,11 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 		return 0, errors.New("invalid guest poll configuration")
 	}
 	if probes != nil && probes.enabled {
-		input.Probes = []workspace.ProbeResult{{ID: workspace.ProbeCodeServer, Status: probeCodeServer(ctx, probes.socket)}}
+		socket := probes.socket
+		if tunnel != nil && tunnel.browserTarget != nil {
+			socket = tunnel.browserTarget()
+		}
+		input.Probes = []workspace.ProbeResult{{ID: workspace.ProbeCodeServer, Status: probeCodeServer(ctx, socket)}}
 	}
 	if tunnel != nil && tunnel.activity != nil && tunnel.offer.sshActivity {
 		if observed := tunnel.activity.latest(); !observed.IsZero() && time.Since(observed) <= workspace.SSHActivityFreshness {
@@ -91,6 +101,11 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 	}
 	if tunnel != nil && tunnel.claude != nil && journal != nil {
 		input.ClaudeActivityAt = tunnel.claude.activityAt(endpoint, journal.state.Generation, time.Now())
+	}
+	if journal != nil && journal.startupPeer == endpoint {
+		if op := journal.state.Operation; op != nil && op.BrowserProblem == problemIDE {
+			input.BrowserFailure = BrowserVerification(op.ID, op.Version, op.Generation, op.Connection.ID)
+		}
 	}
 	response, err := sendGuestPoll(ctx, client, endpoint, input)
 	if err != nil {
@@ -135,8 +150,8 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 		if err != nil {
 			return 0, err
 		}
-		if result.Generation < journal.state.Generation {
-			return 0, errGuestDispatchConflict
+		if err := journal.advanceGeneration(result.Generation); err != nil {
+			return 0, err
 		}
 		tunnel.update(ctx, offer)
 		if tunnel.claude != nil {
@@ -146,6 +161,14 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 				generation = result.Generation
 			}
 			tunnel.claude.configure(endpoint, generation)
+		}
+	}
+	offers := response.Header.Values(ServiceStartupHeader)
+	runtime.earlyReceipt = len(offers) == 1 && offers[0] == "1" && result.DesiredState == "running"
+	if journal != nil {
+		journal.startupPeer = ""
+		if runtime.earlyReceipt {
+			journal.startupPeer = endpoint
 		}
 	}
 	if probes != nil {
@@ -171,6 +194,13 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 	if err := applyGuestPoll(ctx, journal, runtime, result.Generation, result.DesiredState, result.Operation); err != nil {
 		return 0, err
 	}
+	if runtime.earlyReceipt && journal != nil {
+		if acks := response.Header.Values(BrowserVerifiedHeader); len(acks) == 1 {
+			if err := journal.startVerifiedExtensions(ctx, runtime, acks[0]); err != nil {
+				return 0, err
+			}
+		}
+	}
 	// A new durable receipt is worth an immediate round trip. A replay of the
 	// same phase keeps the normal interval, even if the controller redispatches.
 	if journal != nil && journal.state.Operation != nil && journal.state.Operation.Command == ensureDevelopmentCommand {
@@ -195,6 +225,10 @@ func sendGuestPoll(ctx context.Context, client *http.Client, endpoint string, in
 		return nil, errors.New("invalid guest poll request")
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(ServiceStartupHeader, "1")
+	if input.BrowserFailure != "" {
+		request.Header.Set(BrowserFailureHeader, input.BrowserFailure)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -363,12 +397,14 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 		defer stopWatches()
 	}
 	tunnel := &agentTunnel{protocol: protocol, tls: client.Transport.(*http.Transport).TLSClientConfig.Clone(),
-		retry: 5 * time.Second, serve: serveTunnel}
+		retry: 5 * time.Second}
 	defer tunnel.close()
 	journal, err := loadLocalJournal(filepath.Join(stateDir, "operation.json"))
 	if err != nil {
 		return err
 	}
+	defer journal.stopPostGateWork()
+	tunnel.browserTarget = journal.browserTarget
 	journal.downloadUpdate = func(ctx context.Context, productRelease string) ([sha256.Size]byte, error) {
 		key, err := loadGuestUpdatePublisherKey(guestUpdatePublisherKeyPath)
 		if err != nil {
@@ -463,6 +499,9 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 			// replaced it. If the response was lost, the next attempt reuses
 			// the pending key even across a supervisor restart.
 		}
+		if err := journal.collectPostGateResults(); err != nil {
+			return err
+		}
 		input := newGuestPollRequest(protocol, release, journal)
 		input.WatchedProcesses = watches.sample(now)
 		var delay time.Duration
@@ -491,6 +530,8 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
+		case <-journal.postGateWake():
+			timer.Stop()
 		case <-claudeWake:
 			timer.Stop()
 		case <-timer.C:

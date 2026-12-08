@@ -1,11 +1,13 @@
 package acceptance_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,4 +154,139 @@ func TestWorkspaceOperationsAcceptance(t *testing.T) {
 		SELECT 1 FROM workspaces w JOIN reservations r ON r.workspace_id=w.id JOIN audit_events a ON a.resource_id=w.id
 		WHERE w.id=$1 AND w.desired_state='deleted' AND w.observed_state='stopped' AND w.deletion_commit_at IS NOT NULL
 		AND r.disk_state='reserved' AND a.actor_id=$2 AND a.action='workspace.delete' AND a.reason_code='confirmed_data_loss')`, ref.WorkspaceID, admin)
+}
+
+// The helper can follow a provision or deliberately resume a retained workspace
+// with one click. The SSH project folder arrives while the browser probe is held.
+// A required-hook failure instead returns the shared cause without a handoff.
+func TestClaudeOpenWhileBrowserStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		fresh, fail bool
+	}{{"fresh", true, false}, {"resume", false, false}, {"failed hook", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			now := time.Now().UTC()
+			db, err := database.Open(ctx, database.Config{Profile: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "startup.db")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Close() })
+			if err := database.Migrate(ctx, db, "sqlite"); err != nil {
+				t.Fatal(err)
+			}
+			ref := provider.WorkspaceRef{InstallationID: uuid.NewString(), WorkspaceID: uuid.NewString(), Generation: 1, OwnershipMarker: "retained-owner", InstanceID: "retained"}
+			owner := uuid.NewString()
+			seedRecoveryRestart(t, db, ref, owner, now)
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("UPDATE installations SET claude_code_enabled=1")
+			exec("UPDATE workspaces SET observed_state='stopped'")
+			exec(`INSERT INTO reservations(workspace_id,cpu_count,memory_mib,disk_mib,cpu_memory_state,disk_state,reserved_at,cpu_memory_released_at) VALUES($1,2,1024,40,'released','reserved',$2,$2)`, ref.WorkspaceID, now.Format(time.RFC3339Nano))
+			if err := workspace.NewStore(db).SetCapacityBudget(ctx, ref.InstallationID, workspace.Allocation{CPU: 2, MemoryMiB: 2048, DiskMiB: 80}, 0, owner, now); err != nil {
+				t.Fatal(err)
+			}
+			if tc.fresh {
+				exec("UPDATE workspaces SET desired_state='running',observed_state='provisioning',provider_instance_id=NULL")
+				exec(`INSERT INTO operations(id,workspace_id,type,generation,requested_by,request_key,status,created_at,version,originating_action)
+					VALUES($1,$2,'provision',1,$3,'fresh','running',$4,1,'workspace.launch')`, uuid.NewString(), ref.WorkspaceID, owner, now.Format(time.RFC3339Nano))
+			}
+			var token string
+			if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+				var err error
+				token, _, err = auth.NewStore(db).IssueHelperCredential(ctx, tx, "old-session", now)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			folder := t.TempDir()
+			if err := os.WriteFile(filepath.Join(folder, "edited"), []byte("uncommitted"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			monitor := workspace.NewServiceMonitor(func(ctx context.Context, _ workspace.ServiceBinding, service string) workspace.ServiceProof {
+				if service == workspace.ProbeCodeServer {
+					<-ctx.Done()
+					return workspace.ServiceProof{}
+				}
+				if service == workspace.ServiceClaude {
+					return workspace.ServiceProof{Available: true, ProjectFolder: folder}
+				}
+				return workspace.ServiceProof{Available: true}
+			})
+			t.Cleanup(monitor.Close)
+			journal := operation.NewJournal(db, time.Now, uuid.NewString)
+			admission := make(chan string, 1)
+			journal.WorkspaceChanged = func(ctx context.Context, id string) error {
+				start, err := workspace.ReadServiceStartup(ctx, db, id, now)
+				if err != nil {
+					return err
+				}
+				start.TunnelID = 1
+				monitor.Update(start)
+				select {
+				case admission <- start.OperationID:
+				default:
+				}
+				return nil
+			}
+			api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, nil, time.Now, "https://management.test", nil, monitor)
+			result := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://management.test/api/v1/ssh/workspaces/"+ref.WorkspaceID+"/claude-launch", nil)
+				r.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				api.ServeHTTP(w, r)
+				result <- w
+			}()
+			var attempt string
+			select {
+			case attempt = <-admission:
+			case w := <-result:
+				t.Fatalf("premature handoff: %d %s", w.Code, w.Body)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			exec("UPDATE workspaces SET provider_instance_id='fixture',observed_state='running'")
+			exec("INSERT INTO guest_registrations(workspace_id,generation,state,certificate_not_after) VALUES($1,1,'active',$2)", ref.WorkspaceID, now.Add(time.Hour).Format(time.RFC3339Nano))
+			if tc.fail {
+				exec("INSERT INTO guest_dispatches(operation_id,dispatch_version,status,problem) VALUES($1,1,'failed','guest.required_setup_failed')", attempt)
+			} else {
+				exec("INSERT INTO guest_dispatches(operation_id,dispatch_version,status,container_id) VALUES($1,1,'running',$2)", attempt, strings.Repeat("a", 64))
+			}
+			if err := journal.WorkspaceChanged(ctx, ref.WorkspaceID); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case w := <-result:
+				if tc.fail {
+					if w.Code != 503 || !strings.Contains(w.Body.String(), "Required workspace setup failed") {
+						t.Fatalf("failed required hook = %d %s, want 503 with shared reason", w.Code, w.Body)
+					}
+				} else {
+					var target struct{ ProjectFolder string }
+					if err := json.Unmarshal(w.Body.Bytes(), &target); w.Code != 200 || err != nil || target.ProjectFolder != folder {
+						t.Fatalf("Claude handoff = %d %s %v, want retained folder", w.Code, w.Body, err)
+					}
+					bytes, err := os.ReadFile(filepath.Join(target.ProjectFolder, "edited"))
+					if err != nil || string(bytes) != "uncommitted" {
+						t.Fatalf("retained edit = %q, %v", bytes, err)
+					}
+					if got := monitor.Snapshot(ref.WorkspaceID)[workspace.ProbeCodeServer].State; got != workspace.ServiceStarting {
+						t.Fatalf("browser = %s, want starting", got)
+					}
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM operations WHERE workspace_id=$1", ref.WorkspaceID).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("admitted operations = %d, %v, want one", count, err)
+			}
+		})
+	}
 }

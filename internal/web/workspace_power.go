@@ -63,12 +63,13 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 				}
 				// Power authority alone lets an administrator start a VM. A
 				// service click also requires current access to that workspace.
-				entry, err := workspaceSSHAuthority(ctx, tx, auth.NewStore(nil), actor, target.Resource.ID, now(), true, "")
+				access := workspaceSSH{now: now}
+				_, _, _, err := access.resolveClick(ctx, tx, actor, target.Resource.ID, service, actor.Session.ExpiresAt)
+				if denial, ok := errors.AsType[Problem](err); ok && denial.Code == sshDenied.Code {
+					return nil, Problem{Status: 403, Code: "workspace.service_denied", Title: "Workspace service access is unavailable or not permitted"}
+				}
 				if err != nil {
 					return nil, err
-				}
-				if !auth.Authorize(actor, entry.Action, entry.Resource, entry.Grants, now()).Allowed {
-					return nil, Problem{Status: 403, Code: "workspace.service_denied", Title: "Workspace service access is unavailable or not permitted"}
 				}
 			}
 			if action == "delete" && !input.ConfirmDataLoss {
@@ -82,6 +83,12 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 				return nil, powerAdmissionProblem(err)
 			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if op.WorkspaceID != nil && journal.WorkspaceChanged != nil {
+					if err := journal.WorkspaceChanged(r.Context(), *op.WorkspaceID); err != nil {
+						WriteProblem(w, RequestID(r.Context()), err)
+						return
+					}
+				}
 				if action == "delete" {
 					if err := registry.CloseWorkspaceAccess(target.Resource.ID, true); err != nil {
 						WriteProblem(w, RequestID(r.Context()), Problem{Status: 503, Code: "workspace.connection_closure_pending",

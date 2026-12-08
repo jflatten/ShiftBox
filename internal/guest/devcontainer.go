@@ -27,6 +27,8 @@ const (
 var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type devContainer struct {
+	earlyReceipt            bool
+	captureEditorSettings   func([]vsCodeCustomization)
 	workspace               string
 	config                  string
 	repository              *repositoryPreparation
@@ -144,12 +146,45 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 			return containerConnection{}, err
 		}
 	}
-	if d.ide {
+	if d.earlyReceipt && d.repository != nil && d.retainHome && previous.id == "" {
+		if err := d.verifyStartupPrimary(ctx, connection.ID); err != nil {
+			return containerConnection{}, err
+		}
+	}
+	if d.ide && d.captureEditorSettings != nil {
+		d.captureEditorSettings(result.Merged.Customizations.VSCode)
+	} else if d.ide {
 		if err := d.startIDE(ctx, connection.ID, result.Merged.Customizations.VSCode); err != nil {
 			return containerConnection{}, err
 		}
 	}
 	return connection, nil
+}
+
+// verifyStartupPrimary checks the running container after the repository's
+// required hooks. They can change access to a previously writable checkout.
+func (d devContainer) verifyStartupPrimary(ctx context.Context, id string) error {
+	home, err := d.retainedHome()
+	if err != nil {
+		return err
+	}
+	volumes, err := d.namedVolumes(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := d.verifyRebuildMounts(ctx, id, rebuildSource{home: home, volumes: volumes}); err != nil {
+		return err
+	}
+	// The CLI selects the configured developer and workspace directory,
+	// including a project which opens a subdirectory of its checkout.
+	const checkAccess = `set -eu
+test -r . && test -w . && test -x . && test -w "$HOME" && test -x "$HOME" || exit 1
+while [ ! -r .git/shiftbox-checkout.json ]; do
+    [ "$PWD" != / ] || exit 1
+    cd ..
+done`
+	_, err = d.command(ctx, "exec", "--container-id", id, "--", "/bin/sh", "-c", checkAccess)
+	return err
 }
 
 func (d devContainer) finishSetup(ctx context.Context, connection containerConnection) error {

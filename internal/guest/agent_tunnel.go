@@ -83,16 +83,17 @@ func readTunnelOffer(endpoint string, headers http.Header, generation int64, des
 // agentTunnel is owned by the poll loop. Its worker retries independently
 // of project setup and is joined before changing generation or stopping.
 type agentTunnel struct {
-	offer    tunnelOffer
-	protocol string
-	tls      *tls.Config
-	retry    time.Duration
-	serve    func(context.Context, string, *tls.Config, string, int64, []proxy.TunnelService, func(context.Context, net.Conn)) error
-	ssh      *sshTunnelService
-	activity *sshActivity
-	claude   *claudePollObserver
-	cancel   context.CancelFunc
-	done     chan struct{}
+	browserTarget func() string
+	offer         tunnelOffer
+	protocol      string
+	tls           *tls.Config
+	retry         time.Duration
+	serve         func(context.Context, string, *tls.Config, string, int64, []proxy.TunnelService, func(context.Context, net.Conn)) error
+	ssh           *sshTunnelService
+	activity      *sshActivity
+	claude        *claudePollObserver
+	cancel        context.CancelFunc
+	done          chan struct{}
 }
 
 func (t *agentTunnel) update(ctx context.Context, offer tunnelOffer) {
@@ -136,7 +137,11 @@ func (t *agentTunnel) update(ctx context.Context, offer tunnelOffer) {
 			})
 		}
 		for runCtx.Err() == nil {
-			_ = t.serve(runCtx, offer.address, t.tls, t.protocol, offer.generation, services, sshHandler)
+			if t.serve != nil {
+				_ = t.serve(runCtx, offer.address, t.tls, t.protocol, offer.generation, services, sshHandler)
+			} else {
+				_ = serveTunnel(runCtx, offer.address, t.tls, t.protocol, offer.generation, services, sshHandler, t.browserTarget)
+			}
 			timer := time.NewTimer(t.retry)
 			select {
 			case <-timer.C:

@@ -9,6 +9,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/audit"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/operation"
+	"github.com/jflatten/ShiftBox/internal/proxy"
 )
 
 const inactivityStopAction = "workspace.inactivity_stop"
@@ -83,6 +84,9 @@ func (s *Store) CommitInactivityStop(ctx context.Context, journal *operation.Jou
 		if count != 1 {
 			return sql.ErrNoRows
 		}
+		if err := proxy.RevokePrimaryOriginGrants(ctx, tx, id, now); err != nil {
+			return err
+		}
 		// Ordinary provider stop preserves disks and can shut down a VM even
 		// when its guest can no longer acknowledge a workload shutdown request.
 		op, err = journal.CreateInTx(ctx, tx, operation.Request{
@@ -100,6 +104,11 @@ func (s *Store) CommitInactivityStop(ctx context.Context, journal *operation.Jou
 	})
 	if err != nil {
 		return operation.Operation{}, err
+	}
+	if journal.WorkspaceChanged != nil {
+		if err := journal.WorkspaceChanged(ctx, id); err != nil {
+			return op, err
+		}
 	}
 	return op, nil
 }

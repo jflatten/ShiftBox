@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +18,7 @@ import (
 )
 
 type workspaceView struct {
+	workspaceServiceView
 	ID                 string             `json:"id"`
 	Name               string             `json:"name"`
 	OwnerID            string             `json:"ownerId"`
@@ -154,8 +154,12 @@ type WorkspaceRetentionStatus struct {
 
 // WorkspaceReadHandlers returns the list and detail operations for management.
 func WorkspaceReadHandlers(db *sql.DB, origin string, now func() time.Time,
-	retention func(time.Time) WorkspaceRetentionStatus,
+	retention func(time.Time) WorkspaceRetentionStatus, monitors ...*workspace.ServiceMonitor,
 ) (AuthorizedHandler, AuthorizedHandler) {
+	var monitor *workspace.ServiceMonitor
+	if len(monitors) > 0 {
+		monitor = monitors[0]
+	}
 	store := auth.NewStore(db)
 	list := AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
@@ -164,7 +168,7 @@ func WorkspaceReadHandlers(db *sql.DB, origin string, now func() time.Time,
 			return AuthorizationTarget{Action: "workspace.list", Resource: auth.Resource{Type: "workspace", OwnerID: principal.User.ID}}, nil
 		},
 		Apply: func(ctx context.Context, tx *sql.Tx, r *http.Request, principal auth.Principal, _ AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
-			return listWorkspaces(ctx, tx, r, store, principal, now())
+			return listWorkspaces(ctx, tx, r, store, principal, now(), monitor)
 		},
 	}
 	detail := AuthorizedHandler{
@@ -198,11 +202,16 @@ func WorkspaceReadHandlers(db *sql.DB, origin string, now func() time.Time,
 					shutdownAt = &deadline
 				}
 			}
-			resource, _, err := serviceWorkspace(ctx, tx, view.ID, "ide")
+			resource := auth.Resource{Type: "workspace", ID: view.ID, OwnerID: view.OwnerID, Eligible: true}
+			entry, err := serviceEntryTarget(ctx, tx, store, principal, resource)
 			if err != nil {
 				return nil, err
 			}
-			entry, err := serviceEntryTarget(ctx, tx, store, principal, resource)
+			enabled, err := claudeCodeEnabled(ctx, tx, principal.InstallationID)
+			if err != nil {
+				return nil, err
+			}
+			view.workspaceServiceView, err = projectPrimaryServices(ctx, tx, principal, view, entry, enabled, now(), monitor)
 			if err != nil {
 				return nil, err
 			}
@@ -270,7 +279,6 @@ func WorkspaceReadHandlers(db *sql.DB, origin string, now func() time.Time,
 				workspaceView
 				ImageCache               *imagecache.WorkspaceFreshness  `json:"imageCache,omitempty"`
 				Probes                   []workspace.ProbeResult         `json:"probes"`
-				CanOpenIDE               bool                            `json:"canOpenIde"`
 				CanOpenRepair            bool                            `json:"canOpenRepair"`
 				CanOpenPreviews          bool                            `json:"canOpenPreviews"`
 				CanEditPreviewPorts      bool                            `json:"canEditPreviewPorts"`
@@ -292,7 +300,6 @@ func WorkspaceReadHandlers(db *sql.DB, origin string, now func() time.Time,
 				workspaceView: view,
 				ImageCache:    freshness,
 				Probes:        probes,
-				CanOpenIDE:    auth.Authorize(principal, entry.Action, entry.Resource, entry.Grants, now()).Allowed,
 				CanOpenRepair: auth.Authorize(principal, repairEntry.Action, repairEntry.Resource, repairEntry.Grants, now()).Allowed,
 				CanOpenPreviews: view.DesiredState == "running" && view.ObservedState == "running" && auth.Authorize(principal, entry.Action,
 					auth.Resource{Type: "workspace", ID: view.ID, OwnerID: view.OwnerID, Eligible: true}, entry.Grants, now()).Allowed,
@@ -341,7 +348,7 @@ func resolveWorkspaceView(ctx context.Context, tx *sql.Tx, r *http.Request, prin
 	return AuthorizationTarget{Action: "workspace.view", Resource: resource}, nil
 }
 
-func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *auth.Store, principal auth.Principal, now time.Time) (http.Handler, error) {
+func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *auth.Store, principal auth.Principal, now time.Time, monitor *workspace.ServiceMonitor) (http.Handler, error) {
 	q, err := workspaceInventoryQuery(r.URL.Query(), principal)
 	if err != nil {
 		return nil, err
@@ -351,29 +358,19 @@ func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *aut
 		return nil, err
 	}
 	defer rows.Close()
-	result := struct {
-		Items      []workspaceListItem `json:"items"`
-		NextCursor *string             `json:"nextCursor"`
-	}{Items: make([]workspaceListItem, 0, workspacePageSize)}
-	var last inventoryCursor
+	var candidates []inventoryCandidate
 	for rows.Next() {
-		if len(result.Items) == workspacePageSize {
-			encoded := last.encode()
-			result.NextCursor = &encoded
-			break
-		}
 		var key *string
 		view, err := scanWorkspace(rows, &key)
 		if err != nil {
 			return nil, err
 		}
-		last = inventoryCursor{inventoryOrder: q.inventoryOrder, Value: key, ID: view.ID}
-		result.Items = append(result.Items, workspaceListItem{workspaceView: view, Services: []string{}})
+		candidates = append(candidates, inventoryCandidate{item: workspaceListItem{workspaceView: view}, cursor: inventoryCursor{inventoryOrder: q.inventoryOrder, Value: key, ID: view.ID}})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// Release the query before reading service availability on the same transaction.
+	// Additional reads use the same authorization transaction after releasing the rows.
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
@@ -381,39 +378,121 @@ func listWorkspaces(ctx context.Context, tx *sql.Tx, r *http.Request, store *aut
 	if err != nil {
 		return nil, err
 	}
-	for i := range result.Items {
-		item := &result.Items[i]
-		// IDE, SSH and Claude share the primary container's entry authority. A
-		// stopped VM can advertise deliberate starts without a current guest probe.
-		target, err := workspaceSSHAuthority(ctx, tx, store, principal, item.ID, now, true, "")
+	matches := candidates[:0]
+	for _, c := range candidates {
+		v := &c.item
+		resource := auth.Resource{Type: "workspace", ID: v.ID, OwnerID: v.OwnerID, Eligible: true}
+		entry, err := serviceEntryTarget(ctx, tx, store, principal, resource)
 		if err != nil {
 			return nil, err
 		}
-		if !auth.Authorize(principal, target.Action, target.Resource, target.Grants, now).Allowed {
-			continue
+		v.workspaceServiceView, err = projectPrimaryServices(ctx, tx, principal, v.workspaceView, entry, enabled, now, monitor)
+		if err != nil {
+			return nil, err
 		}
-		ide := target.start.CanStart
-		if target.ready {
-			probes, err := workspace.ReadProbeResults(ctx, tx, item.ID, item.Generation, now)
-			if err != nil {
-				return nil, err
-			}
-			ide = slices.Contains(probes, workspace.ProbeResult{ID: workspace.ProbeCodeServer, Status: workspace.ProbeHealthy})
-		}
-		if ide {
-			item.Services = append(item.Services, workspace.ProbeCodeServer)
-		}
-		if target.ready || target.start.CanStart {
-			item.Services = append(item.Services, "ssh")
-		}
-		if enabled {
-			item.Services = append(item.Services, "claude-code")
+		v.Services = v.availableServices()
+		if q.matchServices(&c) {
+			matches = append(matches, c)
 		}
 	}
+	result := q.page(matches)
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	}), nil
+}
+
+type workspaceServiceView struct {
+	ServiceStates       map[string]string `json:"serviceStates"`
+	ServiceReasons      map[string]string `json:"serviceReasons,omitempty"`
+	RequestableServices []string          `json:"requestableServices"`
+	CanOpenIDE          bool              `json:"canOpenIde"`
+}
+
+func (v workspaceView) availableServices() []string {
+	services := []string{}
+	for _, id := range v.RequestableServices {
+		if v.DesiredState == "stopped" || v.ServiceStates[id] == workspace.ServiceAvailable {
+			services = append(services, id)
+		}
+	}
+	return services
+}
+
+// projectPrimaryServices checks the same current authority and durable attempt
+// for inventory and detail. A read never starts a service or requests a grant.
+func projectPrimaryServices(ctx context.Context, tx *sql.Tx, p auth.Principal, v workspaceView, entry AuthorizationTarget, claudeEnabled bool, now time.Time, monitor *workspace.ServiceMonitor) (workspaceServiceView, error) {
+	out := workspaceServiceView{ServiceStates: map[string]string{}, RequestableServices: []string{}}
+	if !auth.Authorize(p, entry.Action, entry.Resource, entry.Grants, now).Allowed {
+		return out, nil
+	}
+	ids := []string{workspace.ProbeCodeServer, workspace.ServiceSSH}
+	if claudeEnabled {
+		ids = append(ids, workspace.ServiceClaude)
+	}
+	if v.DesiredState == "stopped" && v.ObservedState == "stopped" && auth.Authorize(p, "workspace.start", entry.Resource, nil, now).Allowed {
+		start, err := workspace.ReadSSHStart(ctx, tx, v.ID, v.Generation, "", now)
+		if err != nil {
+			return out, err
+		}
+		if start.CanStart {
+			out.RequestableServices = ids
+		}
+		return out, nil
+	}
+	if v.DesiredState != "running" {
+		return out, nil
+	}
+	start, err := workspace.ReadServiceStartup(ctx, tx, v.ID, now)
+	if err != nil {
+		return out, err
+	}
+	if start.WorkspaceID == "" {
+		// A running workspace predating the journal needs new proof. Keep
+		// repair and other explicitly selected workflows on their own routes.
+		if v.ObservedState == "running" && v.CurrentOperationID == nil && v.Lifecycle.WorkflowOperationID == nil {
+			for _, id := range ids {
+				out.ServiceStates[id] = workspace.ServiceUnknown
+			}
+		}
+		return out, nil
+	}
+	var live map[string]workspace.ServiceObservation
+	if monitor != nil {
+		live = monitor.Snapshot(v.ID)
+	}
+	for _, id := range ids {
+		state, reason := workspace.ServiceUnknown, ""
+		if start.Starting {
+			state = workspace.ServiceStarting
+			if !now.Before(start.AdmittedAt.Add(workspace.ServiceStartupTimeout)) {
+				state, reason = workspace.ServiceTimedOut, "Workspace service startup timed out."
+			}
+		}
+		o, ok := live[id]
+		if ok && o.InstallationID == start.InstallationID && o.Generation == start.Generation && o.OperationID == start.OperationID && o.DispatchVersion == start.DispatchVersion &&
+			o.ManualStopVersion == start.ManualStopVersion && o.PrimaryID == start.PrimaryID {
+			state, reason = o.State, o.Reason
+			if state == workspace.ServiceAvailable && (!start.Probeable || !now.Before(o.ExpiresAt)) {
+				state, reason = workspace.ServiceUnknown, ""
+			}
+		}
+		if start.GateFailure != "" {
+			state, reason = workspace.ServiceFailed, start.GateFailure
+		}
+		out.ServiceStates[id] = state
+		if reason != "" {
+			if out.ServiceReasons == nil {
+				out.ServiceReasons = make(map[string]string)
+			}
+			out.ServiceReasons[id] = reason
+		}
+		if state == workspace.ServiceStarting || state == workspace.ServiceAvailable {
+			out.RequestableServices = append(out.RequestableServices, id)
+		}
+	}
+	out.CanOpenIDE = out.ServiceStates[workspace.ProbeCodeServer] == workspace.ServiceAvailable
+	return out, nil
 }
 
 func scanWorkspace(row interface{ Scan(...any) error }, extra ...any) (workspaceView, error) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/testutil/claudessh"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 	_ "modernc.org/sqlite"
 )
 
@@ -34,7 +36,7 @@ func TestClaudeHelperControllerColdStart(t *testing.T) {
 		drop, cancel bool
 	}{
 		{"twenty seconds", 20 * time.Second, false, false},
-		{"near four minutes", 4*time.Minute - time.Second, false, false},
+		{"near twelve minutes", 12*time.Minute - time.Second, false, false},
 		{"lost response and explicit retry", 20 * time.Second, true, false},
 		{"canceled during startup", 20 * time.Second, false, true},
 	} {
@@ -48,7 +50,8 @@ func TestClaudeHelperControllerColdStart(t *testing.T) {
 				}
 				guest := claudessh.New(t, testClaudeWorkspace, testClaudeFolder)
 				journal := operation.NewJournal(db, time.Now, uuid.NewString)
-				api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, time.Now, f.handler.origin, nil)
+				monitor := helperServiceMonitor(t, db, journal, guest)
+				api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, time.Now, f.handler.origin, nil, monitor)
 				attempts := 0
 				f.handler.client = &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
 					attempts++
@@ -75,8 +78,7 @@ func TestClaudeHelperControllerColdStart(t *testing.T) {
 				if tc.cancel {
 					cancel()
 				} else {
-					_, err := db.ExecContext(t.Context(), `UPDATE workspaces SET observed_state='running';
-						UPDATE operation_steps SET status='succeeded' WHERE step_key='verify_ide'`)
+					err := proveHelperPrimary(t.Context(), db, journal)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -112,6 +114,87 @@ func TestClaudeHelperControllerColdStart(t *testing.T) {
 	}
 }
 
+// Two helpers use the same controller and workspace. An absent local pairing,
+// missing managed alias or outdated Desktop affects only the requesting computer.
+func TestClaudeLocalPrerequisitesLeaveRemoteProofAvailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		good := newClaudeHelperFixture(t)
+		db, token := claudeControllerDB(t, good.handler.origin)
+		guest := claudessh.New(t, testClaudeWorkspace, testClaudeFolder)
+		journal := operation.NewJournal(db, time.Now, uuid.NewString)
+		monitor := helperServiceMonitor(t, db, journal, guest)
+		api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, time.Now, good.handler.origin, nil, monitor)
+		if err := good.handler.store.Save(good.handler.origin, helperSession{AccountID: "paired-account", Credential: token, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		good.handler.client = &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+			r = r.Clone(r.Context())
+			r.TLS = &tls.ConnectionState{}
+			r.Body = http.NoBody
+			response := httptest.NewRecorder()
+			api.ServeHTTP(response, r)
+			return response.Result(), nil
+		})}
+		first := make(chan *httptest.ResponseRecorder, 1)
+		go func() { first <- good.launch(t.Context()) }()
+		synctest.Wait()
+		verifyOneClaudeStart(t, db)
+		if err := proveHelperPrimary(t.Context(), db, journal); err != nil {
+			t.Fatal(err)
+		}
+		if w := <-first; w.Code != http.StatusNoContent {
+			t.Fatalf("first authorized handoff = %d %s", w.Code, w.Body)
+		}
+		for _, local := range []string{"unpaired", "outdated Desktop", "missing SSH alias"} {
+			other := newClaudeHelperFixture(t)
+			switch local {
+			case "unpaired":
+				if err := other.handler.store.Remove(other.handler.origin); err != nil {
+					t.Fatal(err)
+				}
+			case "outdated Desktop":
+				other.version = "2.31225.0"
+			case "missing SSH alias":
+				if err := reconcileSSHConfig(other.handler.paths, other.handler.origin, "paired-account", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if local == "missing SSH alias" {
+				r := httptest.NewRequest(http.MethodGet, "http://"+helperBrowserAddress+"/v1/ssh-alias?workspace="+testClaudeWorkspace+"&account=paired-account", nil)
+				r.Header.Set("Origin", other.handler.origin)
+				w := httptest.NewRecorder()
+				other.handler.ServeHTTP(w, r)
+				if w.Code != http.StatusNotFound {
+					t.Errorf("missing managed alias = %d, want 404", w.Code)
+				}
+			} else {
+				var problem helperLaunchProblem
+				w := other.launch(t.Context())
+				want := "helper.pairing_required"
+				if local == "outdated Desktop" {
+					want = "claude.desktop_update_required"
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || problem.Code != want || w.Code != problem.Status || problem.Title == "" {
+					t.Errorf("%s guidance = %d %s %v", local, w.Code, w.Body, err)
+				}
+			}
+			if other.prepared.Load() != 0 || other.opened.Load() != 0 {
+				t.Fatalf("%s caused controller preparation or native handoff", local)
+			}
+			if state := monitor.Snapshot(testClaudeWorkspace)[workspace.ServiceClaude].State; state != workspace.ServiceAvailable {
+				t.Fatalf("shared Claude health after %s = %s", local, state)
+			}
+			if w := good.launch(t.Context()); w.Code != http.StatusNoContent {
+				t.Fatalf("authorized computer after %s = %d %s", local, w.Code, w.Body)
+			}
+		}
+		verifyOneClaudeStart(t, db)
+		if good.opened.Load() != 4 {
+			t.Errorf("authorized handoffs = %d, want 4 explicit clicks", good.opened.Load())
+		}
+	})
+}
+
 // TestClaudeHelperControllerTLS opens one project across real loopback HTTP, management HTTPS and the pinned SSH target.
 func TestClaudeHelperControllerTLS(t *testing.T) {
 	mux := http.NewServeMux()
@@ -125,7 +208,8 @@ func TestClaudeHelperControllerTLS(t *testing.T) {
 	}
 	guest := claudessh.New(t, testClaudeWorkspace, testClaudeFolder)
 	journal := operation.NewJournal(db, time.Now, uuid.NewString)
-	mux.Handle("/", web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, time.Now, controller.URL, nil))
+	monitor := helperServiceMonitor(t, db, journal, guest)
+	mux.Handle("/", web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, guest.Open, time.Now, controller.URL, nil, monitor))
 	f.handler.client = controller.Client()
 	loopback := httptest.NewServer(f.handler)
 	defer loopback.Close()
@@ -160,7 +244,7 @@ func TestClaudeHelperControllerTLS(t *testing.T) {
 					return
 				}
 				if count == 1 {
-					_, err = db.ExecContext(ctx, `UPDATE operation_steps SET status='succeeded' WHERE step_key='verify_ide'`)
+					err = proveHelperPrimary(ctx, db, journal)
 					ready <- err
 					return
 				}
@@ -179,6 +263,42 @@ func TestClaudeHelperControllerTLS(t *testing.T) {
 		t.Errorf("loopback -> HTTPS -> SSH returned %d, native handoffs %d", response.StatusCode, f.opened.Load())
 	}
 	verifyOneClaudeStart(t, db)
+}
+
+// The fixture keeps the browser held while the production SSH target reader
+// verifies the workspace folder through the test guest's pinned transport.
+func helperServiceMonitor(t *testing.T, db *sql.DB, journal *operation.Journal, guest claudessh.Guest) *workspace.ServiceMonitor {
+	t.Helper()
+	monitor := workspace.NewServiceMonitor(func(ctx context.Context, b workspace.ServiceBinding, service string) workspace.ServiceProof {
+		if service == workspace.ProbeCodeServer {
+			<-ctx.Done()
+			return workspace.ServiceProof{}
+		}
+		return web.ProbeSSHRoute(ctx, guest.Open, b.WorkspaceID, b.Generation, b.PrimaryID, service, true)
+	})
+	t.Cleanup(monitor.Close)
+	journal.WorkspaceChanged = func(ctx context.Context, id string) error {
+		s, err := workspace.ReadServiceStartup(ctx, db, id, time.Now())
+		if err != nil {
+			return err
+		}
+		s.TunnelID = 1
+		monitor.Update(s)
+		return nil
+	}
+	return monitor
+}
+
+func proveHelperPrimary(ctx context.Context, db *sql.DB, journal *operation.Journal) error {
+	_, err := db.ExecContext(ctx, `UPDATE workspaces SET observed_state='running';
+		INSERT INTO guest_registrations(workspace_id,generation,state,certificate_not_after) VALUES($1,1,'active',$2);
+		INSERT INTO guest_dispatches(operation_id,dispatch_version,status,container_id)
+			SELECT id,1,'running',$3 FROM operations WHERE workspace_id=$1 AND type='start'`,
+		testClaudeWorkspace, time.Now().Add(time.Hour).Format(time.RFC3339Nano), strings.Repeat("a", 64))
+	if err != nil {
+		return err
+	}
+	return journal.WorkspaceChanged(ctx, testClaudeWorkspace)
 }
 
 func verifyOneClaudeStart(t *testing.T, db *sql.DB) {

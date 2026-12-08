@@ -24,7 +24,7 @@ import (
 
 const (
 	sshDialTimeout = 15 * time.Second
-	sshWaitTimeout = 5 * time.Minute
+	sshWaitTimeout = 15 * time.Minute
 )
 
 var errSSHSignInRequired = errors.New("sign in to ShiftBox before connecting")

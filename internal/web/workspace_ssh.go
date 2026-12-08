@@ -24,39 +24,13 @@ import (
 )
 
 type workspaceSSH struct {
-	claudeLaunch bool
-	db           *sql.DB
-	registry     *proxy.Registry
-	journal      *operation.Journal
-	open         func(context.Context, string, int64, string) (net.Conn, string, error)
-	now          func() time.Time
+	monitor  *workspace.ServiceMonitor
+	db       *sql.DB
+	registry *proxy.Registry
+	journal  *operation.Journal
+	open     func(context.Context, string, int64, string) (net.Conn, string, error)
+	now      func() time.Time
 }
-
-type sshAdmission struct {
-	scope             proxy.Scope
-	installationID    string
-	generation        int64
-	manualStopVersion int64
-	deadline          time.Time
-	ready             bool
-	startID           string
-}
-
-type sshWorkspaceTarget struct {
-	AuthorizationTarget
-	generation int64
-	ready      bool
-	start      workspace.SSHStart
-}
-
-type sshAdmissionStage int
-
-const (
-	sshAuthorize sshAdmissionStage = iota
-	sshStart
-	sshCheckReady
-	sshForward
-)
 
 type sshWorkspaceAlias struct {
 	ID   string `json:"id"`
@@ -72,9 +46,12 @@ var (
 // NewWorkspaceSSHAPI mounts workstation access and browser pairing at the
 // management origin. Downloads and pairing approval require a browser session.
 func NewWorkspaceSSHAPI(db *sql.DB, registry *proxy.Registry, journal *operation.Journal,
-	open func(context.Context, string, int64, string) (net.Conn, string, error), now func() time.Time, origin string, helperFiles fs.FS,
+	open func(context.Context, string, int64, string) (net.Conn, string, error), now func() time.Time, origin string, helperFiles fs.FS, monitors ...*workspace.ServiceMonitor,
 ) http.Handler {
 	ssh := workspaceSSH{db: db, registry: registry, journal: journal, open: open, now: now}
+	if len(monitors) > 0 {
+		ssh.monitor = monitors[0]
+	}
 	pairing := &helperPairing{db: db, origin: origin, now: now, pending: make(map[string]pairingApproval)}
 	mux := http.NewServeMux()
 	for _, route := range WorkspaceSSHRoutes() {
@@ -135,11 +112,15 @@ func (s workspaceSSH) list(w http.ResponseWriter, r *http.Request, token string)
 			return err
 		}
 		for _, alias := range aliases {
-			target, err := workspaceSSHAuthority(ctx, tx, store, principal, alias.ID, now, s.journal != nil, "")
+			click, start, _, err := s.resolveClick(ctx, tx, principal, alias.ID, workspace.ServiceSSH, now)
+			var denial Problem
+			if errors.As(err, &denial) && denial.Code == sshDenied.Code {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			if auth.Authorize(principal, target.Action, target.Resource, target.Grants, now).Allowed {
+			if start.CanStart || start.OperationID != "" || click.binding.PrimaryID != "" {
 				items = append(items, alias)
 			}
 		}
@@ -178,128 +159,43 @@ func sshAliasCandidates(ctx context.Context, tx *sql.Tx, principal auth.Principa
 	return aliases, rows.Err()
 }
 
-func workspaceSSHAuthority(ctx context.Context, tx *sql.Tx, store *auth.Store, principal auth.Principal,
-	id string, now time.Time, allowStart bool, waitingStartID string,
-) (sshWorkspaceTarget, error) {
-	resource, generation, err := serviceWorkspace(ctx, tx, id, "ide")
-	if err != nil {
-		return sshWorkspaceTarget{}, err
+func (s workspaceSSH) helperCaller(token string) serviceCaller {
+	return func(ctx context.Context, tx *sql.Tx) (auth.Principal, time.Time, error) {
+		return auth.NewStore(nil).HelperPrincipal(ctx, tx, token, s.now())
 	}
-	access := sshWorkspaceTarget{generation: generation, ready: resource.Eligible}
-	if allowStart && (!access.ready || waitingStartID != "") && auth.Authorize(principal, "workspace.start", resource, nil, now).Allowed {
-		access.start, err = workspace.ReadSSHStart(ctx, tx, id, generation, waitingStartID, now)
-		if err != nil {
-			return sshWorkspaceTarget{}, err
-		}
-		// An already-admitted waiter can receive its own terminal outcome
-		// after the current connection grant and scope are rechecked.
-		resource.Eligible = access.ready || access.start.CanStart || access.start.OperationID != "" ||
-			access.start.TerminalStatus != ""
-	}
-	access.AuthorizationTarget, err = serviceEntryTarget(ctx, tx, store, principal, resource)
-	return access, err
 }
 
-func (s workspaceSSH) admit(ctx context.Context, id, token string, expected *sshAdmission, stage sshAdmissionStage) (sshAdmission, error) {
-	var admission sshAdmission
+func (s workspaceSSH) admitHelperClick(ctx context.Context, caller serviceCaller, id, service string, prior *serviceClick, automatic bool) (serviceClick, error) {
+	var click serviceClick
 	err := database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
-		if stage == sshStart {
-			if err := workspace.LockPowerAdmission(ctx, tx, expected.installationID); err != nil {
-				return powerAdmissionProblem(err)
-			}
-		}
-		now := s.now()
-		store := auth.NewStore(nil)
-		principal, deadline, err := store.HelperPrincipal(ctx, tx, token, now)
+		actor, deadline, err := caller(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if s.claudeLaunch {
-			enabled, err := claudeCodeEnabled(ctx, tx, principal.InstallationID)
+		if err := workspace.LockPowerAdmission(ctx, tx, actor.InstallationID); err != nil {
+			return powerAdmissionProblem(err)
+		}
+		op := ""
+		if prior != nil {
+			current, _, _, err := s.resolveClick(ctx, tx, actor, id, service, deadline)
 			if err != nil {
 				return err
 			}
-			if !enabled {
-				return claudeDisabled
+			if current.scope != prior.scope {
+				return sshDenied
 			}
-		}
-		waitingStartID := ""
-		if stage == sshCheckReady && expected != nil {
-			waitingStartID = expected.startID
-		}
-		// Sample the fence before eligibility. Under PostgreSQL READ COMMITTED
-		// an intervening stop may invalidate an earlier read, never become the
-		// version bound to an authorization that predates that stop.
-		var stopVersion int64
-		err = tx.QueryRowContext(ctx, "SELECT last_manual_stop_version FROM workspaces WHERE id=$1", id).Scan(&stopVersion)
-		if errors.Is(err, sql.ErrNoRows) {
-			return sshDenied
-		}
-		if err != nil {
-			return err
-		}
-		target, err := workspaceSSHAuthority(ctx, tx, store, principal, id, now, s.journal != nil, waitingStartID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return sshDenied
-		}
-		if err != nil {
-			return err
-		}
-		// During a manual shutdown an authorized connector may establish the
-		// control channel only to receive restart guidance. No SSH data follows.
-		if !s.claudeLaunch && target.start.ManualStop {
-			target.Resource.Eligible = true
-		}
-		decision := auth.Authorize(principal, target.Action, target.Resource, target.Grants, now)
-		if !decision.Allowed {
-			return sshDenied
-		}
-		scope := proxy.Scope{UserID: principal.User.ID, SessionID: principal.Session.ID, WorkspaceID: id, Service: proxy.SSHService}
-		if decision.AuditRequired {
-			for _, grant := range target.Grants {
-				if grant.Action == target.Action {
-					scope.GrantID = grant.ID
-					break
-				}
+			if prior.binding.ManualStopVersion != current.binding.ManualStopVersion {
+				return powerAdmissionProblem(workspace.ErrManualStop)
 			}
-		}
-		admission = sshAdmission{scope: scope, installationID: principal.InstallationID, generation: target.generation,
-			deadline: deadline, ready: target.ready, startID: target.start.OperationID, manualStopVersion: stopVersion}
-		if expected != nil && (admission.scope != expected.scope || admission.installationID != expected.installationID ||
-			admission.generation != expected.generation) {
-			return sshDenied
-		}
-		if expected != nil && expected.manualStopVersion != stopVersion {
-			return powerAdmissionProblem(workspace.ErrManualStop)
-		}
-		if stage != sshAuthorize && target.start.ManualStop && !s.claudeLaunch {
-			return powerAdmissionProblem(workspace.ErrManualStop)
-		}
-		switch target.start.TerminalStatus {
-		case "failed":
-			return Problem{Status: http.StatusConflict, Code: "workspace.start_failed", Title: "Workspace start failed. Open Workspaces to review and retry."}
-		case "cancelled":
-			return Problem{Status: http.StatusConflict, Code: "workspace.start_cancelled", Title: "Workspace start was cancelled. Open Workspaces to review its state."}
-		}
-		if stage >= sshCheckReady && !admission.ready {
-			return errSSHNotReady
-		}
-		if stage == sshStart && !admission.ready && admission.startID == "" {
-			op, err := workspace.AdmitPower(ctx, tx, s.journal, workspace.PowerIntent{
-				WorkspaceID: id, ActorID: principal.User.ID, RequestKey: "ssh-start-" + RequestID(ctx),
-				Action: "start", Version: target.start.Version, AutomaticStart: !s.claudeLaunch,
-			}, now)
-			if err != nil {
-				return powerAdmissionProblem(err)
+			if prior.binding.Generation != current.binding.Generation {
+				return openSuperseded
 			}
-			admission.startID = op.ID
+			op = prior.binding.OperationID
 		}
-		if stage == sshForward && decision.AuditRequired {
-			return recordConnectionAudit(ctx, tx, principal, target.AuthorizationTarget, now)
-		}
-		return nil
+		click, err = s.admitClick(ctx, tx, actor, deadline, id, service, op, "ssh-start-"+RequestID(ctx), 0, automatic)
+		return err
 	})
-	return admission, err
+	return click, err
 }
 
 func (s workspaceSSH) connect(w http.ResponseWriter, r *http.Request, token string) {
@@ -310,7 +206,15 @@ func (s workspaceSSH) connect(w http.ResponseWriter, r *http.Request, token stri
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	admission, err := s.admit(ctx, id, token, nil, sshAuthorize)
+	caller := s.helperCaller(token)
+	var initial serviceClick
+	err := database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
+		actor, deadline, err := caller(ctx, tx)
+		if err == nil {
+			initial, _, _, err = s.resolveClick(ctx, tx, actor, id, workspace.ServiceSSH, deadline)
+		}
+		return err
+	})
 	if err != nil {
 		writeSSHProblem(w, r, err)
 		return
@@ -327,23 +231,31 @@ func (s workspaceSSH) connect(w http.ResponseWriter, r *http.Request, token stri
 		return
 	}
 	defer socket.CloseNow()
-	unregister, err := s.registry.Register(admission.scope, func() error {
-		current, err := s.admit(ctx, id, token, &admission, sshAuthorize)
-		if err != nil {
-			return err
-		}
-		admission = current
-		return nil
-	}, func() error {
-		cancel()
-		return nil
-	})
+	unregister, err := s.registry.Register(initial.scope, func() error {
+		return database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
+			actor, deadline, err := caller(ctx, tx)
+			if err != nil {
+				return err
+			}
+			current, _, _, err := s.resolveClick(ctx, tx, actor, id, workspace.ServiceSSH, deadline)
+			if err != nil {
+				return err
+			}
+			if current.scope != initial.scope {
+				return sshDenied
+			}
+			if current.binding.ManualStopVersion != initial.binding.ManualStopVersion {
+				return powerAdmissionProblem(workspace.ErrManualStop)
+			}
+			return nil
+		})
+	}, func() error { cancel(); return nil })
 	if err != nil {
 		writeSSHControlError(ctx, socket, err)
 		return
 	}
 	defer unregister()
-	active, expire := context.WithTimeout(ctx, admission.deadline.Sub(s.now()))
+	active, expire := context.WithTimeout(ctx, initial.deadline.Sub(s.now()))
 	defer expire()
 	stopSocket := context.AfterFunc(active, func() { _ = socket.CloseNow() })
 	defer stopSocket()
@@ -366,85 +278,62 @@ func (s workspaceSSH) connect(w http.ResponseWriter, r *http.Request, token stri
 		<-peerDone
 	}()
 
-	if !admission.ready {
-		admission, err = s.admit(active, id, token, &admission, sshStart)
-		if err != nil {
-			writeSSHControlError(active, socket, err)
+	click, err := s.admitHelperClick(active, caller, id, workspace.ServiceSSH, &initial, true)
+	if err != nil {
+		writeSSHControlError(active, socket, err)
+		return
+	}
+	if s.monitor != nil && s.monitor.Snapshot(id)[workspace.ServiceSSH].State != workspace.ServiceAvailable {
+		if err := wsjson.Write(active, socket, workspacessh.Control{Type: workspacessh.Progress, Message: "Waiting for workspace SSH"}); err != nil {
 			return
 		}
 	}
-	guest, hostKey, err := s.awaitSSHGuest(active, socket, token, admission)
+	err = s.waitForService(active, click, caller, func(_ context.Context, _ *sql.Tx, _ auth.Principal, _ AuthorizationTarget, o workspace.ServiceObservation) error {
+		click.binding = o.ServiceBinding
+		return nil
+	})
 	if err != nil {
 		writeSSHControlError(active, socket, err)
+		return
+	}
+	if s.open == nil {
+		writeSSHControlError(active, socket, sshUnavailable)
+		return
+	}
+	guest, hostKey, err := s.open(proxy.WithTunnelBinding(active, click.binding.TunnelID), id, click.binding.Generation, RequestID(ctx))
+	if err != nil {
+		writeSSHControlError(active, socket, sshUnavailable)
 		return
 	}
 	defer guest.Close()
-	// The exact session and grant remain registered while we recheck and audit
-	// the admission. No workstation bytes reach the guest before this commit.
-	current, err := s.admit(active, id, token, &admission, sshForward)
+	err = database.Transaction(active, s.db, func(tx *sql.Tx) error {
+		actor, target, err := s.recheckClick(active, tx, click, caller)
+		if err != nil {
+			return err
+		}
+		proof, err := s.freshProof(active, tx, click)
+		if err != nil {
+			return err
+		}
+		if proof.ServiceBinding != click.binding {
+			return openSuperseded
+		}
+		if click.scope.GrantID != "" {
+			return recordConnectionAudit(active, tx, actor, target, s.now())
+		}
+		return nil
+	})
 	if err != nil {
 		writeSSHControlError(active, socket, err)
 		return
 	}
-	forwardCtx, expireForward := context.WithTimeout(active, current.deadline.Sub(s.now()))
-	defer expireForward()
-	forwardWorkspaceSSH(forwardCtx, socket, client, guest, input, ready, current.scope.WorkspaceID, hostKey)
-}
-
-func (s workspaceSSH) awaitSSHGuest(ctx context.Context, socket *websocket.Conn, token string, admission sshAdmission) (net.Conn, string, error) {
-	open := func(ctx context.Context) (net.Conn, string, error) {
-		id := admission.scope.WorkspaceID
-		if _, err := s.admit(ctx, id, token, &admission, sshCheckReady); err != nil {
-			return nil, "", err
-		}
-		return s.open(ctx, id, admission.generation, RequestID(ctx))
+	releaseProof, current := s.monitor.GuardAvailable(click.binding, workspace.ServiceSSH, cancel)
+	if !current {
+		writeSSHControlError(active, socket, openSuperseded)
+		return
 	}
-	if admission.startID == "" {
-		return open(ctx)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-	defer cancel()
-	poll := time.NewTicker(500 * time.Millisecond)
-	defer poll.Stop()
-	lastMessage := ""
-	for {
-		op, err := s.journal.Get(ctx, admission.startID)
-		if err != nil {
-			return nil, "", err
-		}
-		switch op.Status {
-		case "failed", "cancelled":
-			// Reauthorize the waiter before reporting the terminal outcome.
-			return open(ctx)
-		}
-		message := sshStartProgress(op)
-		if socket != nil && message != lastMessage {
-			if err := wsjson.Write(ctx, socket, workspacessh.Control{Type: workspacessh.Progress, Message: message}); err != nil {
-				return nil, "", err
-			}
-			lastMessage = message
-		}
-		guest, hostKey, err := open(ctx)
-		if !errors.Is(err, errSSHNotReady) && !errors.Is(err, proxy.ErrTunnelServiceUnavailable) {
-			return guest, hostKey, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		case <-poll.C:
-		}
-	}
-}
-
-func sshStartProgress(op operation.Operation) string {
-	if op.CurrentStep != nil {
-		for _, step := range op.Steps {
-			if step.Key == *op.CurrentStep {
-				return step.Label
-			}
-		}
-	}
-	return "Waiting for workspace startup"
+	defer releaseProof()
+	forwardWorkspaceSSH(active, socket, client, guest, input, ready, id, hostKey)
 }
 
 // readWorkspaceSSH watches for disconnection even before there is a guest.

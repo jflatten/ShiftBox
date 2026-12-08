@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -79,11 +80,14 @@ type TunnelAuthority struct {
 // The registry also tracks these connections for immediate revocation.
 type Tunnels struct {
 	Registry *Registry
+	// OnChange wakes the controller after an authenticated registration changes.
+	OnChange func(string)
 	mu       sync.Mutex
 	active   map[string]*activeTunnel
 }
 
 type activeTunnel struct {
+	id        uint64
 	session   *yamux.Session
 	allowlist *ServiceAllowlist
 	authority TunnelAuthority
@@ -149,6 +153,13 @@ func (t *Tunnels) Serve(ctx context.Context, conn *tls.Conn, protocol string,
 	}
 	entry := &activeTunnel{session: session, allowlist: allowlist, authority: auth,
 		check: func(ctx context.Context) (TunnelAuthority, error) { return authenticate(ctx, leaf) }}
+	// Origin grants and cookies can outlive this controller. A retained guest
+	// reconnecting after restart must receive a different registration ID.
+	for entry.id == 0 {
+		if err := binary.Read(rand.Reader, binary.BigEndian, &entry.id); err != nil {
+			return err
+		}
+	}
 	for _, service := range registration.Services {
 		if service.Key == SSHService {
 			entry.sshKey = service.HostPublicKey
@@ -171,10 +182,14 @@ func (t *Tunnels) Serve(ctx context.Context, conn *tls.Conn, protocol string,
 	t.mu.Unlock()
 	defer func() {
 		t.mu.Lock()
-		if t.active[auth.WorkspaceID] == entry {
+		removed := t.active[auth.WorkspaceID] == entry
+		if removed {
 			delete(t.active, auth.WorkspaceID)
 		}
 		t.mu.Unlock()
+		if removed && t.OnChange != nil {
+			t.OnChange(auth.WorkspaceID)
+		}
 	}()
 	if old != nil {
 		_ = old.session.Close()
@@ -183,6 +198,9 @@ func (t *Tunnels) Serve(ctx context.Context, conn *tls.Conn, protocol string,
 		return err
 	}
 	_ = control.Close()
+	if t.OnChange != nil {
+		t.OnChange(auth.WorkspaceID)
+	}
 	expires := time.NewTimer(time.Until(auth.ExpiresAt))
 	defer expires.Stop()
 	select {
@@ -193,6 +211,24 @@ func (t *Tunnels) Serve(ctx context.Context, conn *tls.Conn, protocol string,
 	case <-expires.C:
 		return errors.New("guest tunnel identity expired")
 	}
+}
+
+type tunnelBindingKey struct{}
+
+// WithTunnelBinding requires each stream of a multi-step check to use the
+// same registration, even if the guest reconnects within its generation.
+func WithTunnelBinding(ctx context.Context, id uint64) context.Context {
+	return context.WithValue(ctx, tunnelBindingKey{}, id)
+}
+
+// Binding returns the current registration ID or zero when disconnected.
+func (t *Tunnels) Binding(workspace string, generation int64) uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if entry := t.active[workspace]; entry != nil && entry.authority.Generation == generation {
+		return entry.id
+	}
+	return 0
 }
 
 // Open creates one stream to an advertised service after checking current guest
@@ -221,7 +257,8 @@ func (t *Tunnels) open(ctx context.Context, workspace string, generation int64, 
 	t.mu.Lock()
 	entry := t.active[workspace]
 	t.mu.Unlock()
-	if entry == nil || !ValidStreamHeader(header) || !entry.allowlist.Allows(workspace, generation, header.ServiceKey, header.Protocol) {
+	bound, pinned := ctx.Value(tunnelBindingKey{}).(uint64)
+	if entry == nil || pinned && (bound == 0 || bound != entry.id) || !ValidStreamHeader(header) || !entry.allowlist.Allows(workspace, generation, header.ServiceKey, header.Protocol) {
 		return nil, nil, ErrTunnelServiceUnavailable
 	}
 	if err := ctx.Err(); err != nil {

@@ -2,7 +2,10 @@ package contract_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,6 +23,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	ws "github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 // TestAdministratorConnectionGrantRevocation verifies exact workspace scope,
@@ -162,8 +166,12 @@ func TestWorkspaceEntryGrantAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := web.WorkspaceEntryGrantHandler(db, origin, func() time.Time { return now }, hosts)
-	_, detail := web.WorkspaceReadHandlers(db, origin, func() time.Time { return now }, nil)
+	monitor := ws.NewServiceMonitor(func(context.Context, ws.ServiceBinding, string) ws.ServiceProof {
+		return ws.ServiceProof{Available: true}
+	})
+	defer monitor.Close()
+	handler := web.WorkspaceEntryGrantHandler(db, origin, func() time.Time { return now }, hosts, monitor)
+	_, detail := web.WorkspaceReadHandlers(db, origin, func() time.Time { return now }, nil, monitor)
 	canOpenIDE := func(want bool) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/workspaces/"+workspace, nil)
@@ -231,7 +239,27 @@ func TestWorkspaceEntryGrantAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	verifyBoot(recordBoot("workspace.launch", "provision", "provision-fixture"))
+	if _, err := db.Exec(`INSERT INTO guest_registrations(workspace_id,generation,state,certificate_not_after) VALUES($1,1,'active',$2)`, workspace, now.Add(time.Hour).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	proveBoot := func(op operation.Operation) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO guest_dispatches(operation_id,dispatch_version,status,container_id) VALUES($1,1,'succeeded',$2)`, op.ID, "primary-"+op.ID); err != nil {
+			t.Fatal(err)
+		}
+		start, err := ws.ReadServiceStartup(ctx, db, workspace, now)
+		if err != nil || !start.Probeable {
+			t.Fatalf("boot %+v %v, want eligible", start, err)
+		}
+		start.TunnelID = 1
+		monitor.Update(start)
+		awaitContractService(t, monitor, workspace, ws.ProbeCodeServer)
+	}
+	first := recordBoot("workspace.launch", "provision", "provision-fixture")
+	verifyBoot(first)
+	request(workspace, "ide", csrf, 403)
+	canOpenIDE(false)
+	proveBoot(first)
 	request(workspace, "ide", csrf, 201)
 	canOpenIDE(true)
 	bootTime = now
@@ -239,6 +267,8 @@ func TestWorkspaceEntryGrantAdmission(t *testing.T) {
 	request(workspace, "ide", csrf, 403)
 	canOpenIDE(false)
 	verifyBoot(restart)
+	request(workspace, "ide", csrf, 403)
+	proveBoot(restart)
 	request(workspace, "ide", csrf, 201)
 	canOpenIDE(true)
 	result := request(workspace, "preview-8080", csrf, 201)
@@ -472,4 +502,205 @@ func TestWorkspaceEntryGrantAdmission(t *testing.T) {
 	}
 	patchPorts(`{"previewPorts":[8080]}`, strconv.Quote(strconv.FormatInt(activeVersion+1, 10)))
 	send("GET", serviceOrigin+"/", "", previewCookie, 403)
+}
+
+// The same VM can replace its final primary. A verified old grant, cookie and
+// established stream cannot move to the replacement; other service scopes endure.
+func TestIDEGrantFollowsPrimaryProof(t *testing.T) {
+	f := newServiceAPIFixture(t)
+	start := f.prepare(t)
+	clock := func() time.Time { return f.now }
+	hosts, err := config.NewServiceHosts(f.origin, "{workspace}.ide.test", "{service}--{workspace}.preview.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := web.WorkspaceEntryGrantHandler(f.db, f.origin, clock, hosts, f.monitor)
+	opened, closed := make(chan struct{}), make(chan struct{})
+	handler := web.ServiceProxyHandler(f.db, hosts, &proxy.Registry{}, clock, func(w http.ResponseWriter, r *http.Request, _ string, _ int64, _, _ string) {
+		if r.URL.Path == "/stream" {
+			close(opened)
+			<-r.Context().Done()
+			close(closed)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}, f.monitor)
+	grant := func(status int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, f.origin+"/api/v1/workspaces/"+f.id+"/entry-grants", strings.NewReader(`{"service":"ide"}`))
+		req.SetPathValue("workspaceId", f.id)
+		req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: f.token})
+		req.Header.Set("Origin", f.origin)
+		req.Header.Set("X-CSRF-Token", auth.CSRFToken(f.token))
+		response := httptest.NewRecorder()
+		entry.ServeHTTP(response, req)
+		if response.Code != status {
+			t.Fatalf("direct grant = %d %s, want %d", response.Code, response.Body, status)
+		}
+		var g struct{ ExchangeURL string }
+		if status == 201 {
+			if err := json.Unmarshal(response.Body.Bytes(), &g); err != nil || g.ExchangeURL == "" {
+				t.Fatalf("grant response = %s %v", response.Body, err)
+			}
+		}
+		return g.ExchangeURL
+	}
+	get := func(uri string, c *http.Cookie, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, uri, nil)
+		if c != nil {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("service response = %d %s, want %d", w.Code, w.Body, status)
+		}
+		return w
+	}
+	// A previous release stored SHA-256 of the raw secret alone. Even fresh
+	// proof cannot attach that old grant or cookie to the current primary.
+	legacyOrigin := "https://" + f.id + ".ide.test"
+	legacyCredential := func(value byte) (token, digest string) {
+		raw := make([]byte, 32)
+		raw[0] = value
+		sum := sha256.Sum256(raw)
+		return base64.RawURLEncoding.EncodeToString(raw), hex.EncodeToString(sum[:])
+	}
+	oldToken, tokenDigest := legacyCredential(1)
+	oldCookie, cookieDigest := legacyCredential(2)
+	expiry := f.now.Add(time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	f.exec(t, `INSERT INTO origin_grants(id,token_digest,user_id,session_id,workspace_id,generation,service_key,origin,permission_basis,expires_at,
+		consumed_at,cookie_digest,cookie_expires_at) VALUES
+		('previous-exchange',$1,'member','launch-session',$2,1,'ide',$3,'workspace.connect_owner',$4,NULL,NULL,NULL),
+		('previous-cookie','spent','member','launch-session',$2,1,'ide',$3,'workspace.connect_owner',$4,$5,$6,$4)`,
+		tokenDigest, f.id, legacyOrigin, expiry, f.now.Format(time.RFC3339Nano), cookieDigest)
+	get(legacyOrigin+web.ServiceEntryPath+"?grant="+oldToken, nil, 403)
+	get(legacyOrigin+"/", &http.Cookie{Name: "__Host-shiftbox_origin", Value: oldCookie}, 403)
+	// A granted administrator observing current proof leaves no entry audit.
+	// The explicit primary entry records that administrator and the exact grant.
+	f.exec(t, `UPDATE sessions SET user_id='owner' WHERE id='launch-session';
+		INSERT INTO resource_grants(id,subject_user_id,resource_type,resource_id,action,granted_by,granted_at)
+		VALUES('ide-admin','owner','workspace',$1,'workspace.connect_admin','owner',$2)`, f.id, f.now.Format(time.RFC3339Nano))
+	list, detail := web.WorkspaceReadHandlers(f.db, f.origin, clock, nil, f.monitor)
+	for _, h := range []*web.AuthorizedHandler{&list, &detail} {
+		r := httptest.NewRequest(http.MethodGet, f.origin+"/api/v1/workspaces", nil)
+		r.SetPathValue("workspaceId", f.id)
+		r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: f.token})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("administrator service view = %d %s", w.Code, w.Body)
+		}
+	}
+	assertAudit := func(want int) {
+		t.Helper()
+		var audits int
+		if err := f.db.QueryRow(`SELECT count(*) FROM audit_events WHERE actor_id='owner' AND resource_id=$1
+			AND action='workspace.connect_admin' AND outcome='allowed'`, f.id).Scan(&audits); err != nil || audits != want {
+			t.Fatalf("administrator entry audits = %d %v, want %d", audits, err, want)
+		}
+	}
+	assertAudit(0)
+	adminURL := grant(201)
+	get(adminURL, nil, 200)
+	assertAudit(1)
+	var grantID string
+	if err := f.db.QueryRow("SELECT resource_grant_id FROM origin_grants WHERE user_id='owner' AND consumed_at IS NOT NULL").Scan(&grantID); err != nil || grantID != "ide-admin" {
+		t.Fatalf("consumed administrator authority = %q %v", grantID, err)
+	}
+	f.exec(t, "UPDATE sessions SET user_id='member' WHERE id='launch-session'")
+	url := grant(201)
+	cookies := get(url, nil, 200).Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("exchange set %d cookies, want one", len(cookies))
+	}
+	pending := grant(201)
+	ide := "https://" + f.id + ".ide.test"
+	get(ide+"/", cookies[0], 204)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, ide+"/stream", nil)
+		r.AddCookie(cookies[0])
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	select {
+	case <-opened:
+	case <-time.After(time.Second):
+		t.Fatal("authorized IDE stream did not open")
+	}
+	f.exec(t, "UPDATE guest_dispatches SET container_id='new-primary' WHERE operation_id=$1", start.OperationID)
+	// Until the replacement is proven, neither exchange nor forwarding can
+	// rely on the initial VM generation or its pre-existing success.
+	grant(403)
+	get(pending, nil, 403)
+	get(ide+"/", cookies[0], 403)
+	start.PrimaryID = "new-primary"
+	f.monitor.Update(start)
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("old IDE stream survived replacement")
+	}
+	awaitContractService(t, f.monitor, f.id, ws.ProbeCodeServer)
+	awaitContractService(t, f.monitor, f.id, ws.ServiceSSH)
+	get(pending, nil, 403)
+	get(ide+"/", cookies[0], 403)
+	// A new tunnel can serve exactly the same enrolled primary after restart.
+	// Reacquiring proof permits an explicit new entry on the legacy endpoint.
+	priorGrant := grant(201)
+	priorCookie := get(grant(201), nil, 200).Result().Cookies()[0]
+	f.monitor.Remove(f.id)
+	grant(403)
+	start.TunnelID++
+	f.monitor.Update(start)
+	awaitContractService(t, f.monitor, f.id, ws.ProbeCodeServer)
+	awaitContractService(t, f.monitor, f.id, ws.ServiceSSH)
+	get(priorGrant, nil, 403)
+	get(ide+"/", priorCookie, 403)
+	freshCookie := get(grant(201), nil, 200).Result().Cookies()[0]
+	get(ide+"/", freshCookie, 204)
+	start.BrowserFailure = "VS Code could not start."
+	f.monitor.Update(start)
+	grant(403)
+	ssh := f.monitor.Snapshot(f.id)[ws.ServiceSSH]
+	if ssh.State != ws.ServiceAvailable {
+		t.Fatalf("SSH after isolated browser failure = %s, want available", ssh.State)
+	}
+	f.exec(t, "UPDATE operations SET status='succeeded' WHERE id=$1", start.OperationID)
+	journal := operation.NewJournal(f.db, clock, func() string { return "new-stop" })
+	if err := database.Transaction(t.Context(), f.db, func(tx *sql.Tx) error {
+		_, err := ws.AdmitPower(t.Context(), tx, journal, ws.PowerIntent{WorkspaceID: f.id, ActorID: "member", RequestKey: "stop-after-ide-open", Action: "stop", Version: 1}, f.now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := f.db.QueryRow("SELECT count(*) FROM origin_grants WHERE service_key='ide' AND revoked_at IS NULL").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("IDE grants after accepted stop = %d %v, want none active", remaining, err)
+	}
+}
+
+func awaitContractService(t *testing.T, monitor *ws.ServiceMonitor, id, service string) {
+	t.Helper()
+	changed := make(chan struct{}, 1)
+	release := monitor.Subscribe(func(current string) {
+		if current == id {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer release()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for monitor.Snapshot(id)[service].State != ws.ServiceAvailable {
+		select {
+		case <-changed:
+		case <-deadline.C:
+			t.Fatalf("%s did not become available", service)
+		}
+	}
 }

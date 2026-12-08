@@ -27,13 +27,17 @@ const serviceEntryDocument = `<!doctype html><meta charset="utf-8"><title>Open w
 // ServiceProxyHandler serves configured IDE, preview, and repair origins. Forward
 // receives requests whose service credential and current authority were checked.
 func ServiceProxyHandler(db *sql.DB, hosts *config.ServiceHosts, registry *proxy.Registry, now func() time.Time,
-	forward func(http.ResponseWriter, *http.Request, string, int64, string, string),
+	forward func(http.ResponseWriter, *http.Request, string, int64, string, string), monitors ...*workspace.ServiceMonitor,
 ) http.Handler {
 	service := serviceProxy{db: db, hosts: hosts, registry: registry, now: now, forward: forward}
+	if len(monitors) > 0 {
+		service.monitor = monitors[0]
+	}
 	return WithRequestID(http.HandlerFunc(service.serve))
 }
 
 type serviceProxy struct {
+	monitor  *workspace.ServiceMonitor
 	db       *sql.DB
 	hosts    *config.ServiceHosts
 	registry *proxy.Registry
@@ -42,7 +46,7 @@ type serviceProxy struct {
 }
 
 func (s serviceProxy) serve(w http.ResponseWriter, r *http.Request) {
-	workspace, service, found := s.hosts.ResolveAuthority(r.Host)
+	workspaceID, service, found := s.hosts.ResolveAuthority(r.Host)
 	if r.TLS == nil || !found {
 		http.NotFound(w, r)
 		return
@@ -53,7 +57,7 @@ func (s serviceProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := "https://" + r.Host
 	if r.URL.Path == ServiceEntryPath {
-		s.exchange(w, r, workspace, service, origin)
+		s.exchange(w, r, workspaceID, service, origin)
 		return
 	}
 	if !serviceRequestOrigin(r, origin) {
@@ -70,11 +74,10 @@ func (s serviceProxy) serve(w http.ResponseWriter, r *http.Request) {
 		var authority proxy.OriginAuthority
 		var deadline time.Time
 		err := database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
-			resource, generation, err := serviceWorkspace(ctx, tx, workspace, service)
+			resource, scope, err := browserEntryScope(ctx, tx, workspaceID, service, origin, s.now(), s.monitor)
 			if err != nil {
 				return err
 			}
-			scope := proxy.OriginScope{WorkspaceID: workspace, Generation: generation, Service: service, Origin: origin}
 			now := s.now()
 			authority, err = proxy.ReadOriginCookie(ctx, tx, scope, cookies[0].Value, now)
 			if err != nil {
@@ -94,11 +97,26 @@ func (s serviceProxy) serve(w http.ResponseWriter, r *http.Request) {
 	// active request lifetime. Logout closes the request through the registry.
 	active, cancel := context.WithTimeout(ctx, deadline.Sub(s.now()))
 	defer cancel()
+	if service == "ide" {
+		binding := authority.Scope.Primary
+		current := s.monitor.Snapshot(workspaceID)[workspace.ProbeCodeServer]
+		if primaryOrigin(current.ServiceBinding) != binding {
+			writeServiceDenial(w, r, proxy.ErrOriginGrant)
+			return
+		}
+		release, ok := s.monitor.GuardAvailable(current.ServiceBinding, current.Service, cancel)
+		if !ok {
+			writeServiceDenial(w, r, proxy.ErrOriginGrant)
+			return
+		}
+		defer release()
+		active = proxy.WithTunnelBinding(active, binding.TunnelID)
+	}
 	done := make(chan struct{})
 	defer close(done)
 	control := http.NewResponseController(w)
 	unregister, err := s.registry.Register(proxy.Scope{UserID: authority.UserID, SessionID: authority.SessionID,
-		WorkspaceID: workspace, GrantID: authority.ResourceGrantID, Service: service}, func() error {
+		WorkspaceID: workspaceID, GrantID: authority.ResourceGrantID, Service: service}, func() error {
 		current, currentDeadline, err := lookup(active)
 		if err == nil && (current != authority || currentDeadline.Before(deadline)) {
 			return proxy.ErrOriginGrant
@@ -130,7 +148,7 @@ func (s serviceProxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	outgoing := r.Clone(active)
 	proxy.StripAuthorityCookies(outgoing)
-	s.forward(w, outgoing, workspace, authority.Scope.Generation, service, RequestID(ctx))
+	s.forward(w, outgoing, workspaceID, authority.Scope.Generation, service, RequestID(ctx))
 }
 
 func (s serviceProxy) exchange(w http.ResponseWriter, r *http.Request, workspace, service, origin string) {
@@ -145,11 +163,10 @@ func (s serviceProxy) exchange(w http.ResponseWriter, r *http.Request, workspace
 	var deadline time.Time
 	ctx := r.Context()
 	err = database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
-		resource, generation, err := serviceWorkspace(ctx, tx, workspace, service)
+		resource, scope, err := browserEntryScope(ctx, tx, workspace, service, origin, s.now(), s.monitor)
 		if err != nil {
 			return err
 		}
-		scope := proxy.OriginScope{WorkspaceID: workspace, Generation: generation, Service: service, Origin: origin}
 		now := s.now()
 		exchange, err = proxy.ConsumeOriginGrant(ctx, tx, scope, query.Get("grant"), now)
 		if err != nil {
@@ -224,7 +241,11 @@ func writeServiceDenial(w http.ResponseWriter, r *http.Request, err error) {
 
 // WorkspaceEntryGrantHandler issues a short-lived exchange URL for one
 // service after the normal management session, CSRF and policy checks.
-func WorkspaceEntryGrantHandler(db *sql.DB, origin string, now func() time.Time, hosts *config.ServiceHosts) *AuthorizedHandler {
+func WorkspaceEntryGrantHandler(db *sql.DB, origin string, now func() time.Time, hosts *config.ServiceHosts, monitors ...*workspace.ServiceMonitor) *AuthorizedHandler {
+	var monitor *workspace.ServiceMonitor
+	if len(monitors) > 0 {
+		monitor = monitors[0]
+	}
 	store := auth.NewStore(db)
 	return &AuthorizedHandler{
 		DB: db, Origin: origin, Now: now,
@@ -242,7 +263,7 @@ func WorkspaceEntryGrantHandler(db *sql.DB, origin string, now func() time.Time,
 			if err != nil {
 				return AuthorizationTarget{}, Problem{Status: 400, Code: "request.invalid_service", Title: "Invalid workspace service"}
 			}
-			resource, generation, err := serviceWorkspace(ctx, tx, workspace, input.Service)
+			resource, scope, err := browserEntryScope(ctx, tx, workspace, input.Service, "https://"+host, now(), monitor)
 			if errors.Is(err, sql.ErrNoRows) {
 				return AuthorizationTarget{}, Problem{Status: 404, Code: "workspace.not_found", Title: "Workspace not found"}
 			}
@@ -250,7 +271,7 @@ func WorkspaceEntryGrantHandler(db *sql.DB, origin string, now func() time.Time,
 				return AuthorizationTarget{}, err
 			}
 			target, err := serviceEntryTarget(ctx, tx, store, principal, resource)
-			target.entry = &proxy.OriginScope{WorkspaceID: workspace, Generation: generation, Service: input.Service, Origin: "https://" + host}
+			target.entry = &scope
 			return target, err
 		},
 		Apply: func(ctx context.Context, tx *sql.Tx, _ *http.Request, principal auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
@@ -316,4 +337,33 @@ func serviceWorkspace(ctx context.Context, tx *sql.Tx, id, service string) (auth
 		resource.Eligible = ok && parseErr == nil && slices.Contains(ports, port)
 	}
 	return resource, generation, err
+}
+
+// browserEntryScope keeps preview and repair on their separately verified
+// routes. Only current controller evidence can authorize the primary IDE.
+func browserEntryScope(ctx context.Context, tx *sql.Tx, id, service, origin string, now time.Time, m *workspace.ServiceMonitor) (auth.Resource, proxy.OriginScope, error) {
+	resource, generation, err := serviceWorkspace(ctx, tx, id, service)
+	scope := proxy.OriginScope{WorkspaceID: id, Generation: generation, Service: service, Origin: origin}
+	if err != nil || service != "ide" {
+		return resource, scope, err
+	}
+	resource.Eligible = false
+	if m == nil {
+		return resource, scope, nil
+	}
+	start, err := workspace.ReadServiceStartup(ctx, tx, id, now)
+	if err != nil {
+		return resource, scope, err
+	}
+	o := m.Snapshot(id)[workspace.ProbeCodeServer]
+	if start.Probeable && o.State == workspace.ServiceAvailable && now.Before(o.ExpiresAt) &&
+		o.PrimaryID == start.PrimaryID && o.DispatchVersion == start.DispatchVersion && sameClickBinding(o.ServiceBinding, start.ServiceBinding) {
+		scope.Primary = primaryOrigin(o.ServiceBinding)
+		resource.Eligible = true
+	}
+	return resource, scope, nil
+}
+
+func primaryOrigin(b workspace.ServiceBinding) proxy.PrimaryOrigin {
+	return proxy.PrimaryOrigin{OperationID: b.OperationID, ContainerID: b.PrimaryID, DispatchVersion: b.DispatchVersion, ManualStopVersion: b.ManualStopVersion, TunnelID: b.TunnelID}
 }

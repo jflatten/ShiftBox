@@ -50,6 +50,7 @@ type Operation struct {
 
 // Request describes intent that must commit before a provider or guest effect.
 type Request struct {
+	WorkspaceVersion  int64 // Stopped row from which a start was admitted.
 	OriginatingAction string
 	Actor             string
 	Key               string
@@ -68,8 +69,9 @@ type Claim struct {
 
 // Event combines the committed snapshot and bounded non-secret completion evidence.
 type Event struct {
-	ID         int64     `json:"eventId"`
-	Operation  Operation `json:"operation"`
-	Evidence   string    `json:"evidence,omitempty"`
-	OccurredAt time.Time `json:"occurredAt"`
+	WorkspaceVersion int64     `json:"workspaceVersion,omitempty"`
+	ID               int64     `json:"eventId"`
+	Operation        Operation `json:"operation"`
+	Evidence         string    `json:"evidence,omitempty"`
+	OccurredAt       time.Time `json:"occurredAt"`
 }

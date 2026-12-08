@@ -62,6 +62,36 @@ func TestWorkerSchedulesOnlyOwnedActions(t *testing.T) {
 
 type actionEffect struct{ seen chan operation.Operation }
 
+// TestWorkerWakesForServiceProof keeps the ordinary reconciliation interval
+// long and delivers proof between two steps. The waiting operation must run
+// immediately even when the wake arrives before the worker goes back to sleep.
+func TestWorkerWakesForServiceProof(t *testing.T) {
+	journal, _ := journalFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	input := provisionRequest()
+	input.Steps = input.Steps[:2]
+	if _, err := journal.Create(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	effect := &actionEffect{seen: make(chan operation.Operation, 2)}
+	wake := make(chan struct{}, 1)
+	worker := operation.Worker{Journal: journal, Name: "controller", LeaseDuration: time.Minute, Executor: effect, Wake: wake}
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx, time.Hour) }()
+	defer func() { cancel(); <-done }()
+	for step := range 2 {
+		select {
+		case <-effect.seen:
+			if step == 0 {
+				wake <- struct{}{}
+			}
+		case <-ctx.Done():
+			t.Fatalf("step %d did not run on the service wake", step+1)
+		}
+	}
+}
+
 func (e *actionEffect) Observe(_ context.Context, op operation.Operation, _ operation.Step) (string, bool, error) {
 	e.seen <- op
 	return "verified", true, nil

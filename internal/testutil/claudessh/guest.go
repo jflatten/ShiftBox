@@ -19,6 +19,7 @@ type Guest struct {
 	key               ssh.Signer
 	Pinned            ssh.PublicKey
 	Subsystem         bool
+	Readiness         bool
 	BeforeReply       func()
 }
 
@@ -85,13 +86,19 @@ func (g Guest) serve(guest net.Conn) {
 		}
 		for req := range requests {
 			var payload struct{ Name string }
-			allowed := g.Subsystem && req.Type == "subsystem" && ssh.Unmarshal(req.Payload, &payload) == nil && payload.Name == "shiftbox-claude-target-v1"
+			valid := req.Type == "subsystem" && ssh.Unmarshal(req.Payload, &payload) == nil
+			ready := valid && g.Readiness && payload.Name == "shiftbox-readiness-v1"
+			allowed := ready || valid && g.Subsystem && payload.Name == "shiftbox-claude-target-v1"
 			_ = req.Reply(allowed, nil)
 			if allowed {
 				if g.BeforeReply != nil {
 					g.BeforeReply()
 				}
-				_ = json.NewEncoder(channel).Encode(map[string]string{"projectFolder": g.Folder})
+				if ready {
+					_, _ = channel.Write([]byte("ready\n"))
+				} else {
+					_ = json.NewEncoder(channel).Encode(map[string]string{"projectFolder": g.Folder})
+				}
 				_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
 			}
 			break

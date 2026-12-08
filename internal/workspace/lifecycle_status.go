@@ -59,12 +59,12 @@ func lifecycleTransitionLimit(op operation.Operation, index int) operation.Trans
 	}
 	return operation.TransitionLimit{
 		FirstStep: first,
-		Duration:  lifecycleTransitionDuration(op, op.Steps[first].Key),
+		Duration:  3 * lifecycleTransitionDuration(op, op.Steps[first].Key),
 	}
 }
 
-// Measured values are twice the highest scenario P95 recorded for the
-// transition in the feature research. The marked estimates are provisional.
+// The base values use twice the highest measured P95 or the documented
+// provisional estimate. Allow three times that budget before reporting a timeout.
 func lifecycleTransitionDuration(op operation.Operation, key string) time.Duration {
 	switch key {
 	case "provision":

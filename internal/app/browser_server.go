@@ -14,6 +14,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/config"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 // BrowserServer owns the browser HTTPS listener for an active installation.
@@ -37,7 +38,11 @@ func ListenBrowser(address string, state *ControllerState, management http.Handl
 	if err != nil {
 		return nil, err
 	}
-	service := web.ServiceProxyHandler(state.DB, hosts, tunnels.Registry, now, tunnels.Forward)
+	var monitor *workspace.ServiceMonitor
+	if state.PrimaryServices != nil {
+		monitor = state.PrimaryServices.Monitor
+	}
+	service := web.ServiceProxyHandler(state.DB, hosts, tunnels.Registry, now, tunnels.Forward, monitor)
 	entry := checkpointRequest(fence, service)
 	workspaceService := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == web.ServiceEntryPath || r.URL.Path == proxy.HumanActivityPath {

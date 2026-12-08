@@ -38,7 +38,7 @@ func (j *localJournal) report() OperationReport {
 			ContainerID: op.Connection.ID, WaitForReached: op.Connection.ID != "",
 		},
 	}
-	if op.Phase == localRemaining || op.Phase == localSucceeded || op.Phase == localFailed && report.Evidence.WaitForReached {
+	if op.Phase == localRemaining && !op.IndependentStartup || op.Phase == localSucceeded || op.Phase == localFailed && report.Evidence.WaitForReached {
 		report.Step = "devcontainer.lifecycle"
 	}
 	if op.Phase == localSucceeded || op.Phase == localFailed {
@@ -109,6 +109,13 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 				break
 			}
 		}
+		next.IndependentStartup = runtime.earlyReceipt && dispatch.Command == ensureDevelopmentCommand
+		runtime.earlyReceipt = next.IndependentStartup
+		if next.IndependentStartup {
+			runtime.captureEditorSettings = func(settings []vsCodeCustomization) {
+				next.EditorSettings = settings
+			}
+		}
 		next.Phase = localRequired
 		if err := j.saveOperation(next); err != nil {
 			return OperationReport{}, err
@@ -135,12 +142,27 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 		if err := j.saveOperation(next); err != nil {
 			return OperationReport{}, err
 		}
+		if next.IndependentStartup {
+			runtime.earlyReceipt = true
+			j.startPostGateWork(ctx, runtime, next)
+			return j.report(), nil
+		}
 		effectErr = runtime.finishSetup(ctx, next.Connection)
 		next.Phase = localSucceeded
 		if effectErr != nil {
 			next.Phase, next.Problem = localFailed, problemRemaining
 		}
 	case localRequired, localRemaining:
+		if next.Phase == localRemaining && j.setup != nil {
+			if err := j.collectPostGateResults(); err != nil {
+				return OperationReport{}, err
+			}
+			return j.report(), nil
+		}
+		if next.Phase == localRemaining && next.HooksFinished && next.BrowserPrepared && next.ExtensionState == "" {
+			// A controller verification may arrive after all local workers finish.
+			return j.report(), nil
+		}
 		// The CLI records hook markers before executing hooks. Replaying after
 		// interruption could skip a partial hook and certify incorrect readiness.
 		next.Phase, next.Problem = localFailed, problemInterrupted

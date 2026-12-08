@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -76,7 +77,7 @@ func serveWorkspaceSSHSession(ctx context.Context, target workspaceSSHTarget, in
 		}
 		// A connection can outlive its primary. Never return the folder from a
 		// previous container after a rebuild or from an ambiguous inventory.
-		if request.Type == "subsystem" && args[1] == "ssh-claude-target" {
+		if request.Type == "subsystem" && (args[1] == "ssh-claude-target" || args[0] == "id") {
 			probe, stop := context.WithTimeout(ctx, sshSetupTimeout)
 			defer stop()
 			current, err := target.runtime.workspaceSSHTarget(probe)
@@ -84,7 +85,7 @@ func serveWorkspaceSSHSession(ctx context.Context, target workspaceSSHTarget, in
 				_ = request.Reply(false, nil)
 				return
 			}
-			returnClaudeTarget(probe, current, channel, request)
+			returnDeveloperProof(probe, current, channel, request, args)
 			return
 		}
 		cmd := target.command(ctx, terminal.Term, args)
@@ -123,6 +124,8 @@ func workspaceSSHSessionArgs(name string, payload []byte) []string {
 			switch request.Name {
 			case "sftp":
 				return []string{workspaceSSHBinary, "ssh-sftp"}
+			case workspacessh.ReadinessSubsystem:
+				return []string{"id", "-u"}
 			case workspacessh.ClaudeTargetSubsystem:
 				return []string{workspaceSSHBinary, "ssh-claude-target"}
 			}
@@ -131,9 +134,10 @@ func workspaceSSHSessionArgs(name string, payload []byte) []string {
 	return nil
 }
 
-// The target query accepts no stdin and contributes no workspace activity.
-func returnClaudeTarget(ctx context.Context, target workspaceSSHTarget, channel ssh.Channel, request *ssh.Request) {
-	cmd := target.command(ctx, "", []string{workspaceSSHBinary, "ssh-claude-target"})
+// These fixed commands receive no client input. Check the primary again before
+// releasing evidence because a rebuild can finish while the command runs.
+func returnDeveloperProof(ctx context.Context, target workspaceSSHTarget, channel ssh.Channel, request *ssh.Request, args []string) {
+	cmd := target.command(ctx, "", args)
 	manageWorkspaceSSHProcessGroup(cmd, false)
 	cmd.WaitDelay = 2 * time.Second
 	output, err := cmd.StdoutPipe()
@@ -146,7 +150,18 @@ func returnClaudeTarget(ctx context.Context, target workspaceSSHTarget, channel 
 		_ = request.Reply(false, nil)
 		return
 	}
-	reply, err := workspacessh.ReadClaudeTarget(output)
+	var reply workspacessh.ClaudeTarget
+	if args[0] == "id" {
+		// A UID only proves execution through the configured developer context.
+		// It is unnecessary to expose the account identifier to the controller.
+		var raw []byte
+		raw, err = io.ReadAll(io.LimitReader(output, 16))
+		if err == nil {
+			_, err = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 32)
+		}
+	} else {
+		reply, err = workspacessh.ReadClaudeTarget(output)
+	}
 	// Closing a malformed response also unblocks a producer filling the pipe.
 	_ = output.Close()
 	if waitErr := cmd.Wait(); err != nil || waitErr != nil {
@@ -159,7 +174,12 @@ func returnClaudeTarget(ctx context.Context, target workspaceSSHTarget, channel 
 		return
 	}
 	_ = request.Reply(true, nil)
-	if err := workspacessh.WriteClaudeTarget(channel, reply.ProjectFolder); err == nil {
+	if args[0] == "id" {
+		_, err = io.WriteString(channel, "ready\n")
+	} else {
+		err = workspacessh.WriteClaudeTarget(channel, reply.ProjectFolder)
+	}
+	if err == nil {
 		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 	}
 }

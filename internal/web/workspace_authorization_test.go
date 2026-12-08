@@ -12,6 +12,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/web"
+	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
 // TestWorkspaceActionSelection preserves failed-operation authority and rejects retries from another workspace or unfinished operation.
@@ -138,15 +139,17 @@ func TestWorkspaceListServices(t *testing.T) {
 		}
 	}
 	const recent = "2026-11-13T23:59:55.000000000Z"
-	hidden, sshOnly, visible := []string{}, []string{"ssh"}, []string{"code-server", "ssh"}
+	// Guest-local health and a journal milestone cannot prove the current SSH
+	// developer command or IDE WebSocket. Retained start actions need no live proof.
+	hidden, visible := []string{}, []string{"code-server", "ssh"}
 	report(2, "healthy", recent)
-	check("another generation reported", sshOnly)
+	check("another generation reported", hidden)
 	report(1, "healthy", "2026-11-13T23:58:30.000000000Z")
-	check("report expired", sshOnly)
+	check("report expired", hidden)
 	report(1, "error", recent)
-	check("IDE became unhealthy", sshOnly)
+	check("IDE became unhealthy", hidden)
 	report(1, "healthy", recent)
-	check("authorized owner", visible)
+	check("authorized owner lacks controller proof", hidden)
 	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='stopped'`)
 	check("stop requested with a recent healthy report", hidden)
 	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='running'`)
@@ -155,7 +158,7 @@ func TestWorkspaceListServices(t *testing.T) {
 	check("administrator without connection grant", hidden)
 	executeLifecycleFixture(t, db, `INSERT INTO resource_grants(id,subject_user_id,resource_type,resource_id,action,granted_by,granted_at)
 		VALUES('grant','administrator','workspace',$1,'workspace.connect_admin','administrator','2026-11-13T23:00:00Z')`, lifecycleWorkspaceID)
-	check("administrator with connection grant", visible)
+	check("administrator with connection grant lacks controller proof", hidden)
 	// Cold starts have no fresh guest probes. Discovery still checks both start and service access.
 	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='stopped',observed_state='stopped',provider_instance_id='retained'`)
 	check("retained workspace with connection grant", visible)
@@ -337,10 +340,10 @@ func executeLifecycleFixture(t *testing.T, db *sql.DB, query string, args ...any
 	}
 }
 
-func lifecycleReads(t *testing.T, db *sql.DB) (*auth.Principal, func(string) *httptest.ResponseRecorder) {
+func lifecycleReads(t *testing.T, db *sql.DB, monitors ...*workspace.ServiceMonitor) (*auth.Principal, func(string) *httptest.ResponseRecorder) {
 	t.Helper()
 	session, principal, token := sessionHandlerFixture(t)
-	list, detail := web.WorkspaceReadHandlers(db, session.Origin, session.Now, nil)
+	list, detail := web.WorkspaceReadHandlers(db, session.Origin, session.Now, nil, monitors...)
 	lookup := func(context.Context, *sql.Tx, string) (auth.Principal, error) { return *principal, nil }
 	list.Lookup, detail.Lookup = lookup, lookup
 	return principal, func(suffix string) *httptest.ResponseRecorder {
