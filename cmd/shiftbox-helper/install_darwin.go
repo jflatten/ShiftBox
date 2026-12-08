@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -219,7 +218,7 @@ func isLegacyMacInstall(ctx context.Context, app string) bool {
 	if filepath.Base(app) != macHelperAppName {
 		return false
 	}
-	if err := macVerifyInstallSignature(ctx, app); err != nil {
+	if err := macVerifySignature(ctx, app, ""); err != nil {
 		return false
 	}
 	data, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", filepath.Join(app, "Contents", "Info.plist")).Output()
@@ -236,17 +235,6 @@ func isLegacyMacInstall(ctx context.Context, app string) bool {
 	}
 	return info.CFBundleVersion == "1" && info.CFBundleExecutable == "shiftbox-helper" && info.CFBundlePackageType == "APPL" &&
 		info.LSUIElement && len(info.ShiftBoxHelperProtocol) == 0 && len(info.ShiftBoxHelperRelease) == 0
-}
-
-func macVerifyInstallSignature(ctx context.Context, app string) error {
-	if err := runMacBundleTool(ctx, "/usr/bin/codesign", "--verify", "--all-architectures", "--deep", "--strict", "-R", `=identifier "com.shiftbox.local-helper"`, app); err != nil {
-		return err
-	}
-	data, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-dvv", app).CombinedOutput()
-	if err != nil || !slices.Contains(strings.Split(string(data), "\n"), "Signature=adhoc") {
-		return errors.New("the installed helper requires an intact ad-hoc signature")
-	}
-	return nil
 }
 
 // A verified pre-menu app has no updater. Retain its inode through the explicit
@@ -282,7 +270,7 @@ func installAndOpenMacBundle(ctx context.Context, source, destination string, op
 	if err := runMacBundleTool(ctx, "/usr/bin/ditto", "--rsrc", "--extattr", "--qtn", source, bundle); err != nil {
 		return err
 	}
-	if err := macVerifyInstallSignature(ctx, bundle); err != nil {
+	if err := macVerifySignature(ctx, bundle, macPublisherTeamID); err != nil {
 		return err
 	}
 	unchanged, err := os.Lstat(destination)

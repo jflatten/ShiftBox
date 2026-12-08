@@ -40,7 +40,7 @@ func macBundleFixture(t *testing.T, app, id, executable string) helperrelease.Pa
 // Use actual ad-hoc signatures, Info.plists, and Mach-O files. All offers use a
 // matching download hash fixture so validation must inspect the app itself.
 func TestVerifyMacUpdateBundle(t *testing.T) {
-	for _, tc := range []string{"valid", "wrong ID", "wrong executable", "different name", "different build", "different arch", "different OS", "different protocol", "different source", "damaged seal", "symlink executable"} {
+	for _, tc := range []string{"valid", "wrong ID", "wrong executable", "different name", "different build", "different arch", "different OS", "different protocol", "different source", "damaged seal", "symlink executable", "ad-hoc downgrade"} {
 		t.Run(tc, func(t *testing.T) {
 			id, executable, name := "com.shiftbox.local-helper", "shiftbox-helper", macHelperAppName
 			switch tc {
@@ -54,6 +54,10 @@ func TestVerifyMacUpdateBundle(t *testing.T) {
 			app := filepath.Join(t.TempDir(), name)
 			p := macBundleFixture(t, app, id, executable)
 			switch tc {
+			case "ad-hoc downgrade":
+				previous := macPublisherTeamID
+				macPublisherTeamID = "A1B2C3D4E5"
+				t.Cleanup(func() { macPublisherTeamID = previous })
 			case "different build":
 				p.Build++
 			case "different arch":
@@ -83,6 +87,24 @@ func TestVerifyMacUpdateBundle(t *testing.T) {
 				t.Errorf("verifyMacUpdateBundle(%s) = %v", tc, err)
 			}
 		})
+	}
+}
+
+// A build-time pin must be a single Apple team identifier, never requirement syntax.
+func TestMacPublisherRequirement(t *testing.T) {
+	for _, team := range []string{"short", "12345678901", "abcd123456", `AB" or true`, "A1B2C3D4E\n"} {
+		if _, err := macSignatureRequirement(team); err == nil {
+			t.Errorf("macSignatureRequirement(%q) = nil error, want invalid team", team)
+		}
+	}
+	requirement, err := macSignatureRequirement("A1B2C3D4E5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, clause := range []string{`identifier "com.shiftbox.local-helper"`, "anchor apple generic", "certificate 1[field.1.2.840.113635.100.6.2.6]", "certificate leaf[field.1.2.840.113635.100.6.1.13]", `certificate leaf[subject.OU] = "A1B2C3D4E5"`} {
+		if !strings.Contains(requirement, clause) {
+			t.Errorf("macSignatureRequirement(%q) = %q, want %q", "A1B2C3D4E5", requirement, clause)
+		}
 	}
 }
 
@@ -157,7 +179,8 @@ func TestStageMacUpdateCleanup(t *testing.T) {
 }
 
 // Release qualification supplies a finished native DMG and its sibling
-// descriptor. Exercise the same mount, verification, copy and detach as one click.
+// descriptor. For signed qualification, build the test with -ldflags
+// "-X github.com/jflatten/ShiftBox/cmd/shiftbox-helper.macPublisherTeamID=$SHIFTBOX_MAC_TEAM_ID".
 func TestStagePackagedMacUpdate(t *testing.T) {
 	image := os.Getenv("SHIFTBOX_TEST_MAC_UPDATE_IMAGE")
 	if image == "" {
@@ -181,6 +204,16 @@ func TestStagePackagedMacUpdate(t *testing.T) {
 	}
 	if err := verifyMacUpdateBundle(t.Context(), path, offer); err != nil {
 		t.Fatal(err)
+	}
+	if macPublisherTeamID != "" {
+		// A valid signed offer from the real team must fail the same check under a different pin.
+		otherTeam := "AAAAAAAAAA"
+		if otherTeam == macPublisherTeamID {
+			otherTeam = "BBBBBBBBBB"
+		}
+		if err := macVerifySignature(t.Context(), path, otherTeam); err == nil {
+			t.Errorf("macVerifySignature(%q, %q) = nil error, want publisher mismatch", path, otherTeam)
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != macHelperAppName {

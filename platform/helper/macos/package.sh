@@ -2,8 +2,13 @@
 set -eu
 umask 022
 
+fixture=false
+if [ "${1:-}" = --adhoc-fixture ]; then
+    fixture=true
+    shift
+fi
 if [ "$#" -ne 2 ] || [ "$(uname -s)" != Darwin ]; then
-    echo 'Usage on macOS: package.sh <management HTTPS origin | --portable> <output directory>' >&2
+    echo 'Usage on macOS: package.sh [--adhoc-fixture] <management HTTPS origin | --portable> <output directory>' >&2
     exit 2
 fi
 origin=$1
@@ -13,6 +18,23 @@ esac
 if [ "$origin" != --portable ] && ! printf '%s\n' "$origin" | grep -Eq '^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?$'; then
     echo 'Provide a ShiftBox HTTPS origin without a path or credentials.' >&2
     exit 2
+fi
+
+team=
+if [ "$fixture" = false ]; then
+    team=${SHIFTBOX_MAC_TEAM_ID:?Set SHIFTBOX_MAC_TEAM_ID to the publisher Apple Developer Team ID}
+    case "$team" in
+        *[!A-Z0-9]*) echo 'The Apple Team ID must contain ten uppercase letters or digits.' >&2; exit 2 ;;
+    esac
+    test "${#team}" -eq 10 || { echo 'The Apple Team ID must be ten characters.' >&2; exit 2; }
+    identity=${SHIFTBOX_MAC_SIGNING_IDENTITY:?Set SHIFTBOX_MAC_SIGNING_IDENTITY to the Developer ID Application identity}
+    profile=${SHIFTBOX_MAC_NOTARY_PROFILE:?Set SHIFTBOX_MAC_NOTARY_PROFILE to the local notarytool Keychain profile name}
+    if [ "$identity" = - ]; then
+        echo 'Distribution requires a Developer ID Application identity.' >&2
+        exit 2
+    fi
+    # The intermediate and leaf certificate extensions identify Developer ID Application.
+    publisher="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\""
 fi
 
 mkdir -p "$2"
@@ -74,7 +96,7 @@ fi
 plutil -convert json -o "$config" "$stage/config.plist"
 
 cd "$repo"
-CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 "${GO:-go}" build -trimpath \
+CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 "${GO:-go}" build -trimpath -ldflags "-X main.macPublisherTeamID=$team" \
     -o "$contents/MacOS/shiftbox-helper" ./cmd/shiftbox-helper
 
 # Collect architecture and deployment requirements from the emitted Mach-O slices.
@@ -117,9 +139,35 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$contents/Resources/ShiftBox.icns" "$iconset"
 
-# Seal the bundle locally for Apple Silicon without a publisher identity.
-codesign --force --sign - "$app"
-codesign --verify --deep --strict "$app"
+# Check Apple's final response before stapling. Keep the submission ID available
+# so the operator can retrieve the detailed notary log for a rejected artifact.
+notarize() {
+    submission="$stage/notary.json"
+    if ! xcrun notarytool submit "$1" --keychain-profile "$profile" --wait --output-format json > "$submission"; then
+        cat "$submission" >&2
+        return 1
+    fi
+    status=$(plutil -extract status raw "$submission") || return 1
+    if [ "$status" != Accepted ]; then
+        cat "$submission" >&2
+        return 1
+    fi
+    xcrun stapler staple "$2"
+    xcrun stapler validate "$2"
+}
+
+if [ "$fixture" = true ]; then
+    codesign --force --sign - "$app"
+else
+    codesign --force --timestamp --options runtime --sign "$identity" "$app"
+    codesign --verify --all-architectures --strict -R "=identifier \"com.shiftbox.local-helper\" and $publisher" "$app"
+    # Staple the app itself so that Finder copies and the updater's extracted
+    # bundle can be assessed even when Apple's ticket service is unreachable.
+    ditto -c -k --keepParent --sequesterRsrc "$app" "$stage/notary-app.zip"
+    notarize "$stage/notary-app.zip" "$app"
+    spctl --assess --type execute "$app"
+fi
+codesign --verify --all-architectures --deep --strict "$app"
 
 # Set the Finder open folder without requiring a running Finder during CI.
 hdiutil makehybrid -quiet -hfs -hfs-openfolder "$volume" -hfs-volume-name 'ShiftBox Local Helper' \
@@ -132,9 +180,20 @@ hdiutil attach -readwrite -nobrowse -mountpoint "$mount" -quiet "$stage/editable
 mounted=true
 xattr -dr com.apple.FinderInfo "$mount/$bundle_name"
 codesign --verify --deep --strict "$mount/$bundle_name"
+if [ "$fixture" = false ]; then
+    xcrun stapler validate "$mount/$bundle_name"
+fi
 hdiutil detach "$mount" -quiet
 mounted=false
 hdiutil convert -quiet "$stage/editable.dmg" -format UDZO -o "$stage/$image_name"
+
+if [ "$fixture" = false ]; then
+    image="$stage/$image_name"
+    codesign --force --timestamp --identifier com.shiftbox.local-helper.dmg --sign "$identity" "$image"
+    codesign --verify --strict -R "=identifier \"com.shiftbox.local-helper.dmg\" and $publisher" "$image"
+    notarize "$image" "$image"
+    spctl --assess --type open --context context:primary-signature "$image"
+fi
 
 digest=$(shasum -a 256 "$stage/$image_name" | cut -d ' ' -f 1)
 plutil -insert sizeBytes -integer "$(stat -f%z "$stage/$image_name")" "$descriptor"

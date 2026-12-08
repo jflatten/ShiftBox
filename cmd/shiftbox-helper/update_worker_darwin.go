@@ -42,7 +42,7 @@ func startMacUpdateWorker(ctx context.Context, gate *macAdmission, exe, dest, st
 	if _, err := os.Lstat(filepath.Join(gate.dir, "switch.json")); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("a controller switch requires recovery")
 	}
-	if err := verifyMacIncumbent(ctx, old); err != nil {
+	if err := macVerifySignature(ctx, old, macPublisherTeamID); err != nil {
 		return err
 	}
 	s, err := readMacKeychain(sel.KeychainSlot)
@@ -76,10 +76,6 @@ func checkUpdateDestination(old, dest string) error {
 		return errors.New("unexpected destination for this user's helper")
 	}
 	return nil
-}
-
-func verifyMacIncumbent(ctx context.Context, app string) error {
-	return runMacBundleTool(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", `=identifier "com.shiftbox.local-helper"`, app)
 }
 
 func spawnMacWorker(ctx context.Context, exe, mode string, input macWorkerInput, lock *os.File) error {
@@ -385,7 +381,7 @@ func recoverMacUpdateAtStartup(ctx context.Context, exe, dir string, paths sshCo
 	if err != nil {
 		return true, err
 	}
-	if err := verifyMacIncumbent(ctx, old); err != nil {
+	if err := macVerifySignature(ctx, old, macPublisherTeamID); err != nil {
 		return true, err
 	}
 	return true, spawnMacWorker(ctx, macUpdateExecutable(old), "mac-update-recover", macWorkerInput{Record: r, ParentPID: os.Getpid()}, owner)

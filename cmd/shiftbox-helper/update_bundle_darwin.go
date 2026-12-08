@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -136,7 +137,7 @@ func verifyMacUpdateBundle(ctx context.Context, bundle string, offer helperrelea
 	}); err != nil {
 		return err
 	}
-	if err := runMacBundleTool(ctx, "/usr/bin/codesign", "--verify", "--all-architectures", "--deep", "--strict", "-R", `=identifier "com.shiftbox.local-helper"`, bundle); err != nil {
+	if err := macVerifySignature(ctx, bundle, macPublisherTeamID, offer.Architectures...); err != nil {
 		return err
 	}
 
@@ -183,13 +184,52 @@ func verifyMacUpdateBundle(ctx context.Context, bundle string, offer helperrelea
 	if !slices.Equal(architectures, expected) {
 		return errors.New("helper executable slices differ from the selected update")
 	}
+	return nil
+}
+
+// Packaging pins the Apple team into the executable before signing. Neither
+// the controller offer nor the downloaded bundle can select its own publisher.
+var macPublisherTeamID string
+
+var macTeamIDPattern = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+
+func macSignatureRequirement(team string) (string, error) {
+	const identifier = `=identifier "com.shiftbox.local-helper"`
+	if team == "" {
+		return identifier, nil
+	}
+	if !macTeamIDPattern.MatchString(team) {
+		return "", errors.New("invalid Developer ID team in the helper build")
+	}
+	// Apple's Developer ID issuer and Application certificate extensions (TN3127).
+	return identifier + ` and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists` +
+		` and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "` + team + `"`, nil
+}
+
+func macVerifySignature(ctx context.Context, app, team string, architectures ...string) error {
+	requirement, err := macSignatureRequirement(team)
+	if err != nil {
+		return err
+	}
+	if err := runMacBundleTool(ctx, "/usr/bin/codesign", "--verify", "--all-architectures", "--deep", "--strict", "-R", requirement, app); err != nil {
+		return err
+	}
+	if team != "" {
+		return nil
+	}
+
+	// Local test fixtures and the original pre-menu installation used ad-hoc
+	// signing. The publisher-signed updater never selects this path for a candidate.
+	if len(architectures) == 0 {
+		architectures = []string{runtime.GOARCH}
+	}
 	for _, arch := range architectures {
 		if arch == "amd64" {
 			arch = "x86_64"
 		}
-		output, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-dvv", "--arch", arch, bundle).CombinedOutput()
+		output, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-dvv", "--arch", arch, app).CombinedOutput()
 		if err != nil || !slices.Contains(strings.Split(string(output), "\n"), "Signature=adhoc") {
-			return errors.New("the helper update requires a valid ad-hoc signature for each slice")
+			return errors.New("the helper requires an intact ad-hoc signature for each selected slice")
 		}
 	}
 	return nil

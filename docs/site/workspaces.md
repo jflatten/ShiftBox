@@ -76,6 +76,8 @@ If changing the controller or account would close workspace connections, choose 
 
 When moving from a helper that predates the menu bar, open the new controller DMG and choose **Install**. If the icon has not appeared, quit the old helper runner in Activity Monitor after checking its path, or sign out and back in when ready. An existing workspace SSH connection can stay open while the old runner exits.
 
+If you use an ad-hoc test build such as build 5 or 6, install the first Developer ID–signed release once from the controller’s DMG when it becomes available. In Finder, replace the app in `~/Applications`, eject the DMG and open the installed copy. If its menu asks you to pair again, choose **Pair Helper…** and approve it in the browser. Subsequent signed releases use **Update Helper**.
+
 Choose **Update Helper** to download and verify the package from the paired controller. An established SSH connection can stay open during an in-place update. A connection that is still opening, a Claude handoff, or a move to a different folder can leave the update pending. Let the handoff finish, or close the affected workspace connections when you are ready. A shared installation that requires administrator access offers **Move Helper** to install in your Applications folder. **Keep Current Location** cancels the move. After the helper returns, open its menu to check the new version. If the update fails, review the message and choose **Retry** to check the controller’s offer again.
 
 ### Updating or removing the Windows helper

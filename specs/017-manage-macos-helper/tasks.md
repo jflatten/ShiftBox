@@ -79,7 +79,7 @@ Use the [data model](data-model.md), [macOS interaction contract](contracts/maco
 
 ## Phase 6 · US4 — Update in one click without losing work (P2)
 
-**Goal.** A standard user can upgrade from their controller, retain pairing and connections, and recover from a failed update. **Independent test.** Use two distinct ad-hoc builds, an active SSH relay and a Claude Desktop connection. Verify one-click completion, safe deferral, rollback, Retry and the next login after relocation.
+**Goal.** A standard user can upgrade from their controller, retain pairing and connections, and recover from a failed update. **Independent test.** Use two distinct notarized builds from the same publisher, an active SSH relay and a Claude Desktop connection. Verify one-click completion, safe deferral, rollback, Retry and the next login after relocation.
 
 ### Tests first
 
@@ -98,7 +98,7 @@ Use the [data model](data-model.md), [macOS interaction contract](contracts/maco
 - [X] T045 [US4] Integrate active-session decisions in `cmd/shiftbox-helper/update_sessions_darwin.go` with `cmd/shiftbox-helper/access_darwin.go`. Allow qualified nondisruptive same-path replacement. Otherwise show pending, serialize final admission, and finish automatically after the last affected lease closes. Before replacement, revalidate the authorized origin, generation, build and digest. Wait through a temporary outage. Discard superseded work and show the new offer for a fresh click. Return pairing guidance on expiry or an access explanation on denial. An ordinary update never cancels a proxy.
 - [X] T046 [US4] Implement the standard-user destination decision in `cmd/shiftbox-helper/install_darwin.go` and `cmd/shiftbox-helper/ssh_config.go`. Check whether the current user can replace the app in its parent. On a protected shared location offer a one-time move, preserve the working copy on decline/failure, and on success rewrite this user’s login registration and managed ProxyCommand paths. Preserve shared copies needed by other users.
 - [X] T047 [US4] Wire **Update Helper**, pending reason, failure and **Retry** in `cmd/shiftbox-helper/tray_darwin.go`. One click authorizes all ordinary steps. Suppress duplicate starts, show progress without stealing focus, and report the installed version after relaunch.
-- [ ] T048 [US4] Execute steps 5–7 of `specs/017-manage-macos-helper/quickstart.md` on a signed-in standard Mac user with distinct ad-hoc code hashes. For protected-folder relocation use A1 → A2, log in again, then update A2 → A3 in the same profile. Activate Update Helper using the keyboard. Verify that a superseded offer installs nothing and that the identical reauthorized offer resumes after an outage. Record actual live SSH/Claude continuity, noninteractive Keychain reuse, fault rollback/Retry, a deferred move, one runner at next login and a second one-click update. Qualify pre-menu DMG adoption separately, preserving any existing untracked relay (FR-009–013, SC-004–006).
+- [ ] T048 [US4] Execute steps 5–7 of `specs/017-manage-macos-helper/quickstart.md` on a signed-in standard Mac user with distinct notarized builds from the same publisher. For protected-folder relocation use A1 → A2, log in again, then update A2 → A3 in the same profile. Activate Update Helper using the keyboard. Verify that a superseded offer installs nothing and that the identical reauthorized offer resumes after an outage. Record actual live SSH/Claude continuity, noninteractive Keychain reuse, fault rollback/Retry, a deferred move, one runner at next login and a second one-click update. Qualify pre-menu DMG adoption separately, preserving any existing untracked relay (FR-009–013, SC-004–006).
 
 ## Phase 7 · Cross-platform and release qualification
 
@@ -149,3 +149,9 @@ Deliver **US1 first** as the smallest usable increment: an installed, discoverab
 | SC-006 · Usable rollback and next post-move update | T042–T047 | T038, T039, T048 |
 
 T001 establishes the baseline. T049–T051 apply across all stories and cover CI regression, user guidance and qualification of the exact candidate.
+
+## Developer ID signing follow-up
+
+- [X] T052 [P] Test Developer ID packaging prerequisites and notarization failure handling, then implement signing and notarization of the app and DMG. Keep ad-hoc fixtures explicitly selectable for local tests.
+- [X] T053 [P] Test and implement signed updates restricted to the current publisher’s Developer ID Application team. Preserve the installed helper and existing Gatekeeper checks when verification fails.
+- [ ] T054 Sign and notarize the first publisher-signed test installer, verify Gatekeeper on its extracted app, and deploy it to the test controller. Walk through the one-time Finder migration from build 5 or 6 and verify the next signed-to-signed update on the tester’s Mac.

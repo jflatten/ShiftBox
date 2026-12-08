@@ -23,6 +23,84 @@ if sh "$packaging/package.sh" http://shiftbox.example.test "$tmp"; then
     exit 1
 fi
 
+# Distribution must fail before compiling if publisher credentials are absent.
+unset SHIFTBOX_MAC_TEAM_ID SHIFTBOX_MAC_SIGNING_IDENTITY SHIFTBOX_MAC_NOTARY_PROFILE
+if GO=/usr/bin/false sh "$packaging/package.sh" "$origin" "$tmp/missing" 2>"$tmp/missing.log"; then
+    echo 'Published a package without signing credentials.' >&2
+    exit 1
+fi
+grep -Fq SHIFTBOX_MAC_TEAM_ID "$tmp/missing.log"
+
+# Simulate the two notary service responses. Real file signing, hashing and DMG
+# construction still run locally, with a disposable ad-hoc identity.
+mkdir "$tmp/mock-tools"
+cat >"$tmp/mock-tools/codesign" <<'MOCK'
+#!/bin/sh
+case "$1" in
+    --force) for target do :; done; exec /usr/bin/codesign --force --sign - "$target" ;;
+    --verify) exit 0 ;;
+    *) exit 1 ;;
+esac
+MOCK
+cat >"$tmp/mock-tools/xcrun" <<'MOCK'
+#!/bin/sh
+set -eu
+case "$1" in
+    notarytool)
+        test "$2" = submit
+        case "$3" in
+            *.zip) artifact=app ;;
+            *.dmg) artifact=image ;;
+            *) exit 1 ;;
+        esac
+        status=Accepted
+        if [ "$artifact" = "$REJECT_ARTIFACT" ]; then status=Invalid; fi
+        printf '{"id":"fixture-%s-submission","status":"%s"}\n' "$artifact" "$status"
+        ;;
+    stapler)
+        case "$2:$3" in
+            staple:*.dmg) printf 'fixture-notarization-ticket' >> "$3" ;;
+            staple:*.app|validate:*.app) ;;
+            validate:*.dmg) test "$(tail -c 27 "$3")" = fixture-notarization-ticket ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    vtool) exec /usr/bin/xcrun "$@" ;;
+    *) exit 1 ;;
+esac
+MOCK
+cat >"$tmp/mock-tools/spctl" <<'MOCK'
+#!/bin/sh
+test "$1" = --assess
+MOCK
+chmod 700 "$tmp/mock-tools/"*
+mock_package() {
+    REJECT_ARTIFACT="$1" PATH="$tmp/mock-tools:$PATH" SHIFTBOX_MAC_TEAM_ID=A1B2C3D4E5 \
+        SHIFTBOX_MAC_SIGNING_IDENTITY='Developer ID Application: Fixture (A1B2C3D4E5)' \
+        SHIFTBOX_MAC_NOTARY_PROFILE=fixture sh "$packaging/package.sh" "$origin" "$tmp/$1"
+}
+
+# A rejected app or outer DMG must leave all public artifacts absent. In the
+# second case the app has already been accepted and stapled.
+for rejected in app image; do
+    if mock_package "$rejected" 2>"$tmp/$rejected.log"; then
+        echo "Published a rejected $rejected notarization." >&2
+        exit 1
+    fi
+    grep -Fq "fixture-$rejected-submission" "$tmp/$rejected.log"
+    test ! -e "$tmp/$rejected/ShiftBox Local Helper.app"
+    test ! -e "$tmp/$rejected/ShiftBox-Local-Helper.dmg"
+    test ! -e "$tmp/$rejected/macos-helper-release.json"
+done
+
+# The digest and size consumed by the updater must include the final DMG ticket.
+mock_package accepted
+signed_image="$tmp/accepted/ShiftBox-Local-Helper.dmg"
+signed_release="$tmp/accepted/macos-helper-release.json"
+test "$(tail -c 27 "$signed_image")" = fixture-notarization-ticket
+test "$(plutil -extract sha256 raw "$signed_release")" = "$(shasum -a 256 "$signed_image" | cut -d ' ' -f 1)"
+test "$(plutil -extract sizeBytes raw "$signed_release")" = "$(stat -f%z "$signed_image")"
+
 # The agent restarts failed runs and only enters the signed-in user's graphical session.
 check_agent() {
     agent=$1
@@ -39,7 +117,7 @@ protocol=$(plutil -extract ShiftBoxHelperProtocol raw "$packaging/Info.plist")
 test "$build" -gt 1
 test "$protocol" -gt 0
 check_agent "$packaging/com.shiftbox.local-helper.plist"
-sh "$packaging/package.sh" "$origin" "$tmp"
+sh "$packaging/package.sh" --adhoc-fixture "$origin" "$tmp"
 mount_installer() {
     image="$1/ShiftBox-Local-Helper.dmg"
     test ! -e "$1/ShiftBox-Local-Helper.zip"
@@ -87,7 +165,7 @@ mount_installer() {
     test "$(plutil -extract architectures raw "$descriptor")" = "$index"
     bless --info "$mount" | grep -Eq '^finderinfo\[2\]: +2 =>'
     codesign --verify --deep --strict "$mount/ShiftBox Local Helper.app"
-    # Both distributed disk images must contain an app sealed without a publisher certificate.
+    # Local fixture images can be built on CI runners without a signing identity.
     codesign -dvv "$mount/ShiftBox Local Helper.app" 2>&1 | grep -Fq 'Signature=adhoc'
 }
 
@@ -104,7 +182,7 @@ hdiutil detach "$mount" -quiet
 mounted=false
 
 # Portable controller images carry a signed app that asks for the installation URL.
-sh "$packaging/package.sh" --portable "$tmp/portable"
+sh "$packaging/package.sh" --adhoc-fixture --portable "$tmp/portable"
 mount_installer "$tmp/portable"
 portable="$mount/ShiftBox Local Helper.app"
 test "$(plutil -extract portable raw "$portable/Contents/Resources/shiftbox-helper.json")" = true

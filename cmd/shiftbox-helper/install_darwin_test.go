@@ -90,7 +90,7 @@ func TestSupervisedLaunchSkipsInstall(t *testing.T) {
 // Opening a new DMG adopts only the signed pre-menu ShiftBox release. A failed
 // launch restores its directory inode, including its original sealed contents.
 func TestMacLegacyAdoption(t *testing.T) {
-	for _, kind := range []string{"legacy", "launch failure", "current", "wrong signed app", "damaged legacy"} {
+	for _, kind := range []string{"legacy", "launch failure", "current", "wrong signed app", "damaged legacy", "ad-hoc successor in signed build"} {
 		t.Run(kind, func(t *testing.T) {
 			source := filepath.Join(t.TempDir(), macHelperAppName)
 			_ = macBundleFixture(t, source, "com.shiftbox.local-helper", "shiftbox-helper")
@@ -114,6 +114,14 @@ func TestMacLegacyAdoption(t *testing.T) {
 					if err := os.WriteFile(plist, []byte("broken"), 0600); err != nil {
 						t.Fatal(err)
 					}
+				}
+			}
+			if kind == "ad-hoc successor in signed build" {
+				previous := macPublisherTeamID
+				macPublisherTeamID = "A1B2C3D4E5"
+				t.Cleanup(func() { macPublisherTeamID = previous })
+				if !isLegacyMacInstall(t.Context(), dest) {
+					t.Fatal("isLegacyMacInstall(old ad-hoc app) = false, want true for adoption")
 				}
 			}
 			original, err := os.Lstat(dest)
@@ -187,7 +195,7 @@ func TestAdoptPackagedLegacyMac(t *testing.T) {
 	if !isLegacyMacInstall(t.Context(), dest) {
 		t.Fatal("the retained signed pre-menu release was not recognized")
 	}
-	if err := installAndOpenMacBundle(t.Context(), next, dest, func(ctx context.Context, path string) error { return macVerifyInstallSignature(ctx, path) }); err != nil {
+	if err := installAndOpenMacBundle(t.Context(), next, dest, func(ctx context.Context, path string) error { return macVerifySignature(ctx, path, macPublisherTeamID) }); err != nil {
 		t.Fatal(err)
 	}
 	if isLegacyMacInstall(t.Context(), dest) {

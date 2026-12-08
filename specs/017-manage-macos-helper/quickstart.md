@@ -27,13 +27,20 @@ On a Mac with the Go toolchain, Command Line Tools and disk image utilities, run
 sh platform/helper/macos/package.test.sh
 ```
 
+For a notarized candidate, set `SHIFTBOX_TEST_MAC_UPDATE_IMAGE` to the shipped DMG path beside its release descriptor, then run the real updater verification with the signing team pinned into the test binary:
+
+```sh
+go test -ldflags "-X github.com/jflatten/ShiftBox/cmd/shiftbox-helper.macPublisherTeamID=$SHIFTBOX_MAC_TEAM_ID" \
+  ./cmd/shiftbox-helper -run '^TestStagePackagedMacUpdate$' -count=1
+```
+
 Run `npm --prefix ui run test:e2e -- helper-pairing.spec.ts --project=chromium` with the deployed fixture’s `SHIFTBOX_TEST_URL`, `SHIFTBOX_HELPER_TEST_EMAIL` and `SHIFTBOX_HELPER_TEST_PASSWORD` set through the test environment. Expect an executed browser approval/cancellation check. Run the existing Windows packaging job for both architectures. Run the controller’s tagged embedded-asset assertion inside the candidate build with required assets enabled. Compare the authorized payload response bytes and size to the metadata returned from the same compiled controller. Run `go test ./tests/contract -run TestManagementRouteContract` to verify operation registration alongside the type drift check. Include the new native tests in the existing macOS CI job. Split new tests by failure scenario and give each a comment before writing its implementation.
 
 | Automated boundary | Cases that must pass |
 | --- | --- |
 | Release and authorization | Eligible native bearer on both reads, expiry/revocation between reads, anonymous or cookie-only request, insecure request, request with browser Origin, cross-origin redirect, missing/invalid descriptor, wrong OS/architecture, older/equal build, bad digest/length, bytes changed since offer. Original browser download authorization, Windows targets and direct private-asset denial still pass. |
 | Recovery and races | Stale discovery after a switch, same-origin credential replacement, cancellation after approval, crash at each selection or update checkpoint, proxy arriving during admission, last affected proxy exiting, concurrent update clicks, controller switch while a download is pending. Restore a usable committed state after each interruption. |
-| Bundle and release handoff | Package tests cover per-user first install, origin-specific and portable images, actual plist identity/protocol/build, native architecture, ad-hoc signature, rejected wrong identity, corrupt signature, missing/wrong producer revision and descriptor mismatch. A disabled or failed registration, failed new launch or readiness timeout preserves the previous copy. |
+| Bundle and release handoff | Package tests cover per-user first install, origin-specific and portable images, actual plist identity/protocol/build, native architecture, ad-hoc fixture integrity, Developer ID publisher restrictions, rejected wrong identity, corrupt signature, missing/wrong producer revision and descriptor mismatch. A disabled or failed registration, failed new launch or readiness timeout preserves the previous copy. |
 
 ## Signed-in Mac walkthrough
 
@@ -112,3 +119,7 @@ For the actual login check, first install the corrected build and open it once. 
 **T010/T013/T051 · Build 6 deployed.** Build 6 verifies the PID of the installed executable after requesting a launch. When launchd reports the stale registration failure observed on build 5, the helper checks login approval, renews its registration once and verifies the retry. The native race suite, both packaging variants, compiled controller asset checks and staging the shipped DMG passed. A read-only probe using the new code recognized the actual supervised executable after the tester signed back in.
 
 Stack `test` reached `UPDATE_COMPLETE`. ECS reported the controller deployment complete on `test-controller:11`, using digest `sha256:643b69181e248184ab9608ad1274441d99df23ecd16231764b9646223b01373a`. PostgreSQL was stable on `test-postgres:1`. The signed-in download page loaded after rollout, and the anonymous package request returned HTTP 401. The arm64 DMG for `development-f596527ca332` is 7,278,679 bytes with SHA-256 `777b734e53164449815f332411a3472eadc5876d5f04567ceaa7e3ef39a8736e`. The deployment used the existing Windows installers and database schema. The temporary staging object and bucket were removed. The observed login used the repaired build 5. Build 6 installation and the user's menu observations remain open.
+
+**T013/T048 · Tester’s menu after login and update attempt.** The December 8 screenshot at 14:55 shows the menu open on build 5, connected and paired to the test controller. The startup and update statuses occupy separate rows. The attempted build 6 update reached Gatekeeper, which rejected the ad-hoc successor. Build 5 is still installed and offers Retry. The same unsigned-publisher offer cannot qualify a successful one-click update on this Mac. For the publisher transition, install the first notarized helper from Finder, confirm the signer and login registration, and use a second higher signed build to exercise the normal update.
+
+**T054 · Signing prerequisites.** On December 8 the local keychain reported zero valid code-signing identities. Apple’s notarytool and stapler were available. The tester reported that the developer account showed pending enrollment or no Membership details. Qualification requires the enrolled team’s Developer ID Application identity and a validated notarytool keychain profile. The test controller still serves build 6.

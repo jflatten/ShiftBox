@@ -144,6 +144,24 @@ checksums against the original handoff and embeds them alongside the Mac
 package from the current revision. The controller and UI use the current checkout.
 Use the running stack’s guest compatibility version. The pinned private image URI identifies the development build.
 
+On the signing Mac, install a **Developer ID Application** certificate and its private key in the login keychain. Find the Team ID under **Membership details** in the enrolled Apple Developer account. List available identities with `security find-identity -v -p codesigning`. [Apple’s certificate instructions](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+
+Create a notarization profile once. Run the following command in Terminal using the Apple Account associated with the team. Enter an app-specific password at the secure prompt. An existing validated notarytool profile for this team also works. [Apple’s app-specific password instructions](https://support.apple.com/en-us/102654)
+
+```sh
+xcrun notarytool store-credentials shiftbox-notary --apple-id "YOUR_APPLE_ACCOUNT" --team-id "YOUR_TEAM_ID"
+```
+
+Before building the controller, export the Team ID from Membership details, the matching full certificate name from Keychain, and the local profile name. The publisher key and notarization credentials stay in the signing Mac’s keychain. Apple receives the app and disk image for notarization. Signing or notarization failure stops the build before publication.
+
+```sh
+export SHIFTBOX_MAC_TEAM_ID="YOUR_TEAM_ID"
+export SHIFTBOX_MAC_SIGNING_IDENTITY="Developer ID Application: YOUR_REGISTERED_NAME (YOUR_TEAM_ID)"
+export SHIFTBOX_MAC_NOTARY_PROFILE="shiftbox-notary"
+```
+
+A hosted packaging job also needs a provisioned signing identity and notarization profile on its Mac runner before it can produce a distributable package. For local packaging tests, use `sh platform/helper/macos/package.test.sh`.
+
 ```sh
 export SHIFTBOX_WINDOWS_HELPER_DIR=/path/to/verified-windows-helpers
 controller=$(platform/development/build-controller.sh "$guest_compatibility" "$management_origin")
