@@ -51,3 +51,38 @@ For live AWS validation, use `aws sts get-caller-identity --profile shiftbox-tes
 ## Implementation baseline · T001
 
 Baseline revision `3401fca3d8a7f2ad5c86adb925a584bba74684da` on macOS 27.2.1 arm64 with Go 1.27.4. The original helper/controller/auth race tests, private asset verifier, OpenAPI drift check, both macOS package variants and 12 helper-page tests passed. The Go network fixtures and native DMG checks used a clean snapshot of that revision with loopback and disk-image access. A pre-menu DMG is available from the prior candidate. A separate disposable standard user and a second live controller have not been established. Local HTTPS fixtures cover two origins until the collaborative acceptance run. Build A1/A2/A3 are later qualification inputs. The selected test deployment is stack `test` in the ShiftBox testing account, with management URL [test.shiftbox.dev](https://test.shiftbox.dev).
+
+## Local qualification fixtures · T032, T041 and T048
+
+On December 8, 2026 the packaging test built three portable ARM64 helpers from the integrated updater sources on macOS 27.2.1. Each fixture uses protocol 1 and declares a minimum macOS version of 13.0. The source build allocation changed only in the disposable checkout. Keep the fixture descriptors with their respective images. On the test Mac the directory for each image is `/private/tmp/shiftbox017-qualification/<release>/`.
+
+| Release | Build | Final DMG SHA-256 | Signed code directory hash |
+| --- | ---: | --- | --- |
+| A1 | 1 | `41cd005da9f160ce053d127dc0dbf8c2264e57ed17a4a656c1a13f19420c9fd8` | `83837515b96ce400c2df845de0256d1eff33b1fc` |
+| A2 | 2 | `1b61ae662b0e2f5b9820d78373ce2a8900bf7188ad82825277af3f01a9c083ac` | `06432c023fd1d912b0060f8b46e88b18265969e0` |
+| A3 | 3 | `cbc34e1e50b1e48d15d781b643de1fbe465261c9f8deb51f26e73e78065c7ba7` | `e8d0746ce0c322c65c9dd495b2503b7755cd475d` |
+
+For each fixture, `SHIFTBOX_TEST_MAC_UPDATE_IMAGE=/path/to/ShiftBox-Local-Helper.dmg go test ./cmd/shiftbox-helper -run '^TestStagePackagedMacUpdate$' -count=1` passed. The helper attached each image read-only, validated its signature and signed identity, copied it to private staging, verified that copy and detached the image. The retained pre-menu app passed `TestAdoptPackagedLegacyMac` against a disposable installation. That check substituted a signature check for launching the installed app.
+
+The compiled controller test passed using `SHIFTBOX_REQUIRE_HELPERS=1 go test -tags shiftbox_ui ./cmd/shiftbox -run '^TestEmbeddedHelperInstallers$' -count=1`. A credential issued by its test installation authorized the metadata read and the separate download. The complete response matched the `local-fixture-2` descriptor at 6,979,073 bytes and SHA-256 `ab354f95461697252348c9b0fea8e0ebf09b00d947670b43a643ff47366d3c8d`. This isolated export used the retained Windows executables from revision `0c97717a8376e5716f4c60883cfbc4a7a5b4dde9`. For this test rollout the user approved retaining those Windows bytes. The public release workflow still requires a common producer revision for all native assets.
+
+The host's execution assessment `spctl --assess --type execute -vv` rejected the strictly sealed, ad-hoc `local-fixture-2` app. The update worker applies this assessment at the installation path. Record the actual decision there during the signed-in test, along with rollback and **Retry** if macOS declines to run the update. Keyboard activation, live connections, login registration and Keychain handoff still require the signed-in walkthrough.
+
+## Test-cluster candidate · December 8, 2026
+
+The macOS helper for `https://test.shiftbox.dev` is `development-91a6a200eacf`, build 2, protocol 1, arm64, with a declared minimum of macOS 13.0. The 7,244,551-byte DMG has SHA-256 `6ca871f123e995f8036362bbf4861fa9d30aabfa8129a6ae92806eaf9e25dccd`. The development checkout is `91a6a200eacf5647b85fe2b8d2d64dba66b9a05e`. The candidate controller image passed the required compiled-asset gate using the same four files it embeds.
+
+Both original Windows installer files matched the bytes found in the previously running private controller image. Their producer revision is `0c97717a8376e5716f4c60883cfbc4a7a5b4dde9`.
+
+| Retained installer | SHA-256 |
+| --- | --- |
+| Windows x64 | `acf8ba75989e18f49118f35b9fb4808b14f0c0abb5ae4142d3f867265574726a` |
+| Windows ARM64 | `918eafceac5b41dedcdc46e860a8cefe111a018e49cd59a4d241642ab92e6170` |
+
+The final native helper, release metadata, controller web and auth race suites passed on arm64 macOS 27.2.1. Both native package variants, the controller TLS integration, Go vet for the affected packages, management route catalog, generated OpenAPI types, and all 308 UI tests passed. The existing Chromium pairing test passed against a disposable TLS controller and real Dex. Signing in returned to the same tab, cancellation issued zero approvals, and reloading discarded the attempt. The release workflow fixtures and 12 private development workflow tests also passed. Three separate-process tests sustained bidirectional traffic and the host pin across same-path bundle exchange. The signed-in walkthrough still needs a real SSH and Claude Desktop session, VoiceOver, logout/login, and the user's observed install or rollback outcome.
+
+CloudFormation stack `test` in account `888293065132`, region `us-east-2`, reached `UPDATE_COMPLETE`. The reviewed change set updated the controller task definition and its ECS service. ECS reported both services stable with one running task each. The running `test-controller:7` reported digest `sha256:b5aa996099512192a3e3b522e596abed7214eddbce89ce143724e969bf5d3cf6`. PostgreSQL remained on `test-postgres:1`. All 96 SQL migrations matched the previous controller. The previous `test-controller:6` image digest is `sha256:985bbce5ad34fe6cf84c4fa5e16e1906827413520a1767d6726cae57596902bd`. The temporary private S3 template version and its staging bucket were removed after the rollout.
+
+The live helper page returned HTTP 200. The native release and package routes each returned 401 for an anonymous HTTPS request, and direct static access to the descriptor returned 404. The exact deployed DMG passed strict signature verification on a read-only mount. This Mac's execution assessment of its contained ad-hoc app returned exit 3 (rejected). The signed-in installation and successful one-click update remain open observations.
+
+For the collaborative walkthrough, sign in at [Install Local Helper on test](https://test.shiftbox.dev/account/helper/), download the macOS build and open the app inside the DMG. Record the install or policy dialog. If installation succeeds, open the ShiftBox menu near the clock and confirm the controller origin and helper release before pairing. This build is already the controller's current offer. Use the older A1 fixture in a disposable profile when exercising the update action.
