@@ -1,8 +1,10 @@
 # Feature Specification: Manage the macOS Local Helper
 
-**Feature Branch**: `main` (specification authored on the current branch)
+**Feature Branch**: `codex/017-manage-macos-helper`
 
 **Created**: 2026-12-08
+
+**Revised**: 2026-12-09 · Per-user Installer package and macOS-managed pairing
 
 **Status**: Draft
 
@@ -23,9 +25,10 @@ A developer signs in after rebooting their Mac. The ShiftBox icon is already in 
 1. **Given** the user has enabled the installed helper, **when** they sign in, including after a reboot, **then** the branded icon appears automatically. Normal startup opens no window, browser tab, or Dock icon.
 2. **Given** a signed-in user, **when** the helper crashes, **then** it restarts and restores its menu. **When** the user logs out, **then** their helper stops until their next login.
 3. **Given** a valid pairing, **when** the Mac wakes or connectivity returns, **then** the helper reconnects without user action. While offline, the icon and menu remain available.
-4. **Given** a missing, expired, or revoked pairing at login or wake, **when** the helper discovers that approval is needed, **then** the icon indicates that it needs attention and the menu offers **Pair Helper…** or **Re-pair Helper…**. The browser opens when the user chooses the action.
-
-5. **Given** a fresh portable installation with no controller URL, **when** the user chooses **Pair Helper…**, **then** they can enter a valid HTTPS controller URL and approve the controller and account in the browser. Canceling leaves the helper unpaired and ready to retry. A controller-specific installation offers its bundled URL on first pairing.
+4. **Given** a missing, expired, or revoked pairing at login or wake, **when** the helper discovers that approval is needed, **then** the icon indicates that it needs attention and the menu offers **Pair Helper…** or **Re-pair Helper…**. Choosing the action starts a macOS-managed authentication session for the selected controller.
+5. **Given** a fresh portable installation with no controller URL, **when** the user chooses **Pair Helper…**, **then** they can enter a valid HTTPS controller URL and review the controller and account in the managed session, sign in if needed, and approve pairing. Canceling leaves the helper unpaired and ready to retry. A controller-specific installation offers its bundled URL on first pairing.
+6. **Given** a standard user downloads the macOS installer, **when** they open the signed, notarized `.pkg` and complete Apple Installer, **then** the helper is installed in their home Applications folder without dragging an app, creating a folder, or entering administrator credentials. Installation itself never signs in or pairs.
+7. **Given** a fresh, unpaired installation, **when** the user first opens the installed helper interactively, **then** it offers **Connect** or **Later**. Connect starts the same flow as **Pair Helper…**. Later leaves pairing available in the menu. On approval the session dismisses and the helper shows **Paired** after saving the pairing. No completion tab needs closing.
 
 ### User Story 2 - Change controllers or renew a pairing (Priority: P1)
 
@@ -37,7 +40,7 @@ A developer moves from one controller to another, or renews browser approval for
 
 **Acceptance scenarios**
 
-1. **Given** a saved URL, **when** the user selects **Re-pair Helper…**, **then** the browser opens approval for that controller without asking for the URL again. Successful approval refreshes the pairing and aliases for the approved account.
+1. **Given** a saved URL, **when** the user selects **Re-pair Helper…**, **then** the helper starts a managed authentication session for that controller without asking for the URL again. Successful approval dismisses the session and returns control to the helper, which applies the approved pairing and aliases subject to the disconnect choice below. No completion tab needs closing.
 2. **Given** a working pairing, **when** a proposed URL is invalid or unreachable, approval expires, or the user cancels a switch or re-pair, **then** the helper explains the outcome and the original valid pairing, URL, and aliases remain usable.
 3. **Given** approval for controller B, **when** switching would end a live workspace connection to A, **then** the helper explains the consequence and offers **Switch and Disconnect** and **Keep Current Controller**. Keeping A preserves the connection. Confirming ends the affected connection and switches to B.
 4. **Given** approval for B with no connection at risk, **when** approval succeeds, **then** the switch completes without another confirmation. After relaunch, only B is active for that macOS user and the helper shows B’s eligible workspace aliases. Other macOS users keep their own settings.
@@ -90,8 +93,8 @@ A standard Mac user chooses **Update Helper** and continues working. The helper 
 
 - **FR-001** — When background startup is enabled for this macOS user, the helper MUST start automatically on login, recover from a crash, reconnect after wake or network restoration, and stop at logout. An explicit launch MUST explain how to enable startup when macOS requires approval or the user has disabled the item.
 - **FR-002** — The running helper MUST expose a branded menu bar icon when connected, offline, or unpaired. Normal startup MUST be quiet. Opening the menu MUST show the configured URL, connection and pairing status, release versions or their availability, compatibility, and applicable actions.
-- **FR-003** — The menu MUST make controller changes and pairing discoverable and keyboard-accessible. A pairing that requires attention MUST be visible at the icon. Background recovery MUST wait for the user’s pairing action before opening the browser.
-- **FR-004** — Each macOS user MUST have at most one active controller. **Change Controller…** MUST validate the proposed HTTPS controller URL. **Re-pair Helper…** MUST reuse the saved URL. Both flows MUST use browser approval identifying the proposed controller and account.
+- **FR-003** — The menu MUST make controller changes and pairing discoverable and keyboard-accessible. A pairing that requires attention MUST be visible at the icon. Installation, login, wake and background retries MUST never start authentication. A user can defer first pairing and initiate it later from the menu.
+- **FR-004** — Each macOS user MUST have at most one active controller. **Change Controller…** MUST validate the proposed HTTPS controller URL. **Re-pair Helper…** MUST reuse the saved URL. First pairing, re-pairing and pairing during a controller change MUST use a macOS-managed web authentication session that identifies the proposed controller and account and requires deliberate approval. Approval or cancellation MUST return control to the helper without requiring the user to close a browser tab. Closing the session before approval cancels the attempt.
 - **FR-005** — Replacement MUST preserve the previous valid setup until approval and any required disconnect confirmation succeed. Success MUST persist the approved controller and pairing and refresh the helper-managed aliases for that account. Failure or cancellation MUST leave the previous valid setup usable.
 - **FR-006** — A controller or approved-account change that would close a live connection MUST require an explicit choice to disconnect or keep the current controller. Browser approval MUST suffice when the replacement would leave all live connections intact.
 - **FR-007** — Compatibility MUST reflect the helper protocol and the range the controller supports. The menu MUST distinguish compatibility, optional update, required helper update, required controller update, unknown compatibility, and an offline controller as described in Story 3.
@@ -100,7 +103,7 @@ A standard Mac user chooses **Update Helper** and continues working. The helper 
 - **FR-010** — Before replacement, the helper MUST obtain the package over HTTPS from the configured controller, match its SHA-256 digest to the value advertised by that controller, verify the expected app bundle identity, and verify the Developer ID Application signature for the installed helper’s publisher team across all executable slices. Distributed installers MUST be notarized, and the successor MUST pass Gatekeeper before it takes over.
 - **FR-011** — Updates MUST preserve the saved URL, valid pairing, and workspace aliases, protect active workspace connections, and complete a deferred installation automatically once the last affected connection closes.
 - **FR-012** — A failed update MUST leave the previous helper usable, explain the failure in the menu, and offer **Retry**. A successful update MUST show the installed version after relaunch.
-- **FR-013** — For a fresh install, a standard user MUST be able to drag the app from the disk image to their home Applications folder in Finder and open that copy. Only the installed copy may register the background service. Existing installations in the shared Applications folder MUST support in-place updates when writable and otherwise offer the one-time move described in Story 4.
+- **FR-013** — The authenticated controller download for macOS MUST provide a Developer ID Installer–signed, notarized `.pkg` containing the Developer ID Application–signed helper. A standard user MUST be able to install into their own `~/Applications` folder without administrator credentials. The installed helper owns login registration and pairing in that user’s session. Existing installations in the shared Applications folder MUST support in-place updates when writable and otherwise offer the one-time move described in Story 4.
 
 ### Key Entities
 
@@ -119,9 +122,10 @@ A standard Mac user chooses **Update Helper** and continues working. The helper 
 - **SC-004** — A standard user completes an ordinary update in one click with zero administrator prompts or manual installer steps. After relaunch, the menu shows the new version and the user can open a previously accessible workspace without re-pairing.
 - **SC-005** — Updating drops zero active test connections across SSH and Claude Desktop. A deferred update completes with zero additional clicks after the last affected connection closes and the same authorized offer is verifiable. A superseded offer installs zero packages with the previous click.
 - **SC-006** — For every failure in Story 4, scenario 3, the user can continue using the previous helper and retry from the menu. After moving an existing installation to the user’s Applications folder, the next login starts one helper and the next ordinary update satisfies SC-004.
+- **SC-007** — On a fresh per-user package install and a later re-pair, approval returns control to the helper with zero completion tabs to close. Canceling first pairing leaves the helper unpaired. Canceling re-pair preserves the previous valid selection. Reopening the helper confirms the resulting state.
 
 ## Assumptions
 
 - This feature concerns the existing macOS developer client. It uses the existing browser-approved pairing and controller authorization for workspace access. Background availability covers the signed-in session and recovery after wake. [Existing pairing workflow](../../docs/site/workspaces.md#installing-and-pairing-the-local-helper)
-- One-click updating depends on the configured controller advertising a suitable macOS release and its digest. The configured HTTPS controller is the trusted source. Builds 5 and 6 only accept ad-hoc successors. Their users install the first notarized Developer ID build once from Finder. Subsequent releases use the signed helper’s one-click updater.
+- One-click updating depends on the configured controller advertising a suitable macOS release and its digest. The configured HTTPS controller is the trusted source. Builds 5 and 6 only accept ad-hoc successors. Their users install the first publisher-signed build once using the `.pkg`. Subsequent menu updates use the controller’s verified DMG.
 - The standard-user workflow assumes macOS policy allows the helper to run and the user can write to their own Applications folder. A move out of a protected location requires the user’s choice.
