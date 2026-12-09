@@ -301,7 +301,7 @@ func (tx *macUpdateTxn) rollback(ctx context.Context, reason error) error {
 	if err := restoreMacSSHBlock(tx.paths, r.OldBlock); err != nil {
 		return err
 	}
-	if err := writeHelperState(filepath.Join(tx.dir, "update-retry.json"), "Update failed. "+reason.Error()+". Choose Retry to try again."); err != nil {
+	if err := writeHelperState(filepath.Join(tx.dir, "update-retry.json"), "Update failed. "+reason.Error()+". Choose Retry Update to try again."); err != nil {
 		return err
 	}
 	if err := tx.ops.start(ctx, r.Original); err != nil {

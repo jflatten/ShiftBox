@@ -25,10 +25,30 @@ void shiftbox_auth_stop(void);
 static ShiftBoxMenu *activeMenu;
 static uintptr_t activeConfirmation;
 
-static NSMenuItem *addRow(NSMenu *menu, NSString *title) {
+// Static rows carry information, so draw them using primary text and full-color
+// status lights even though they have no menu command to activate.
+static void addRow(NSMenu *menu, NSString *title, NSImageName light) {
+    NSTextField *label = [NSTextField labelWithString:title];
+    label.font = [NSFont menuFontOfSize:0];
+    label.textColor = NSColor.labelColor;
+    [label setAccessibilityElement:NO];
+    NSStackView *view = [NSStackView stackViewWithViews:@[label]];
+    if (light) {
+        NSImageView *image = [NSImageView imageViewWithImage:[NSImage imageNamed:light]];
+        [image setAccessibilityElement:NO];
+        [view insertArrangedSubview:image atIndex:0];
+    }
+    view.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    view.alignment = NSLayoutAttributeCenterY;
+    view.spacing = 5;
+    view.edgeInsets = NSEdgeInsetsMake(3, 14, 3, 14);
+    [view setFrameSize:view.fittingSize];
+    [view setAccessibilityElement:YES];
+    [view setAccessibilityRole:NSAccessibilityStaticTextRole];
+    [view setAccessibilityLabel:title];
     NSMenuItem *row = [menu addItemWithTitle:title action:nil keyEquivalent:@""];
     row.enabled = NO;
-    return row;
+    row.view = view;
 }
 
 static NSMenuItem *addAction(NSMenu *menu, NSString *title, SEL selector, id target) {
@@ -93,32 +113,60 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     NSDictionary *s = self.snapshot;
     [menu removeAllItems];
     NSString *origin = [s[@"Origin"] length] ? s[@"Origin"] : @"Not configured";
-    addRow(menu, [NSString stringWithFormat:@"Controller: %@", origin]);
+    addRow(menu, [NSString stringWithFormat:@"Controller: %@", origin], nil);
     NSString *connection = [s[@"Connection"] length] ? s[@"Connection"] : @"Unknown";
     NSString *pairing = [s[@"Pairing"] length] ? s[@"Pairing"] : @"Unpaired";
-    addRow(menu, [NSString stringWithFormat:@"%@ · %@", connection, pairing]);
-    NSString *controller = [s[@"ControllerVersion"] length] ? s[@"ControllerVersion"] : @"Unavailable";
-    if ([s[@"LastSeenLabel"] length]) {
-        controller = [NSString stringWithFormat:@"%@ (last seen %@)", controller, s[@"LastSeenLabel"]];
-    }
-    NSString *helper = [s[@"HelperVersion"] length] ? s[@"HelperVersion"] : @"Unavailable";
-    addRow(menu, [NSString stringWithFormat:@"Controller version: %@", controller]);
-    addRow(menu, [NSString stringWithFormat:@"Helper version: %@", helper]);
-    addRow(menu, [s[@"Compatibility"] length] ? s[@"Compatibility"] : @"Compatibility unknown");
-    if ([s[@"StartupStatus"] length]) addRow(menu, s[@"StartupStatus"]);
-    if ([s[@"Detail"] length]) addRow(menu, s[@"Detail"]);
-    if ([s[@"UpdateStatus"] length]) addRow(menu, s[@"UpdateStatus"]);
+    NSImageName connectionLight = NSImageNameStatusPartiallyAvailable;
+    if ([connection isEqualToString:@"Connected"]) connectionLight = NSImageNameStatusAvailable;
+    else if ([connection isEqualToString:@"Offline"] || [connection isEqualToString:@"Unavailable"]) connectionLight = NSImageNameStatusUnavailable;
+    NSImageName pairingLight = NSImageNameStatusUnavailable;
+    if ([pairing isEqualToString:@"Paired"]) pairingLight = NSImageNameStatusAvailable;
+    else if ([pairing isEqualToString:@"Checking pairing"] || [pairing isEqualToString:@"Awaiting pairing approval"]) pairingLight = NSImageNameStatusPartiallyAvailable;
+    addRow(menu, [NSString stringWithFormat:@"Connection: %@", connection], connectionLight);
+    addRow(menu, [NSString stringWithFormat:@"Pairing: %@", pairing], pairingLight);
     [menu addItem:[NSMenuItem separatorItem]];
     BOOL pending = [pairing isEqualToString:@"Awaiting pairing approval"];
     addAction(menu, @"Change Controller…", @selector(change:), self).enabled = !pending;
     NSString *pairAction = [s[@"PairAction"] length] ? s[@"PairAction"] : @"Pair Helper…";
     addAction(menu, pairAction, @selector(pair:), self).enabled = !pending;
     BOOL retry = [s[@"RetryAvailable"] boolValue];
-    addAction(menu, retry ? @"Retry" : @"Update Helper", @selector(update:), self).enabled =
+    addAction(menu, retry ? @"Retry Update" : @"Update Helper", @selector(update:), self).enabled =
         retry || [s[@"UpdateAvailable"] boolValue];
     if ([s[@"LoginSettings"] boolValue]) {
         addAction(menu, @"Open Login Items Settings…", @selector(loginSettings:), self);
     }
+    [menu addItem:[NSMenuItem separatorItem]];
+    addAction(menu, @"About ShiftBox Helper", @selector(showAbout:), self);
+}
+
+// NSAlert wraps the detailed report and provides standard keyboard and VoiceOver navigation.
+- (NSAlert *)aboutAlert {
+    NSDictionary *s = self.snapshot;
+    NSString *controller = [s[@"ControllerVersion"] length] ? s[@"ControllerVersion"] : @"Unavailable";
+    if ([s[@"LastSeenLabel"] length]) {
+        controller = [NSString stringWithFormat:@"%@ (last seen %@)", controller, s[@"LastSeenLabel"]];
+    }
+    NSString *helper = [s[@"HelperVersion"] length] ? s[@"HelperVersion"] : @"Unavailable";
+    NSMutableArray *lines = [NSMutableArray arrayWithObjects:
+        [NSString stringWithFormat:@"Helper version: %@", helper],
+        [NSString stringWithFormat:@"Controller version: %@", controller],
+        [s[@"Compatibility"] length] ? s[@"Compatibility"] : @"Compatibility unknown", nil];
+    for (NSString *key in @[@"StartupStatus", @"Detail", @"UpdateStatus"]) {
+        if ([s[key] length]) [lines addObject:s[key]];
+    }
+    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+    alert.messageText = @"About ShiftBox Helper";
+    alert.informativeText = [lines componentsJoinedByString:@"\n\n"];
+    [alert addButtonWithTitle:@"OK"];
+    return alert;
+}
+
+- (void)showAbout:(id)sender {
+    if (self.confirming || self.inputAlert || shiftbox_auth_active()) return;
+    [self refresh];
+    self.confirming = YES;
+    runUserAlert([self aboutAlert]);
+    self.confirming = NO;
 }
 
 - (void)menuWillOpen:(NSMenu *)menu {

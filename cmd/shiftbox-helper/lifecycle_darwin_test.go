@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -208,4 +211,95 @@ func TestMacDuplicateRunnerLock(t *testing.T) {
 	if err := lockRunner(second); !lockBusy(err) {
 		t.Errorf("lockRunner(second) = %v, want busy", err)
 	}
+}
+
+// A paired Mac starts polling before its VPN route is available. A retry must
+// restore its aliases promptly and subsequent healthy polling must slow down.
+func TestMacControllerPollingAfterLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var online atomic.Bool
+		var attempts atomic.Int32
+		const slot = "paired-slot"
+		h := macHelper{
+			wakeRefreshed: make(chan struct{}, 1),
+			selected:      helperSelection{Origin: "https://controller.test", AccountID: "owner", KeychainSlot: slot, Generation: 1},
+			store: &memoryHelperStore{origin: slot, session: helperSession{
+				AccountID: "owner", Credential: strings.Repeat("A", 43), ExpiresAt: time.Now().Add(time.Hour),
+			}},
+			dataDir: t.TempDir(), paths: sshConfigFixture(t), now: time.Now,
+			client: &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != helperDiscoveryPath {
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
+				attempts.Add(1)
+				if !online.Load() {
+					return nil, &net.DNSError{Err: "test VPN route unavailable", Name: r.URL.Host}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"workspace","name":"Recovered"}]}`))}, nil
+			})},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go h.pollController(ctx)
+		synctest.Wait()
+		if got := h.menu.snapshot(); got.Connection != "Offline" || got.Pairing != "Paired" || attempts.Load() != 1 {
+			t.Fatalf("initial poll = %s/%s in %d attempts, want Offline/Paired in 1", got.Connection, got.Pairing, attempts.Load())
+		}
+		online.Store(true)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got := h.menu.snapshot(); got.Connection != "Connected" || got.Pairing != "Paired" || attempts.Load() != 2 {
+			t.Fatalf("poll after route recovery = %s/%s in %d attempts, want Connected/Paired in 2", got.Connection, got.Pairing, attempts.Load())
+		}
+		if got := readSSHConfigFixture(t, h.paths.ConfigFile); !strings.Contains(got, "Host shiftbox-recovered") {
+			t.Fatalf("config after recovery = %q, want workspace alias", got)
+		}
+		time.Sleep(29 * time.Second)
+		synctest.Wait()
+		if attempts.Load() != 2 {
+			t.Fatalf("discovery requests after 29s online = %d, want 2", attempts.Load())
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if attempts.Load() != 3 {
+			t.Errorf("discovery requests after 30s online = %d, want 3", attempts.Load())
+		}
+		// Wake can discover a missing VPN while the healthy timer still has
+		// 30 seconds left. The next retry must use the newly observed state.
+		online.Store(false)
+		h.action(ctx, "wake", "")
+		synctest.Wait()
+		if got := h.menu.snapshot().Connection; got != "Offline" {
+			t.Fatalf("connection on wake = %s, want Offline", got)
+		}
+		online.Store(true)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got := h.menu.snapshot().Connection; got != "Connected" || attempts.Load() != 5 {
+			t.Errorf("poll after wake route recovery = %s in %d attempts, want Connected in 5", got, attempts.Load())
+		}
+	})
+}
+
+// A black-holed VPN route can stall the TCP or DNS dial before any controller
+// response arrives. Bound that dial while preserving the full response timeout.
+func TestMacDiscoveryDialTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := http.DefaultTransport.(*http.Transport).Clone()
+		base.Proxy = nil
+		base.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(30 * time.Second):
+				return nil, errors.New("simulated TCP timeout")
+			}
+		}
+		client := helperHTTPClient(&http.Client{Transport: newMacDiscoveryTransport(base)})
+		start := time.Now()
+		_, err := client.Get("https://controller.test")
+		if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed != 3*time.Second || client.Timeout != 15*time.Second {
+			t.Errorf("unreachable discovery route returned %v after %s (response timeout %s), want dial timeout after 3s and 15s response timeout", err, elapsed, client.Timeout)
+		}
+	})
 }

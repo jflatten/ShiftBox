@@ -78,8 +78,8 @@ func (u *updateTestFixture) assertWorking(t *testing.T) {
 	if got := readSSHConfigFixture(t, u.txn.paths.ConfigFile); !strings.Contains(got, macUpdateExecutable(r.Original)) || !strings.Contains(got, "Host personal") {
 		t.Fatalf("restored aliases %q", got)
 	}
-	if len(u.starts) == 0 || u.starts[len(u.starts)-1] != r.Original || macUpdateRetry(u.txn.dir) == "" {
-		t.Fatalf("rollback registration %v or missing Retry", u.starts)
+	if len(u.starts) == 0 || u.starts[len(u.starts)-1] != r.Original || !strings.Contains(macUpdateRetry(u.txn.dir), "Retry Update") {
+		t.Fatalf("rollback registration %v or missing Retry Update action", u.starts)
 	}
 }
 

@@ -24,6 +24,7 @@ type macHelper struct {
 	updateRetry   bool
 	updateStatus  string
 	stopRunner    context.CancelFunc
+	wakeRefreshed chan struct{}
 	selected      helperSelection
 	paths         sshConfigPaths
 	dataDir       string
@@ -74,7 +75,7 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	if err != nil {
 		return err
 	}
-	h := &macHelper{selected: selection, paths: paths, dataDir: dir, store: nativeHelperStore{}, now: time.Now, authenticate: macWebAuthenticate}
+	h := &macHelper{selected: selection, paths: paths, dataDir: dir, store: nativeHelperStore{}, now: time.Now, authenticate: macWebAuthenticate, wakeRefreshed: make(chan struct{}, 1)}
 	h.readInstalledRelease()
 	h.setLoginStatus(supervised, notice)
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", helperBrowserAddress)
@@ -107,16 +108,7 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 		}); err != nil {
 			return
 		}
-		ticker := time.NewTicker(helperPollInterval)
-		defer ticker.Stop()
-		for {
-			h.refresh(ctx)
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
+		h.pollController(ctx)
 	}()
 	return runMacHelperUI(ctx, &h.menu, h.action, func() {
 		close(menuReady)
@@ -127,6 +119,39 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 			publishMacUpdateReadiness(exe, dir, paths)
 		}
 	})
+}
+
+// Discovery needs to notice a VPN coming online even when the previous route
+// silently dropped packets. A short DNS/TCP deadline leaves the normal response
+// timeout and the transport's proxy, TLS and keep-alive settings in place.
+var macDiscoveryClient = &http.Client{Transport: newMacDiscoveryTransport(http.DefaultTransport.(*http.Transport))}
+
+func newMacDiscoveryTransport(base *http.Transport) *http.Transport {
+	transport := base.Clone()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return base.DialContext(dialCtx, network, addr)
+	}
+	return transport
+}
+
+func (h *macHelper) pollController(ctx context.Context) {
+	h.refresh(ctx)
+	for ctx.Err() == nil {
+		delay := helperPollInterval
+		if h.menu.snapshot().Connection == "Offline" {
+			delay = 2 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.wakeRefreshed:
+			// Wake already refreshed discovery. Use its result to reset the interval.
+		case <-time.After(delay):
+			h.refresh(ctx)
+		}
+	}
 }
 
 func (h *macHelper) setLoginStatus(supervised bool, notice error) {
@@ -218,7 +243,11 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 		}
 		h.selected = sel
 	}
-	err = syncHelperAliases(ctx, h.client, h.paths, sel.Origin, session, h.now)
+	discoveryClient := h.client
+	if discoveryClient == nil {
+		discoveryClient = macDiscoveryClient
+	}
+	err = syncHelperAliases(ctx, discoveryClient, h.paths, sel.Origin, session, h.now)
 	if errors.Is(err, errSSHSignInRequired) {
 		if !session.validAt(h.now()) {
 			o.Pairing = "Pairing expired"
@@ -228,7 +257,7 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 		// metadata distinguishes a restricted account from revoked pairing.
 		o.Connection = "Connected"
 		o.Pairing = "Pairing revoked"
-		h.refreshRelease(ctx, sel, session, &o)
+		h.refreshRelease(ctx, discoveryClient, sel, session, &o)
 		switch h.releaseReport.Status {
 		case http.StatusForbidden, http.StatusOK:
 			o.Pairing = "Paired"
@@ -249,7 +278,7 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	} else {
 		o.Connection = "Connected"
 	}
-	h.refreshRelease(ctx, sel, session, &o)
+	h.refreshRelease(ctx, discoveryClient, sel, session, &o)
 }
 
 func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string) {
@@ -263,6 +292,10 @@ func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string
 	}
 	if cmd == "wake" {
 		h.refresh(ctx)
+		select {
+		case h.wakeRefreshed <- struct{}{}:
+		default:
+		}
 		return
 	}
 	if cmd == "login-settings" {

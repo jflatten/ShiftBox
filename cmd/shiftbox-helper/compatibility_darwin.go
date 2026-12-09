@@ -23,8 +23,8 @@ func (h *macHelper) readInstalledRelease() {
 
 // refreshRelease reports native metadata separately from SSH discovery. A
 // controller can offer a remedy even when it cannot service this protocol.
-func (h *macHelper) refreshRelease(ctx context.Context, sel helperSelection, session helperSession, o *helperMenuObservation) {
-	report := checkHelperRelease(ctx, h.client, sel.Origin, session, h.now, h.installInfo)
+func (h *macHelper) refreshRelease(ctx context.Context, client *http.Client, sel helperSelection, session helperSession, o *helperMenuObservation) {
+	report := checkHelperRelease(ctx, client, sel.Origin, session, h.now, h.installInfo)
 	h.releaseReport = report
 	o.Compatibility = report.Compatibility
 	o.UpdateAvailable = report.Offer != nil

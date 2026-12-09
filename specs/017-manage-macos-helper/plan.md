@@ -6,7 +6,7 @@
 
 ## Summary
 
-Make the existing helper a quiet menu bar app for the signed-in Mac user. The menu shows connection, pairing, both release versions and the action the user can take. Keep connection and account approval in the existing ShiftBox controller. Add a per-user launch agent for crash recovery, a recoverable change of controller, and one-click installation of a verified package served by the configured controller.
+Make the existing helper a quiet menu bar app for the signed-in Mac user. The menu shows the controller URL, labeled connection and pairing lights, and available actions. **About ShiftBox Helper** shows versions, compatibility, login status and diagnostic details. Keep connection and account approval in the existing ShiftBox controller. Add a per-user launch agent for crash recovery, a recoverable change of controller, and one-click installation of a verified package served by the configured controller.
 
 Apple’s guidance informs three visible choices. Put status and commands in one shallow native menu, preserve keyboard and assistive access, and keep background recovery from taking focus. A user enters a URL for a portable first pairing or when changing controllers and confirms disconnection only when a switch would interrupt work. [Designing for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos.md) · [Native interaction contract](contracts/macos-menu-and-lifecycle.md)
 
@@ -18,7 +18,7 @@ Apple’s guidance informs three visible choices. Put status and commands in one
 | Dependencies | Use AuthenticationServices, pkgbuild and productbuild alongside AppKit, ServiceManagement, Security, launchd, the current Go HTTP client, SSH proxy, Keychain store, disk-image tools and existing native packaging. A transient update-worker mode of the existing executable can restore a failed replacement. |
 | Local state | One active origin/account per macOS user. Keep secrets in login Keychain, nonsecret selection and recovery records in the existing private helper data directory, and SSH aliases/pins in the current managed scope. |
 | Controller integration | Two read-only helper-authenticated endpoints deliver build/compatibility information and a fixed DMG. Reuse the existing authorization and private asset boundary. Extend the packaging handoff to carry verified metadata. Existing PostgreSQL and SQLite schemas suffice. |
-| Interaction and responsiveness | Read status from a local immutable snapshot when the menu opens. Bounded refresh and retry on login, wake and connectivity recovery. No network wait on the UI thread. An ordinary update needs one initiating click. |
+| Interaction and responsiveness | Read status from a local immutable snapshot when the menu opens. Refresh on login and wake. Retry promptly while offline, then return to the normal polling interval after recovery. No network wait on the UI thread. An ordinary update needs one initiating click. |
 | Supported scope | One active controller per signed-in Mac user. Qualify only the OS and architecture combinations declared by the package. The controller still authorizes pairing. Windows and older helpers retain the loopback flow. The guest protocol and AWS topology are unchanged. |
 | Tests and evidence | Commented Go tests first, race and fault-injection tests, real package and embedded asset checks, existing browser/Windows regression checks, and signed-in Mac acceptance with distinct notarized Developer ID builds. [Validation guide](quickstart.md) |
 
