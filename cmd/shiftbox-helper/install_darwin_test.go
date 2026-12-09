@@ -222,7 +222,7 @@ func TestMacConcurrentLoginRepair(t *testing.T) {
 	entered, finish := make(chan struct{}), make(chan struct{})
 	result := make(chan error, 2)
 	open := func() {
-		result <- withMacRegistrationLock(app, func() error {
+		result <- withMacRegistrationLock(t.Context(), app, func() error {
 			return startInstalledMacAgent(func() error { return nil }, func() error {
 				if !ready.Load() {
 					return missing
@@ -269,9 +269,25 @@ func TestMacConcurrentLoginRepair(t *testing.T) {
 // nor a standalone executable should be allowed to register a temporary job
 // or unregister the real installation during relocation.
 func TestUpdateRegistrationRequiresInstalledBundle(t *testing.T) {
-	for _, mode := range []string{"mac-update-register", "mac-update-register-move"} {
+	for _, mode := range []string{"mac-update-register", "mac-update-register-move", "mac-update-after-pkg"} {
 		if err := runMacUpdateMaintenance(t.Context(), mode); !errors.Is(err, errMacUninstalledRegistration) {
 			t.Errorf("runMacUpdateMaintenance(%q) outside installed app = %v, want refused registration", mode, err)
 		}
+	}
+}
+
+// Installer must return a bounded failure while another opener holds the registration lock.
+func TestMacPackageRegistrationLockTimeout(t *testing.T) {
+	app := t.TempDir()
+	err := withMacRegistrationLock(t.Context(), app, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel()
+		return withMacRegistrationLock(ctx, app, func() error {
+			t.Fatal("blocked installer entered the registration lock")
+			return nil
+		})
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("contended registration lock = %v, want timeout", err)
 	}
 }

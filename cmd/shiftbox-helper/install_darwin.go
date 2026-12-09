@@ -71,16 +71,9 @@ func ensureMacAgentStarted(ctx context.Context, app string, relocating bool) err
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
 	service := domain + "/com.shiftbox.local-helper"
-	checkOverride := func() error {
-		output, err := exec.CommandContext(ctx, "/bin/launchctl", "print-disabled", domain).Output()
-		if err != nil {
-			return err
-		}
-		return checkMacLoginOverride(string(output))
-	}
-	return withMacRegistrationLock(app, func() error {
+	return withMacRegistrationLock(ctx, app, func() error {
 		if relocating {
-			if err := checkOverride(); err != nil {
+			if err := readMacLoginOverride(ctx, domain); err != nil {
 				return err
 			}
 			if err := unregisterMacUpdateLogin(); err != nil {
@@ -98,7 +91,7 @@ func ensureMacAgentStarted(ctx context.Context, app string, relocating bool) err
 				return exec.CommandContext(ctx, "/bin/launchctl", "print", service).Output()
 			})
 		}, func() error {
-			if err := checkOverride(); err != nil {
+			if err := readMacLoginOverride(ctx, domain); err != nil {
 				return err
 			}
 			return repairMacLoginRegistration()
@@ -106,10 +99,39 @@ func ensureMacAgentStarted(ctx context.Context, app string, relocating bool) err
 	})
 }
 
-// A successful kickstart can leave xpcproxy waiting to spawn the app. Only the
-// installed executable confirms startup. A stale registration instead leaves
-// launchd reporting a spawn failure with EX_CONFIG.
+type macAgentJob struct {
+	pid, build  int
+	spawnFailed bool
+}
+
+func parseMacAgentJob(output []byte) macAgentJob {
+	var job macAgentJob
+	var spawnFailed, registrationError bool
+	for line := range strings.SplitSeq(string(output), "\n") {
+		switch {
+		case strings.HasPrefix(line, "\tpid = "):
+			job.pid, _ = strconv.Atoi(strings.TrimPrefix(line, "\tpid = "))
+		case strings.HasPrefix(line, "\tparent bundle version = "):
+			job.build, _ = strconv.Atoi(strings.TrimPrefix(line, "\tparent bundle version = "))
+		case line == "\tjob state = spawn failed":
+			spawnFailed = true
+		case line == "\tlast exit code = 78: EX_CONFIG", line == "\tlast exit code = 78", line == "\tlast exit reason = OS_REASON_CODESIGNING":
+			registrationError = true
+		}
+	}
+	job.spawnFailed = spawnFailed && registrationError
+	return job
+}
+
+// A successful kickstart can leave xpcproxy waiting to spawn the app.
+// Confirm the installed executable before treating the job as running.
 func waitMacAgentProcess(ctx context.Context, executable string, printJob func(context.Context) ([]byte, error)) error {
+	return waitMacAgent(ctx, printJob, func(job macAgentJob) bool {
+		return job.pid > 0 && macPIDHasExecutable(job.pid, executable)
+	})
+}
+
+func waitMacAgent(ctx context.Context, printJob func(context.Context) ([]byte, error), ready func(macAgentJob) bool) error {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -117,22 +139,11 @@ func waitMacAgentProcess(ctx context.Context, executable string, printJob func(c
 		if err != nil {
 			return err
 		}
-		var pid int
-		var spawnFailed, configError bool
-		for line := range strings.SplitSeq(string(output), "\n") {
-			switch {
-			case strings.HasPrefix(line, "\tpid = "):
-				pid, _ = strconv.Atoi(strings.TrimPrefix(line, "\tpid = "))
-			case line == "\tjob state = spawn failed":
-				spawnFailed = true
-			case line == "\tlast exit code = 78: EX_CONFIG", line == "\tlast exit code = 78":
-				configError = true
-			}
-		}
-		if pid > 0 && macPIDHasExecutable(pid, executable) {
+		job := parseMacAgentJob(output)
+		if ready(job) {
 			return nil
 		}
-		if spawnFailed && configError {
+		if job.spawnFailed {
 			return errMacAgentSpawnFailed
 		}
 		select {
@@ -143,15 +154,23 @@ func waitMacAgentProcess(ctx context.Context, executable string, printJob func(c
 	}
 }
 
+func readMacLoginOverride(ctx context.Context, domain string) error {
+	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print-disabled", domain).Output()
+	if err != nil {
+		return err
+	}
+	return checkMacLoginOverride(string(output))
+}
+
 // Serialize explicit opens of the same installed bundle. Another opener must
 // observe the repaired job before deciding whether to unregister it.
-func withMacRegistrationLock(app string, start func() error) error {
+func withMacRegistrationLock(ctx context.Context, app string, start func() error) error {
 	dir, err := os.Open(app)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+	if err := waitMacLock(ctx, dir, unix.LOCK_EX); err != nil {
 		return err
 	}
 	return start()

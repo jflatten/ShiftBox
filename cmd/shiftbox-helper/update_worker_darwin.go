@@ -141,6 +141,8 @@ func runMacUpdateMaintenance(ctx context.Context, mode string) error {
 		return err
 	}
 	switch mode {
+	case "mac-update-after-pkg":
+		return startInstalledMacPackage(ctx, exe, dir)
 	case "mac-update-register", "mac-update-register-move":
 		return ensureMacAgentStarted(ctx, macUpdateApp(exe), mode == "mac-update-register-move")
 	case "mac-update-handoff":

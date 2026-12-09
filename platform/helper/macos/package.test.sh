@@ -149,6 +149,52 @@ protocol=$(plutil -extract ShiftBoxHelperProtocol raw "$packaging/Info.plist")
 test "$build" -gt 1
 test "$protocol" -gt 0
 check_agent "$packaging/com.shiftbox.local-helper.plist"
+
+# Exercise the installed script without contacting a real login item. Simulate
+# launchctl's missing-GUI result and its same-user execution of the maintenance command.
+probe_home="$tmp/home with spaces"
+probe_apps="$probe_home/Applications"
+probe_bin="$probe_apps/ShiftBox Local Helper.app/Contents/MacOS"
+mkdir -p "$probe_bin"
+cat > "$probe_bin/shiftbox-helper" <<'PROBE'
+#!/bin/sh
+set -eu
+test "$#" = 1 && test "$1" = mac-update-after-pkg
+/usr/bin/id -u > "$HOME/called"
+exit "${PROBE_EXIT:-0}"
+PROBE
+cat > "$tmp/launchctl" <<'PROBE'
+#!/bin/sh
+set -eu
+case "$1" in
+    print)
+        test "$2" = "gui/$(id -u)" || exit 113
+        exit "${DOMAIN_STATUS:-0}" ;;
+    asuser)
+        test "$2" = "$(id -u)"
+        shift 2
+        exec "$@" ;;
+    *) exit 1 ;;
+esac
+PROBE
+chmod 700 "$probe_bin/shiftbox-helper" "$tmp/launchctl"
+sed "s|/bin/launchctl|$tmp/launchctl|g" "$packaging/scripts/postinstall" > "$tmp/postinstall"
+# A user without a graphical session has no menu process to replace.
+HOME="$probe_home" DOMAIN_STATUS=112 sh "$tmp/postinstall" fake.pkg "$probe_apps" / /
+test ! -e "$probe_home/called"
+# An interrupted upgrade may have removed the original job. Pass control to
+# the installed helper even then, and propagate a failed restart to Installer.
+HOME="$probe_home" sh "$tmp/postinstall" fake.pkg "$probe_apps" / /
+test "$(cat "$probe_home/called")" = "$(id -u)"
+if HOME="$probe_home" PROBE_EXIT=17 sh "$tmp/postinstall" fake.pkg "$probe_apps" / /; then
+    echo 'Installer accepted a failed upgrade handoff.' >&2; exit 1
+else
+    test "$?" = 17
+fi
+# A package invoked with another installation target must never run that home's code.
+if HOME="$tmp/other-user" sh "$tmp/postinstall" fake.pkg "$probe_apps" / /; then
+    echo 'Installer accepted a mismatched home target.' >&2; exit 1
+fi
 sh "$packaging/package.sh" --adhoc-fixture "$origin" "$tmp"
 mount_installer() {
     image="$1/ShiftBox-Local-Helper.dmg"
@@ -176,7 +222,10 @@ mount_installer() {
     test "$(xmllint --xpath 'string(/pkg-info/@install-location)' "$component/PackageInfo")" = /Applications
     test "$(xmllint --xpath 'string(/pkg-info/@relocatable)' "$component/PackageInfo")" = false
     test "$(xmllint --xpath 'string(/pkg-info/upgrade-bundle/bundle/@id)' "$component/PackageInfo")" = com.shiftbox.local-helper
-    test ! -e "$component/Scripts"
+    # Both PKGs must carry the executable handoff that Installer runs after copying the new app.
+    test "$(xmllint --xpath 'string(/pkg-info/scripts/postinstall/@file)' "$component/PackageInfo")" = ./postinstall
+    test -x "$component/Scripts/postinstall"
+    cmp "$packaging/scripts/postinstall" "$component/Scripts/postinstall"
     test "$(ls -A "$component/Payload")" = 'ShiftBox Local Helper.app'
     diff -qr "$component/Payload/ShiftBox Local Helper.app" "$mount/ShiftBox Local Helper.app"
     codesign --verify --all-architectures --deep --strict "$component/Payload/ShiftBox Local Helper.app"

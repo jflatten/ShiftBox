@@ -13,6 +13,8 @@ void shiftbox_cancel_auth(uintptr_t handle);
 int32_t shiftbox_keychain_read(const char *origin, void **value, size_t *length);
 int32_t shiftbox_keychain_add_slot(const char *slot, const void *value, size_t length);
 int shiftbox_unregister_login(void);
+int shiftbox_pid_maps_executable(int pid, const char *expected);
+int shiftbox_pid_bundle(int pid, const char *expected);
 int shiftbox_pid_executable(int pid, const char *expected);
 int32_t shiftbox_keychain_save(const char *origin, const void *value, size_t length);
 int32_t shiftbox_keychain_remove(const char *origin);
@@ -182,6 +184,18 @@ func macPIDHasExecutable(pid int, path string) bool {
 	target := C.CString(path)
 	defer C.free(unsafe.Pointer(target))
 	return C.shiftbox_pid_executable(C.int(pid), target) != 0
+}
+
+func macPIDMapsExecutable(pid int, path string) bool {
+	target := C.CString(path)
+	defer C.free(unsafe.Pointer(target))
+	return C.shiftbox_pid_maps_executable(C.int(pid), target) != 0
+}
+
+func macPIDHasBundle(pid int, path string) bool {
+	target := C.CString(path)
+	defer C.free(unsafe.Pointer(target))
+	return C.shiftbox_pid_bundle(C.int(pid), target) != 0
 }
 
 func removeMacUpdateSlot(slot string) error {

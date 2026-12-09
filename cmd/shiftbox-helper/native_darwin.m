@@ -7,6 +7,8 @@
 
 #include <stdint.h>
 #include <libproc.h>
+#include <mach/vm_prot.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -222,6 +224,35 @@ int shiftbox_unregister_login(void) {
             return [agent unregisterAndReturnError:NULL] ? 0 : 1;
         }
         return 1;
+    }
+}
+
+// A newly copied bundle can have the same executable path and release label.
+// Match its on-disk identity against the running process's mapped Mach-O text.
+int shiftbox_pid_maps_executable(int pid, const char *expected) {
+    struct stat file;
+    if (stat(expected, &file) != 0) return 0;
+    struct proc_regionwithpathinfo region;
+    uint64_t address = 0;
+    while (proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, address, &region, sizeof(region)) == sizeof(region)) {
+        struct vinfo_stat *mapped = &region.prp_vip.vip_vi.vi_stat;
+        if ((region.prp_prinfo.pri_protection & VM_PROT_EXECUTE) && mapped->vst_ino != 0) {
+            // The main Mach-O image precedes the shared cache and other libraries.
+            return mapped->vst_ino == file.st_ino && mapped->vst_dev == (uint32_t)file.st_dev;
+        }
+        uint64_t next = region.prp_prinfo.pri_address + region.prp_prinfo.pri_size;
+        if (next <= address) break;
+        address = next;
+    }
+    return 0;
+}
+
+// Installer may unlink the old executable before the postinstall hook runs.
+// LaunchServices records the bundle URL when the menu application starts.
+int shiftbox_pid_bundle(int pid, const char *expected) {
+    @autoreleasepool {
+        NSURL *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleURL;
+        return bundle.isFileURL && [bundle.path isEqualToString:[NSString stringWithUTF8String:expected]];
     }
 }
 

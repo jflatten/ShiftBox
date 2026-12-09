@@ -180,7 +180,7 @@ codesign --verify --all-architectures --deep --strict "$app"
 component=ShiftBoxHelper.pkg
 pkgbuild --analyze --root "$volume" "$stage/components.plist"
 plutil -replace 0.BundleIsRelocatable -bool false "$stage/components.plist"
-pkgbuild --root "$volume" --component-plist "$stage/components.plist" --install-location /Applications \
+pkgbuild --root "$volume" --scripts "$packaging/scripts" --component-plist "$stage/components.plist" --install-location /Applications \
     --identifier com.shiftbox.local-helper.pkg --version "$build" "$stage/$component" >&2
 host_archs=$(lipo -archs "$contents/MacOS/shiftbox-helper" | tr ' ' ',')
 cat > "$stage/Distribution.xml" <<XML

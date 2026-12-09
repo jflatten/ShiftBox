@@ -176,3 +176,10 @@ Write the commented tests T055–T057 first. These three tasks can run in parall
 
 - [X] T063 [P] Test and shorten the macOS helper's offline retry interval so it promptly detects restoration of a private controller route after login. Keep healthy polling and unattended login behavior intact.
 - [X] T064 [P] Test and implement the compact native menu with the controller origin and independently labeled connection and pairing stoplights. Move version, compatibility, startup and diagnostic text into an accessible About ShiftBox Helper modal and preserve the existing management actions.
+
+## Repeat PKG installation over a running login helper
+
+- [X] T065 [P] Test and package an installer hook that hands a repeat installation to the newly installed helper in the installing user's GUI session. Preserve quiet first installation and disabled login items.
+- [X] T066 [P] Test and implement a native package-upgrade command that refreshes the running helper's registration and verifies that the new version starts. Keep pairing and independent workspace sessions intact.
+- [ ] T067 Build the next test PKG and deploy it to the test controller. Verify the exact package and record the build 8 upgrade walkthrough.
+- [ ] T068 [P] Exercise the upgrade with an isolated Mac login service and Apple Installer where possible. Verify the old process is replaced and the new process starts before Installer reports success. Preserve the tester’s build 8 installation for the live walkthrough.
