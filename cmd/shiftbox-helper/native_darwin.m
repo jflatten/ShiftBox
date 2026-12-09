@@ -161,35 +161,10 @@ void shiftbox_install_guide(const char *directory) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-        alert.messageText = @"Install ShiftBox Local Helper with Finder";
-        alert.informativeText = [NSString stringWithFormat:@"In Finder, drag ShiftBox Local Helper from the disk image into %@. Create the Applications folder in your home folder if needed. Eject the disk image, then open the app from Applications.", [NSString stringWithUTF8String:directory]];
+        alert.messageText = @"Install ShiftBox Local Helper";
+        alert.informativeText = [NSString stringWithFormat:@"Download the macOS installer package from your ShiftBox controller, complete Installer, then open ShiftBox Local Helper from %@.", [NSString stringWithUTF8String:directory]];
         [alert addButtonWithTitle:@"OK"];
         [NSApp activateIgnoringOtherApps:YES];
-        [alert runModal];
-    }
-}
-
-int shiftbox_offer_install(const char *destination) {
-    @autoreleasepool {
-        [NSApplication sharedApplication];
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"Upgrade your previous ShiftBox Local Helper?";
-        alert.informativeText = [NSString stringWithFormat:@"Replace the previous helper at %@ and open the updated app.",
-                                 [NSString stringWithUTF8String:destination]];
-        [alert addButtonWithTitle:@"Upgrade"];
-        [[alert addButtonWithTitle:@"Cancel"] setKeyEquivalent:@"\e"];
-        [NSApp activateIgnoringOtherApps:YES];
-        return [alert runModal] == NSAlertFirstButtonReturn;
-    }
-}
-
-void shiftbox_show_install_error(const char *message) {
-    @autoreleasepool {
-        [NSApplication sharedApplication];
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"ShiftBox could not start the installed helper";
-        alert.informativeText = [NSString stringWithUTF8String:message];
-        [alert addButtonWithTitle:@"OK"];
         [alert runModal];
     }
 }
@@ -253,4 +228,98 @@ int shiftbox_unregister_login(void) {
 int shiftbox_pid_executable(int pid, const char *expected) {
     char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
     return proc_pidpath(pid, path, sizeof(path)) > 0 && strcmp(path, expected) == 0;
+}
+
+#import <AuthenticationServices/AuthenticationServices.h>
+extern void shiftboxAuthCompleted(uintptr_t request, char *callback, int status);
+
+@interface ShiftBoxAuthentication : NSObject <ASWebAuthenticationPresentationContextProviding>
+@property(nonatomic, retain) ASWebAuthenticationSession *authSession;
+@property(nonatomic, retain) NSPanel *authWindow;
+@property(nonatomic) uintptr_t authRequest;
+@end
+
+@implementation ShiftBoxAuthentication
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session {
+    return self.authWindow;
+}
+
+- (void)dealloc {
+    [_authSession release];
+    [_authWindow release];
+    [super dealloc];
+}
+@end
+
+static ShiftBoxAuthentication *activeAuth;
+// AppKit and AuthenticationServices state is owned exclusively by the main queue.
+static void endAuth(BOOL cancel) {
+    activeAuth.authRequest = 0;
+    if (cancel) [activeAuth.authSession cancel];
+    activeAuth.authSession = nil;
+    [activeAuth.authWindow close];
+    [activeAuth release];
+    activeAuth = nil;
+}
+
+int shiftbox_begin_auth(uintptr_t request, const char *target) {
+    __block BOOL started = NO;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        if (!NSApp.running || activeAuth) return;
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:target]];
+        if (!url) return;
+        NSPanel *panel = [[[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 360, 70)
+            styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO] autorelease];
+        panel.title = @"Pair ShiftBox Local Helper";
+        panel.releasedWhenClosed = NO;
+        panel.hidesOnDeactivate = NO;
+        NSTextField *label = [NSTextField labelWithString:@"Approve pairing in the sign-in window."];
+        label.frame = NSMakeRect(20, 22, 320, 24);
+        [panel.contentView addSubview:label];
+        activeAuth = [[ShiftBoxAuthentication alloc] init];
+        activeAuth.authWindow = panel;
+        // The scheme-based initializer supports all supported versions, including macOS 13.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        ASWebAuthenticationSession *session = [[[ASWebAuthenticationSession alloc]
+            initWithURL:url callbackURLScheme:@"com.shiftbox.local-helper"
+            completionHandler:^(NSURL *callback, NSError *error) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (activeAuth.authRequest != request) return;
+                    int status = 0;
+                    if (error || !callback) status = [error.domain isEqualToString:ASWebAuthenticationSessionErrorDomain] &&
+                        error.code == ASWebAuthenticationSessionErrorCodeCanceledLogin ? 1 : 2;
+                    endAuth(NO);
+                    shiftboxAuthCompleted(request, (char *)callback.absoluteString.UTF8String, status);
+                });
+            }] autorelease];
+#pragma clang diagnostic pop
+        activeAuth.authRequest = request;
+        activeAuth.authSession = session;
+        session.presentationContextProvider = activeAuth;
+        [panel center];
+        [NSApp activateIgnoringOtherApps:YES];
+        [panel makeKeyAndOrderFront:nil];
+        started = [session start];
+        if (!started) endAuth(NO);
+    });
+    return started;
+}
+
+void shiftbox_cancel_auth(uintptr_t request) {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        if (activeAuth.authRequest == request) endAuth(YES);
+    });
+}
+
+int shiftbox_auth_active(void) {
+    return activeAuth != nil;
+}
+
+void shiftbox_auth_stop(void) {
+    uintptr_t request = activeAuth.authRequest;
+    if (request) {
+        endAuth(YES);
+        shiftboxAuthCompleted(request, NULL, 1);
+    }
 }

@@ -24,13 +24,15 @@ jobs:
       github.repository == 'jflatten/ShiftBox' && github.repository_id == '1457179716' &&
       github.ref == 'refs/heads/main' && github.actor_id == '11561330' &&
       github.triggering_actor == 'jflatten'
-    runs-on: macos-15
+    runs-on: ${{ vars.SHIFTBOX_MAC_SIGNING_RUNNER || 'macos-15' }}
     environment: aws-testing
     timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
     outputs:
+      installer_version: ${{ steps.installer.outputs.version }}
+      installer_sha256: ${{ steps.installer.outputs.sha256 }}
       descriptor_version: ${{ steps.descriptor.outputs.version }}
       descriptor_sha256: ${{ steps.descriptor.outputs.sha256 }}
       helper_sha256: ${{ steps.stage.outputs.sha256 }}
@@ -46,6 +48,11 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Build the portable macOS helper from this commit
+        env:
+          SHIFTBOX_MAC_TEAM_ID: ${{ vars.SHIFTBOX_MAC_TEAM_ID }}
+          SHIFTBOX_MAC_SIGNING_IDENTITY: ${{ vars.SHIFTBOX_MAC_SIGNING_IDENTITY }}
+          SHIFTBOX_MAC_INSTALLER_IDENTITY: ${{ vars.SHIFTBOX_MAC_INSTALLER_IDENTITY }}
+          SHIFTBOX_MAC_NOTARY_PROFILE: ${{ vars.SHIFTBOX_MAC_NOTARY_PROFILE }}
         run: sh platform/helper/macos/package.sh --portable "$RUNNER_TEMP/shiftbox-helper"
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
@@ -56,6 +63,10 @@ jobs:
       - name: Store the helper in private S3
         id: stage
         run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper/ShiftBox-Local-Helper.dmg"
+
+      - name: Store the macOS installer in private S3
+        id: installer
+        run: bash platform/development/main-test.sh stage-helper "$RUNNER_TEMP/shiftbox-helper/ShiftBox-Local-Helper.pkg"
 
       - name: Store the matching macOS descriptor
         id: descriptor
@@ -152,6 +163,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TEST_DESCRIPTOR_VERSION: ${{ needs.helper.outputs.descriptor_version }}
           TEST_DESCRIPTOR_SHA256: ${{ needs.helper.outputs.descriptor_sha256 }}
+          TEST_MACOS_INSTALLER_VERSION: ${{ needs.helper.outputs.installer_version }}
+          TEST_MACOS_INSTALLER_SHA256: ${{ needs.helper.outputs.installer_sha256 }}
           TEST_MACOS_VERSION: ${{ needs.helper.outputs.helper_version }}
           TEST_MACOS_SHA256: ${{ needs.helper.outputs.helper_sha256 }}
           TEST_WINDOWS_X64_VERSION: ${{ needs.windows-helper.outputs.x64_version }}

@@ -13,7 +13,7 @@ import (
 func TestMacKeychainQueryCannotPrompt(t *testing.T) {
 	probe := filepath.Join(t.TempDir(), "keychain-policy")
 	build := exec.Command("/usr/bin/clang", "testdata/keychain_policy.m", "-Wno-deprecated-declarations",
-		"-framework", "AppKit", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "ServiceManagement", "-o", probe)
+		"-framework", "AppKit", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "AuthenticationServices", "-framework", "ServiceManagement", "-o", probe)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build Keychain policy probe: %v, %s", err, output)
 	}

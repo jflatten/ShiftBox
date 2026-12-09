@@ -1,13 +1,15 @@
 //go:build darwin && cgo
 
 #import <AppKit/AppKit.h>
+int shiftbox_auth_active(void);
+void shiftbox_auth_stop(void);
 #import "_cgo_export.h"
 #include <stdlib.h>
 #include <string.h>
 
 // The Go coordinator owns the observations. AppKit owns the status item, its
 // tracking menu, and the short-lived panels opened by explicit user actions.
-@interface ShiftBoxMenu : NSObject <NSMenuDelegate, NSTextFieldDelegate>
+@interface ShiftBoxMenu : NSObject <NSMenuDelegate, NSTextFieldDelegate, NSApplicationDelegate>
 @property(nonatomic) uintptr_t handle;
 @property(nonatomic, retain) NSStatusItem *item;
 @property(nonatomic, retain) NSDictionary *snapshot;
@@ -62,6 +64,14 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
 
 @implementation ShiftBoxMenu
 
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
+    [self send:"explicit-open" argument:@""];
+    return NO;
+}
+
+// Only the completion handler of an active authentication session accepts callbacks.
+- (void)application:(NSApplication *)sender openURLs:(NSArray<NSURL *> *)urls {}
+
 - (void)refresh {
     char *json = shiftboxMenuSnapshot(self.handle);
     if (!json) return;
@@ -99,7 +109,7 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     if ([s[@"Detail"] length]) addRow(menu, s[@"Detail"]);
     if ([s[@"UpdateStatus"] length]) addRow(menu, s[@"UpdateStatus"]);
     [menu addItem:[NSMenuItem separatorItem]];
-    BOOL pending = [pairing isEqualToString:@"Awaiting browser approval"];
+    BOOL pending = [pairing isEqualToString:@"Awaiting pairing approval"];
     addAction(menu, @"Change Controller…", @selector(change:), self).enabled = !pending;
     NSString *pairAction = [s[@"PairAction"] length] ? s[@"PairAction"] : @"Pair Helper…";
     addAction(menu, pairAction, @selector(pair:), self).enabled = !pending;
@@ -206,6 +216,7 @@ int shiftbox_menu_run(uintptr_t handle) {
         installEditMenu();
         activeMenu = [[ShiftBoxMenu alloc] init];
         activeMenu.handle = handle;
+        app.delegate = activeMenu;
         activeMenu.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
         NSURL *url = [[NSBundle mainBundle] URLForResource:@"ShiftBoxMenuMark" withExtension:@"png"];
         NSImage *mark = url ? [[[NSImage alloc] initWithContentsOfURL:url] autorelease] : nil;
@@ -226,6 +237,7 @@ int shiftbox_menu_run(uintptr_t handle) {
         [events removeObserver:activeMenu];
         [[NSStatusBar systemStatusBar] removeStatusItem:activeMenu.item];
         menu.delegate = nil;
+        app.delegate = nil;
         [activeMenu release];
         activeMenu = nil;
         return 1;
@@ -242,6 +254,7 @@ void shiftbox_menu_stop(uintptr_t handle) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (activeMenu.handle != handle) return;
         if ([NSApp modalWindow]) [NSApp abortModal];
+        shiftbox_auth_stop();
         [NSApp stop:nil];
         [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
                                       modifierFlags:0 timestamp:0 windowNumber:0 context:nil
@@ -277,4 +290,27 @@ void shiftbox_menu_cancel_confirm(uintptr_t request) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (activeConfirmation == request) [NSApp abortModal];
     });
+}
+
+void shiftbox_first_connect(const char *origin) {
+    @autoreleasepool {
+        NSString *controller = [NSString stringWithUTF8String:origin];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!activeMenu || activeMenu.confirming || activeMenu.inputAlert || shiftbox_auth_active()) return;
+            activeMenu.confirming = YES;
+            NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+            alert.messageText = @"Connect ShiftBox Local Helper?";
+            alert.informativeText = controller.length
+                ? [NSString stringWithFormat:@"Sign in to %@ to connect this Mac to your workspaces.", controller]
+                : @"Choose your ShiftBox controller and sign in to connect this Mac to your workspaces.";
+            [alert addButtonWithTitle:@"Connect"];
+            [alert addButtonWithTitle:@"Later"].keyEquivalent = @"\033";
+            NSModalResponse response = runUserAlert(alert);
+            activeMenu.confirming = NO;
+            if (response == NSAlertFirstButtonReturn) {
+                if (controller.length) [activeMenu send:"pair" argument:controller];
+                else [activeMenu enterOriginFor:"pair"];
+            }
+        });
+    }
 }

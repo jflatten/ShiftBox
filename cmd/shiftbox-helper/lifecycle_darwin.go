@@ -30,7 +30,7 @@ type macHelper struct {
 	store         helperCredentialStore
 	client        *http.Client
 	now           func() time.Time
-	openBrowser   func(context.Context, string) error
+	authenticate  func(context.Context, string) (string, error)
 	menu          helperMenuState
 	startupStatus string
 	browserNotice string
@@ -49,7 +49,7 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	if exit, err := recoverMacUpdateAtStartup(ctx, exe, dir, paths); err != nil || exit {
 		return err
 	}
-	handedOff, notice := prepareMacHelperLaunch(ctx, exe, supervised)
+	handedOff, notice := prepareMacHelperLaunch(ctx, exe, supervised, showMacInstallGuide)
 	if handedOff {
 		return notice
 	}
@@ -62,6 +62,9 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	}
 	defer lock.Close()
 	if acquired, err := claimMacRunner(lock, supervised); !acquired {
+		if err == nil && !supervised {
+			return sendMacExplicitOpen(ctx, dir)
+		}
 		return err
 	}
 	if err := recoverMacSwitch(ctx, dir, paths, nativeHelperStore{}, time.Now); err != nil {
@@ -71,7 +74,7 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	if err != nil {
 		return err
 	}
-	h := &macHelper{selected: selection, paths: paths, dataDir: dir, store: nativeHelperStore{}, now: time.Now, openBrowser: openHelperBrowser}
+	h := &macHelper{selected: selection, paths: paths, dataDir: dir, store: nativeHelperStore{}, now: time.Now, authenticate: macWebAuthenticate}
 	h.readInstalledRelease()
 	h.setLoginStatus(supervised, notice)
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", helperBrowserAddress)
@@ -87,6 +90,13 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	h.updateStatus = macUpdateRetry(dir)
 	h.updateRetry = h.updateStatus != ""
 	defer cancel()
+	menuReady := make(chan struct{})
+	stopOpens, err := listenMacExplicitOpen(dir, menuReady, func() { h.firstOpen(showMacFirstConnect) })
+	if err != nil {
+		h.browserNotice = strings.TrimSpace(h.browserNotice + " Choose Pair Helper… in the menu to set up this Mac.")
+	} else {
+		defer stopOpens()
+	}
 	h.menu.publish(helperMenuObservation{Origin: selection.Origin, Pairing: "Checking pairing", HelperVersion: h.release, StartupStatus: h.startupStatus, Detail: h.browserNotice, LoginSettings: h.loginSettings})
 	go func() {
 		// Read the successor slot without interaction before letting ordinary
@@ -109,6 +119,10 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 		}
 	}()
 	return runMacHelperUI(ctx, &h.menu, h.action, func() {
+		close(menuReady)
+		if !supervised {
+			h.firstOpen(showMacFirstConnect)
+		}
 		if notice == nil && listener != nil {
 			publishMacUpdateReadiness(exe, dir, paths)
 		}
@@ -174,7 +188,7 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	defer func() {
 		h.applyUpdateStatus(&o)
 		if h.pairing {
-			o.Pairing = "Awaiting browser approval"
+			o.Pairing = "Awaiting pairing approval"
 		}
 		h.publishObservedMenu(o)
 	}()
@@ -184,7 +198,7 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	session, err := h.store.Load(sel.KeychainSlot)
 	if errors.Is(err, errMacKeychainAccess) {
 		o.Pairing = "Pairing required"
-		o.Detail = strings.TrimSpace(o.Detail + " ShiftBox could not access the saved pairing in Keychain. Choose Pair Helper… to connect through your browser.")
+		o.Detail = strings.TrimSpace(o.Detail + " ShiftBox could not access the saved pairing in Keychain. Choose Pair Helper… to open the sign-in window.")
 		return
 	}
 	if err != nil {
@@ -239,6 +253,10 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 }
 
 func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string) {
+	if cmd == "explicit-open" {
+		h.firstOpen(showMacFirstConnect)
+		return
+	}
 	if cmd == "update" {
 		h.updateFromMenu(ctx)
 		return
@@ -271,7 +289,7 @@ func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string
 	}
 	h.pairing = true
 	o := h.menu.snapshot().helperMenuObservation
-	o.Pairing = "Awaiting browser approval"
+	o.Pairing = "Awaiting pairing approval"
 	h.menu.publish(o)
 	h.mu.Unlock()
 
@@ -280,6 +298,8 @@ func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string
 	detail, err := h.pair(approval, previous, origin)
 	if errors.Is(err, context.Canceled) {
 		detail = "Pairing canceled."
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		detail = "Pairing expired. Choose Pair Helper… or Re-pair Helper… to try again."
 	} else if err != nil {
 		detail = fmt.Sprintf("Pairing failed: %v", err)
 	}
@@ -290,7 +310,7 @@ func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string
 }
 
 func (h *macHelper) pair(ctx context.Context, previous helperSelection, origin string) (string, error) {
-	session, err := pairWithController(ctx, h.client, origin, h.now, h.openBrowser)
+	session, err := pairMacManaged(ctx, h.client, origin, h.now, h.authenticate)
 	if err != nil {
 		return "", err
 	}

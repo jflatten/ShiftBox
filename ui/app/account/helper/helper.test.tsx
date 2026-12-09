@@ -43,7 +43,7 @@ function json(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body, headers: { get: () => "application/json" } } as unknown as Response;
 }
 
-// Opening the app inside the DMG can translocate it. Guide the user to copy it with Finder before launching.
+// The first-install download guides a standard user through Installer and deliberate first pairing.
 test('offers the internal macOS artifact to the signed-in account', async () => {
   restoreBrowser.push(browserProperty('platform', 'MacIntel'));
   globalThis.fetch = jest.fn().mockResolvedValue(json(current));
@@ -51,10 +51,10 @@ test('offers the internal macOS artifact to the signed-in account', async () => 
   expect(await screen.findByRole('heading', { name: 'Install Local Helper' })).toBeVisible();
   const download = await screen.findByRole('link', { name: 'Download for macOS' });
   expect(download).toHaveAttribute('href', '/api/v1/ssh/helper/download');
-  expect(screen.getByText(/drag ShiftBox Local Helper from the disk image to your Applications folder/i)).toBeVisible();
-  expect(screen.getByText(/create an Applications folder in your home folder/i)).toBeVisible();
-  expect(screen.getByText(/open the installed copy from.+Applications/i)).toBeVisible();
-  expect(screen.getByText(/menu bar.+Pair Helper/i)).toBeVisible();
+  expect(screen.getByText(/open the.+\.pkg/i)).toBeVisible();
+  expect(screen.queryByText(/drag.+disk image/i)).not.toBeInTheDocument();
+  expect(screen.getByText(/open ShiftBox Local Helper.+Connect/i)).toBeVisible();
+  expect(screen.getByText(/Later.+Pair Helper/i)).toBeVisible();
 });
 
 // Windows receives a specific installer only when both architecture and bitness are known.
@@ -88,7 +88,7 @@ test('retains the manually selected download when Windows hints arrive late', as
   await act(async () => resolve({ architecture: 'arm', bitness: '64' }));
   expect(screen.getByRole('link', { name: 'Download for macOS' })).toBeVisible();
   expect(screen.getByText(/your Applications folder/i)).toBeVisible();
-  expect(screen.getByText(/menu bar.+Pair Helper/i)).toBeVisible();
+  expect(screen.getByText(/Later.+Pair Helper/i)).toBeVisible();
   expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/helper/download'), expect.anything());
   expect(screen.getByRole('combobox', { name: 'Download platform' })).toHaveValue('macos');
 });
@@ -177,4 +177,29 @@ test.each([1, 2])('cancels version %i without granting approval', async version 
   expect(fetch).not.toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.anything());
   if (version === 2) expect(redirect).toHaveBeenCalledWith(request.redirectUri + '?state=' + request.state + '&error=access_denied');
   else expect(redirect).not.toHaveBeenCalled();
+});
+
+// After sign-in, macOS handles the callback for either explicit decision. A wrong state stays on the controller.
+test.each(['approve', 'cancel', 'wrong state'])('completes a managed pairing session after %s', async decision => {
+  const redirectUri = 'com.shiftbox.local-helper://pairing/callback';
+  const fields = { ...request, redirectUri, pairingVersion: '3', expiresAt: String(Math.floor(Date.now() / 1000) + 240) };
+  const approved = redirectUri + '?' + new URLSearchParams({ code: 'A'.repeat(43), state: request.state });
+  globalThis.fetch = jest.fn(async url => url === '/api/v1/session' ? json(current) :
+    json({ callbackUrl: decision === 'wrong state' ? approved.replace(request.state, 'x'.repeat(32)) : approved }));
+  const redirect = renderHelper(new URLSearchParams(fields).toString());
+  const details = await screen.findByRole('region', { name: 'Pairing details' });
+  expect(redirect).not.toHaveBeenCalled();
+  await userEvent.setup().click(within(details).getByRole('button', { name: decision === 'cancel' ? 'Cancel' : 'Pair helper' }));
+  if (decision === 'wrong state') {
+    expect(await screen.findByText(/Reopen ShiftBox Local Helper/)).toBeVisible();
+    expect(redirect).not.toHaveBeenCalled();
+  } else if (decision === 'cancel') {
+    expect(redirect).toHaveBeenCalledWith(redirectUri + '?state=' + request.state + '&error=access_denied');
+    expect(fetch).not.toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.anything());
+  } else {
+    expect(redirect).toHaveBeenCalledWith(approved);
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.objectContaining({
+      body: JSON.stringify({ ...request, redirectUri, pairingVersion: 3 }),
+    }));
+  }
 });

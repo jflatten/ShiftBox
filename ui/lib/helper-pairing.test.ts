@@ -40,3 +40,18 @@ test('rejects altered, consumed and unavailable tab state', () => {
   jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage disabled'); });
   expect(resolveHelperPairing(version2, now)).toBeNull();
 });
+
+// A managed session must carry the original request across Dex, while refusing alternative callback destinations.
+test('resumes only the exact managed callback and version through sign-in', () => {
+  const redirectUri = 'com.shiftbox.local-helper://pairing/callback';
+  const managed = { ...request, redirectUri };
+  const fields = { ...managed, pairingVersion: '3', expiresAt: String(now / 1000 + 90) };
+  for (const changes of [{ pairingVersion: '2' }, { redirectUri: request.redirectUri }, { redirectUri: redirectUri + '?' },
+    { redirectUri: redirectUri + '#' }, { redirectUri: redirectUri + '/other' }, { redirectUri: 'com.shiftbox.local-helper://other/callback' }]) {
+    expect(resolveHelperPairing(new URLSearchParams({ ...fields, ...changes }).toString(), now)).toBeNull();
+  }
+  const initial = resolveHelperPairing(new URLSearchParams(fields).toString(), now);
+  expect(initial).toMatchObject({ version: 3, request: managed });
+  expect(resolveHelperPairing('resume=1', now + 20_000)).toEqual(initial);
+  expect(resumeHelperPairing(now + 91_000)).toBeNull();
+});

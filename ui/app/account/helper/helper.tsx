@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { clearHelperPairing, resolveHelperPairing, resumeHelperPairing, type PendingPairing } from '../../../lib/helper-pairing';
+import { clearHelperPairing, managedPairingCallback, resolveHelperPairing, resumeHelperPairing, type PendingPairing } from '../../../lib/helper-pairing';
 import { SignInChoices } from '../../../features/session/sign-in';
 import { useMutation } from '@tanstack/react-query';
 import { Alert, Button, Chip, Group, Paper, Stack, Text, Title } from '@mantine/core';
@@ -19,9 +19,10 @@ const proofPattern = /^[A-Za-z0-9_-]{43}$/;
 class InvalidCallback extends Error {}
 
 function helperCallback(redirectUri: string, fields: Record<string, string>) {
-  // Only the listener port varies between helpers.
-  const callback = new URL('http://127.0.0.1/callback');
-  callback.port = new URL(redirectUri).port;
+  // Construct the return from fixed destinations; only the legacy listener port varies.
+  const managed = redirectUri === managedPairingCallback;
+  const callback = new URL(managed ? managedPairingCallback : 'http://127.0.0.1/callback');
+  if (!managed) callback.port = new URL(redirectUri).port;
   callback.search = new URLSearchParams(fields).toString();
   return callback.href;
 }
@@ -95,7 +96,7 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
     submitting.current = true;
     clearHelperPairing();
     setCanceled(true);
-    if (stored.version === 2) {
+    if (stored.version !== 1) {
       onReturn(helperCallback(stored.request.redirectUri, { state: stored.request.state, error: 'access_denied' }));
     }
   }

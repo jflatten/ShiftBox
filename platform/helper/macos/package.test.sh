@@ -24,14 +24,14 @@ if sh "$packaging/package.sh" http://shiftbox.example.test "$tmp"; then
 fi
 
 # Distribution must fail before compiling if publisher credentials are absent.
-unset SHIFTBOX_MAC_TEAM_ID SHIFTBOX_MAC_SIGNING_IDENTITY SHIFTBOX_MAC_NOTARY_PROFILE
+unset SHIFTBOX_MAC_TEAM_ID SHIFTBOX_MAC_SIGNING_IDENTITY SHIFTBOX_MAC_NOTARY_PROFILE SHIFTBOX_MAC_INSTALLER_IDENTITY
 if GO=/usr/bin/false sh "$packaging/package.sh" "$origin" "$tmp/missing" 2>"$tmp/missing.log"; then
     echo 'Published a package without signing credentials.' >&2
     exit 1
 fi
 grep -Fq SHIFTBOX_MAC_TEAM_ID "$tmp/missing.log"
 
-# Simulate the two notary service responses. Real file signing, hashing and DMG
+# Simulate Apple signing service responses. Real packaging, hashing and DMG
 # construction still run locally, with a disposable ad-hoc identity.
 mkdir "$tmp/mock-tools"
 cat >"$tmp/mock-tools/codesign" <<'MOCK'
@@ -51,6 +51,7 @@ case "$1" in
         case "$3" in
             *.zip) artifact=app ;;
             *.dmg) artifact=image ;;
+            *.pkg) artifact=installer ;;
             *) exit 1 ;;
         esac
         status=Accepted
@@ -59,9 +60,9 @@ case "$1" in
         ;;
     stapler)
         case "$2:$3" in
-            staple:*.dmg) printf 'fixture-notarization-ticket' >> "$3" ;;
+            staple:*.dmg|staple:*.pkg) printf 'fixture-notarization-ticket' >> "$3" ;;
             staple:*.app|validate:*.app) ;;
-            validate:*.dmg) test "$(tail -c 27 "$3")" = fixture-notarization-ticket ;;
+            validate:*.dmg|validate:*.pkg) test "$(tail -c 27 "$3")" = fixture-notarization-ticket ;;
             *) exit 1 ;;
         esac
         ;;
@@ -73,23 +74,45 @@ cat >"$tmp/mock-tools/spctl" <<'MOCK'
 #!/bin/sh
 test "$1" = --assess
 MOCK
+cat >"$tmp/mock-tools/productsign" <<'MOCK'
+#!/bin/sh
+set -eu
+test "$1" = --sign && test "$2" = "$SHIFTBOX_MAC_INSTALLER_IDENTITY"
+shift 2
+if [ "${1:-}" = --timestamp ]; then shift; fi
+test "$#" = 2
+cp "$1" "$2"
+MOCK
+cat >"$tmp/mock-tools/pkgutil" <<'MOCK'
+#!/bin/sh
+if [ "$1" = --check-signature ]; then
+    printf '    1. %s\n' "$SHIFTBOX_MAC_INSTALLER_IDENTITY"
+else
+    exec /usr/sbin/pkgutil "$@"
+fi
+MOCK
 chmod 700 "$tmp/mock-tools/"*
 mock_package() {
     REJECT_ARTIFACT="$1" PATH="$tmp/mock-tools:$PATH" SHIFTBOX_MAC_TEAM_ID=A1B2C3D4E5 \
         SHIFTBOX_MAC_SIGNING_IDENTITY='Developer ID Application: Fixture (A1B2C3D4E5)' \
-        SHIFTBOX_MAC_NOTARY_PROFILE=fixture sh "$packaging/package.sh" "$origin" "$tmp/$1"
+        SHIFTBOX_MAC_INSTALLER_IDENTITY='Developer ID Installer: Fixture (A1B2C3D4E5)' \
+    SHIFTBOX_MAC_NOTARY_PROFILE=fixture sh "$packaging/package.sh" "$origin" "$tmp/$1"
 }
 
 # A rejected app or outer DMG must leave all public artifacts absent. In the
 # second case the app has already been accepted and stapled.
-for rejected in app image; do
+for rejected in app image installer; do
     if mock_package "$rejected" 2>"$tmp/$rejected.log"; then
         echo "Published a rejected $rejected notarization." >&2
         exit 1
     fi
-    grep -Fq "fixture-$rejected-submission" "$tmp/$rejected.log"
+    if ! grep -Fq "fixture-$rejected-submission" "$tmp/$rejected.log"; then
+        cat "$tmp/$rejected.log" >&2
+        exit 1
+    fi
     test ! -e "$tmp/$rejected/ShiftBox Local Helper.app"
     test ! -e "$tmp/$rejected/ShiftBox-Local-Helper.dmg"
+    test ! -e "$tmp/$rejected/ShiftBox-Local-Helper.pkg"
     test ! -e "$tmp/$rejected/macos-helper-release.json"
 done
 
@@ -100,6 +123,15 @@ signed_release="$tmp/accepted/macos-helper-release.json"
 test "$(tail -c 27 "$signed_image")" = fixture-notarization-ticket
 test "$(plutil -extract sha256 raw "$signed_release")" = "$(shasum -a 256 "$signed_image" | cut -d ' ' -f 1)"
 test "$(plutil -extract sizeBytes raw "$signed_release")" = "$(stat -f%z "$signed_image")"
+
+# Check the stapled installer independently from the DMG referenced by the update offer.
+test "$(tail -c 27 "$tmp/accepted/ShiftBox-Local-Helper.pkg")" = fixture-notarization-ticket
+if GO=/usr/bin/false SHIFTBOX_MAC_TEAM_ID=A1B2C3D4E5 SHIFTBOX_MAC_SIGNING_IDENTITY='Developer ID Application: Fixture (A1B2C3D4E5)' \
+    SHIFTBOX_MAC_INSTALLER_IDENTITY='Developer ID Application: Fixture (A1B2C3D4E5)' SHIFTBOX_MAC_NOTARY_PROFILE=fixture \
+    sh "$packaging/package.sh" "$origin" "$tmp/wrong-signer" 2>"$tmp/wrong-signer.log"; then
+    echo 'Accepted an app signing identity for the installer.' >&2; exit 1
+fi
+grep -Fq 'Developer ID Installer' "$tmp/wrong-signer.log"
 
 # The agent restarts failed runs and only enters the signed-in user's graphical session.
 check_agent() {
@@ -124,18 +156,45 @@ mount_installer() {
     hdiutil verify "$image" -quiet
     hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount" -quiet
     mounted=true
-    # Finder users can read the installation steps before opening the app.
-    guide="$mount/How to Install.txt"
-    if [ ! -s "$guide" ]; then
-        echo 'The disk image is missing its Finder installation instructions.' >&2
+    # A user who opens the updater image can find the supported manual installer.
+    grep -Fq 'ShiftBox-Local-Helper.pkg' "$mount/How to Install.txt"
+    if grep -iq 'drag' "$mount/How to Install.txt"; then
+        echo 'updater disk image still offers drag installation' >&2
         exit 1
     fi
-    cmp "$packaging/How to Install.txt" "$guide"
-    grep -Fq '~/Applications' "$guide"
-    grep -Fq 'Drag ShiftBox Local Helper' "$guide"
-    grep -Fq 'Pair Helper' "$guide"
-    # A global Applications alias would install for all users.
-    test ! -L "$mount/Applications"
+    # Expand the flat package without executing Installer or touching the tester's
+    # installed helper. Both origin variants must install exactly the sealed DMG app.
+    pkg="$1/ShiftBox-Local-Helper.pkg"
+    test "$(installer -dominfo -pkg "$pkg")" = CurrentUserHomeDirectory
+    expanded="$1/expanded"
+    pkgutil --expand-full "$pkg" "$expanded"
+    test "$(xmllint --xpath 'string(/installer-gui-script/domains/@enable_currentUserHome)' "$expanded/Distribution")" = true
+    for domain in enable_localSystem enable_anywhere; do
+        test "$(xmllint --xpath "string(/installer-gui-script/domains/@$domain)" "$expanded/Distribution")" = false
+    done
+    component="$expanded/ShiftBoxHelper.pkg"
+    test "$(xmllint --xpath 'string(/pkg-info/@install-location)' "$component/PackageInfo")" = /Applications
+    test "$(xmllint --xpath 'string(/pkg-info/@relocatable)' "$component/PackageInfo")" = false
+    test "$(xmllint --xpath 'string(/pkg-info/upgrade-bundle/bundle/@id)' "$component/PackageInfo")" = com.shiftbox.local-helper
+    test ! -e "$component/Scripts"
+    test "$(ls -A "$component/Payload")" = 'ShiftBox Local Helper.app'
+    diff -qr "$component/Payload/ShiftBox Local Helper.app" "$mount/ShiftBox Local Helper.app"
+    codesign --verify --all-architectures --deep --strict "$component/Payload/ShiftBox Local Helper.app"
+    # Apply the real payload twice to a disposable home. Installer restricts the
+    # component to /Applications within this domain; login registration and the
+    # user's selection, SSH aliases and credential store belong to the runner.
+    test_home="$1/reinstall-home"
+    helper_data="$test_home/Library/Application Support/ShiftBox/Local Helper"
+    mkdir -p "$test_home/Applications" "$test_home/.ssh" "$helper_data"
+    printf 'Host personal\n' > "$test_home/.ssh/config"
+    printf 'existing selection\n' > "$helper_data/selection.json"
+    for attempt in 1 2; do
+        ditto "$component/Payload" "$test_home/Applications"
+        test "$(ls -A "$test_home/Applications")" = 'ShiftBox Local Helper.app'
+        test "$(cat "$test_home/.ssh/config")" = 'Host personal'
+        test "$(cat "$helper_data/selection.json")" = 'existing selection'
+        check_agent "$test_home/Applications/ShiftBox Local Helper.app/Contents/Library/LaunchAgents/com.shiftbox.local-helper.plist"
+    done
     test -s "$mount/ShiftBox Local Helper.app/Contents/Resources/ShiftBoxMenuMark.png"
     check_agent "$mount/ShiftBox Local Helper.app/Contents/Library/LaunchAgents/com.shiftbox.local-helper.plist"
     # Match the sealed app and final downloadable bytes to the same descriptor.
@@ -153,6 +212,8 @@ mount_installer() {
     test "$(plutil -extract sizeBytes raw "$descriptor")" = "$(stat -f%z "$image")"
     test "$(plutil -extract sha256 raw "$descriptor")" = "$(shasum -a 256 "$image" | cut -d ' ' -f 1)"
     min=$(plutil -extract LSMinimumSystemVersion raw "$info")
+    # Installer reads its deployment requirement from the target volume check.
+    test "$(xmllint --xpath 'string(/installer-gui-script/volume-check/allowed-os-versions/os-version/@min)' "$expanded/Distribution")" = "$min"
     test "$(plutil -extract minimumMacOS raw "$descriptor")" = "$min"
     index=0
     for slice in $(lipo -archs "$binary"); do

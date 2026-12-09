@@ -38,10 +38,10 @@ mkdir "$scratch/source" "$scratch/helper"
 # independently pinned producer for an explicitly mixed development deployment.
 git -C "$root" archive "$revision" | tar -x -C "$scratch/source"
 SHIFTBOX_HELPER_SOURCE_REVISION="$revision" GO="$go_binary" sh "$scratch/source/platform/helper/macos/package.sh" "${2:---portable}" "$scratch/macos" >&2
-cp "$scratch/macos/macos-helper-release.json" "$scratch/macos/ShiftBox-Local-Helper.dmg" "$windows_helpers/ShiftBox-Local-Helper-windows-x64.exe" \
+cp "$scratch/macos/macos-helper-release.json" "$scratch/macos/ShiftBox-Local-Helper.dmg" "$scratch/macos/ShiftBox-Local-Helper.pkg" "$windows_helpers/ShiftBox-Local-Helper-windows-x64.exe" \
   "$windows_helpers/ShiftBox-Local-Helper-windows-arm64.exe" "$scratch/helper/"
 awk '1' "$windows_helpers/SHA256SUMS" > "$scratch/helper/SHA256SUMS"
-(cd "$scratch/helper" && shasum -a 256 ShiftBox-Local-Helper.dmg macos-helper-release.json >> SHA256SUMS)
+(cd "$scratch/helper" && shasum -a 256 ShiftBox-Local-Helper.dmg ShiftBox-Local-Helper.pkg macos-helper-release.json >> SHA256SUMS)
 printf '%s\n' "$revision" > "$scratch/helper/SOURCE_REVISION"
 mixed_windows_revision=
 if [[ $windows_revision != "$revision" ]]; then

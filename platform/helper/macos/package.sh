@@ -28,6 +28,11 @@ if [ "$fixture" = false ]; then
     esac
     test "${#team}" -eq 10 || { echo 'The Apple Team ID must be ten characters.' >&2; exit 2; }
     identity=${SHIFTBOX_MAC_SIGNING_IDENTITY:?Set SHIFTBOX_MAC_SIGNING_IDENTITY to the Developer ID Application identity}
+    installer_identity=${SHIFTBOX_MAC_INSTALLER_IDENTITY:?Set SHIFTBOX_MAC_INSTALLER_IDENTITY to the full Developer ID Installer certificate name}
+    case "$installer_identity" in
+        "Developer ID Installer: "*" ($team)") ;;
+        *) echo 'Select a Developer ID Installer certificate from the application signing team.' >&2; exit 2 ;;
+    esac
     profile=${SHIFTBOX_MAC_NOTARY_PROFILE:?Set SHIFTBOX_MAC_NOTARY_PROFILE to the local notarytool Keychain profile name}
     if [ "$identity" = - ]; then
         echo 'Distribution requires a Developer ID Application identity.' >&2
@@ -41,8 +46,9 @@ mkdir -p "$2"
 output=$(CDPATH='' cd -- "$2" && pwd)
 bundle_name='ShiftBox Local Helper.app'
 image_name='ShiftBox-Local-Helper.dmg'
+pkg_name='ShiftBox-Local-Helper.pkg'
 descriptor_name=macos-helper-release.json
-if [ -e "$output/$bundle_name" ] || [ -e "$output/$image_name" ] || [ -e "$output/$descriptor_name" ]; then
+if [ -e "$output/$bundle_name" ] || [ -e "$output/$image_name" ] || [ -e "$output/$descriptor_name" ] || [ -e "$output/$pkg_name" ]; then
     echo 'Choose an output directory without an existing ShiftBox helper build.' >&2
     exit 2
 fi
@@ -73,7 +79,6 @@ volume="$stage/volume"
 app="$volume/$bundle_name"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Library/LaunchAgents"
-cp "$packaging/How to Install.txt" "$volume/"
 cp "$packaging/com.shiftbox.local-helper.plist" "$contents/Library/LaunchAgents/"
 cp "$repo/branding/png/shiftbox-mark-black-512.png" "$contents/Resources/ShiftBoxMenuMark.png"
 cp "$packaging/Info.plist" "$contents/Info.plist"
@@ -169,6 +174,42 @@ else
 fi
 codesign --verify --all-architectures --deep --strict "$app"
 
+# The component's /Applications destination is relative to the user's home in
+# this installation domain. Disable relocation to keep an existing copy in
+# /Applications or another user's home outside this installer's scope.
+component=ShiftBoxHelper.pkg
+pkgbuild --analyze --root "$volume" "$stage/components.plist"
+plutil -replace 0.BundleIsRelocatable -bool false "$stage/components.plist"
+pkgbuild --root "$volume" --component-plist "$stage/components.plist" --install-location /Applications \
+    --identifier com.shiftbox.local-helper.pkg --version "$build" "$stage/$component" >&2
+host_archs=$(lipo -archs "$contents/MacOS/shiftbox-helper" | tr ' ' ',')
+cat > "$stage/Distribution.xml" <<XML
+<installer-gui-script minSpecVersion="2">
+    <title>ShiftBox Local Helper</title>
+    <options customize="never" require-scripts="false" hostArchitectures="$host_archs"/>
+    <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
+    <volume-check script="true">
+        <allowed-os-versions><os-version min="$minimum"/></allowed-os-versions>
+    </volume-check>
+    <choices-outline><line choice="helper"/></choices-outline>
+    <choice id="helper" visible="false"><pkg-ref id="com.shiftbox.local-helper.pkg"/></choice>
+    <pkg-ref id="com.shiftbox.local-helper.pkg">$component</pkg-ref>
+</installer-gui-script>
+XML
+productbuild --distribution "$stage/Distribution.xml" --package-path "$stage" "$stage/unsigned.pkg" >&2
+if [ "$fixture" = true ]; then
+    mv "$stage/unsigned.pkg" "$stage/$pkg_name"
+else
+    productsign --sign "$installer_identity" --timestamp "$stage/unsigned.pkg" "$stage/$pkg_name" >&2
+    pkgutil --check-signature "$stage/$pkg_name" > "$stage/installer-signature"
+    # Match the leaf on the actual signed artifact. Gatekeeper verifies the
+    # trust chain and notarization after the ticket is stapled.
+    sed -n 's/^[[:space:]]*1\. //p' "$stage/installer-signature" | grep -Fxq "$installer_identity"
+    notarize "$stage/$pkg_name" "$stage/$pkg_name"
+    spctl --assess --type install "$stage/$pkg_name"
+fi
+
+cp "$packaging/How to Install.txt" "$volume/"
 # Set the Finder open folder without requiring a running Finder during CI.
 hdiutil makehybrid -quiet -hfs -hfs-openfolder "$volume" -hfs-volume-name 'ShiftBox Local Helper' \
     -o "$stage/volume.dmg" "$volume"
@@ -202,5 +243,6 @@ plutil -convert json -o "$stage/$descriptor_name" "$descriptor"
 
 mv "$app" "$output/$bundle_name"
 mv "$stage/$image_name" "$output/$image_name"
+mv "$stage/$pkg_name" "$output/$pkg_name"
 mv "$stage/$descriptor_name" "$output/$descriptor_name"
 printf '%s  %s\n' "$digest" "$output/$image_name"

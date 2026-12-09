@@ -1,7 +1,7 @@
 import type { operations } from './api-types';
 
 type Approval = operations['approveWorkspaceSSHHelper']['requestBody']['content']['application/json'];
-export type PendingPairing = { request: Approval; version: 1 | 2; deadline: number };
+export type PendingPairing = { request: Approval; version: 1 | 2 | 3; deadline: number };
 
 const storageKey = 'shiftbox:pending-helper';
 const lifetime = 5 * 60 * 1000;
@@ -9,12 +9,18 @@ const statePattern = /^[A-Za-z0-9._~-]{22,128}$/;
 const proofPattern = /^[A-Za-z0-9_-]{43}$/;
 const callbackPattern = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/;
 
-function validRequest(value: unknown): value is Approval {
+export const managedPairingCallback = 'com.shiftbox.local-helper://pairing/callback';
+
+function validRequest(value: unknown, version: PendingPairing['version']): value is Approval {
   if (!value || typeof value !== 'object') return false;
-  const { state, challenge, redirectUri } = value as Partial<Approval>;
+  const { state, challenge, redirectUri, pairingVersion } = value as Partial<Approval>;
+  if (typeof state !== 'string' || !statePattern.test(state) ||
+      typeof challenge !== 'string' || !proofPattern.test(challenge)) return false;
+  if (version === 3) {
+    return Object.keys(value).length === 4 && pairingVersion === 3 && redirectUri === managedPairingCallback;
+  }
   const port = typeof redirectUri === 'string' && callbackPattern.exec(redirectUri)?.[1];
-  return Object.keys(value).length === 3 && typeof state === 'string' && statePattern.test(state) &&
-    typeof challenge === 'string' && proofPattern.test(challenge) && !!port && Number(port) <= 65535;
+  return Object.keys(value).length === 3 && !!port && Number(port) <= 65535;
 }
 
 function readStoredPairing(): PendingPairing | null {
@@ -23,7 +29,7 @@ function readStoredPairing(): PendingPairing | null {
   const value: unknown = JSON.parse(stored);
   if (value && typeof value === 'object') {
     const { request, version, deadline } = value as Partial<PendingPairing>;
-    if (Object.keys(value).length === 3 && validRequest(request) && (version === 1 || version === 2) &&
+    if (Object.keys(value).length === 3 && (version === 1 || version === 2 || version === 3) && validRequest(request, version) &&
         typeof deadline === 'number' && Number.isSafeInteger(deadline)) return { request, version, deadline };
   }
   return null;
@@ -46,14 +52,17 @@ export function resumeHelperPairing(now = Date.now()): PendingPairing | null {
 export function resolveHelperPairing(query: string, now = Date.now()): PendingPairing | null {
   const params = new URLSearchParams(query);
   if (params.size === 1 && params.get('resume') === '1') return resumeHelperPairing(now);
-  const request = { state: params.get('state'), challenge: params.get('challenge'), redirectUri: params.get('redirectUri') };
-  const version = params.has('pairingVersion') || params.has('expiresAt') ? 2 : 1;
-  if (!validRequest(request) || params.size !== (version === 2 ? 5 : 3)) return null;
+  const wireVersion = params.get('pairingVersion');
+  if (wireVersion !== null && wireVersion !== '2' && wireVersion !== '3') return null;
+  const version = wireVersion === '3' ? 3 : wireVersion === '2' ? 2 : 1;
+  const request = { state: params.get('state'), challenge: params.get('challenge'), redirectUri: params.get('redirectUri'),
+    ...(version === 3 ? { pairingVersion: version } : {}) };
+  if (!validRequest(request, version) || params.size !== (version === 1 ? 3 : 5)) return null;
   let deadline = now + lifetime;
-  if (version === 2) {
+  if (version !== 1) {
     const seconds = params.get('expiresAt') ?? '';
     const nativeDeadline = Number(seconds) * 1000;
-    if (params.get('pairingVersion') !== '2' || !/^[1-9]\d*$/.test(seconds) ||
+    if (!/^[1-9]\d*$/.test(seconds) ||
         !Number.isSafeInteger(nativeDeadline) || nativeDeadline <= now) return null;
     deadline = Math.min(deadline, nativeDeadline);
   }

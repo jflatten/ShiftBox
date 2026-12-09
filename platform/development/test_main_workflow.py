@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "a" * 40
 HELPERS = (
     "ShiftBox-Local-Helper.dmg",
+    "ShiftBox-Local-Helper.pkg",
     "macos-helper-release.json",
     "ShiftBox-Local-Helper-windows-x64.exe",
     "ShiftBox-Local-Helper-windows-arm64.exe",
@@ -25,6 +26,11 @@ def test_workflow_has_only_manual_entry_and_confines_artifacts():
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     assert set(workflow["on"]) == {"workflow_dispatch"}
     assert set(workflow["jobs"]["deploy"]["needs"]) == {"helper", "windows-helper"}
+    # The protected dispatch can select the provisioned signing Mac and its Installer identity.
+    mac = workflow["jobs"]["helper"]
+    assert mac["runs-on"] == "${{ vars.SHIFTBOX_MAC_SIGNING_RUNNER || 'macos-15' }}"
+    build = next(step for step in mac["steps"] if "package.sh --portable" in step.get("run", ""))
+    assert build["env"]["SHIFTBOX_MAC_INSTALLER_IDENTITY"] == "${{ vars.SHIFTBOX_MAC_INSTALLER_IDENTITY }}"
     windows = workflow["jobs"]["windows-helper"]
     # A build without publisher credentials still produces both native installers.
     assert windows["runs-on"] == "windows-2022"
@@ -112,7 +118,7 @@ esac
 
 @pytest.mark.parametrize("filename", [*HELPERS, "wrong.exe"])
 def test_helper_staging_calls_private_s3_with_valid_arguments(tmp_path, private_s3, filename):
-    # Only the four exact helper attachment names may acquire an immutable private object version.
+    # Only the five exact helper attachment names may acquire an immutable private object version.
     helper = tmp_path / filename
     helper.write_bytes(b"test helper bytes")
     result = subprocess.run(["bash", ROOT / "platform/development/main-test.sh", "stage-helper", helper.as_posix()],
@@ -128,10 +134,10 @@ def test_helper_staging_calls_private_s3_with_valid_arguments(tmp_path, private_
 
 @pytest.mark.parametrize("failure", ["", "different source", "missing version", "wrong digest"])
 def test_private_helper_build_context(tmp_path, private_s3, failure):
-    # Build input must contain the four exact version-pinned files from the selected revision.
+    # Build input must contain the five exact version-pinned files from the selected revision.
     env = private_s3.copy()
     hashes = []
-    for platform, name in zip(("MACOS", "DESCRIPTOR", "WINDOWS_X64", "WINDOWS_ARM64"), HELPERS):
+    for platform, name in zip(("MACOS", "MACOS_INSTALLER", "DESCRIPTOR", "WINDOWS_X64", "WINDOWS_ARM64"), HELPERS):
         digest = hashlib.sha256(name.encode()).hexdigest()
         hashes.append(f"{digest}  {name}")
         env[f"TEST_{platform}_VERSION"] = "version-" + name

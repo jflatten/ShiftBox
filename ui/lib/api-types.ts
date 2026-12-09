@@ -199,6 +199,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ssh/helper/pairing-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Reports managed pairing support over HTTPS before an unpaired Mac opens an authentication session. */
+        get: operations["getHelperPairingCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ssh/helper/approve": {
         parameters: {
             query?: never;
@@ -2453,7 +2470,7 @@ export interface operations {
     downloadWorkspaceSSHHelper: {
         parameters: {
             query?: {
-                /** @description Installer platform. Omitting the parameter downloads the macOS disk image. */
+                /** @description Authenticated browser installer download. Omitting the parameter downloads the macOS Installer package (.pkg). */
                 target?: "macos" | "windows-x64" | "windows-arm64";
             };
             header?: never;
@@ -2462,14 +2479,37 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Helper installer for the requested platform */
+            /** @description Mac Installer package or Windows executable for the requested platform */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/x-apple-diskimage": string;
                     "application/octet-stream": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getHelperPairingCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Managed pairing protocol supported by this controller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {integer} */
+                        managedPairingVersion: 3;
+                    };
                 };
             };
             default: components["responses"]["Error"];
@@ -2492,14 +2532,19 @@ export interface operations {
                     challenge: string;
                     /**
                      * Format: uri
-                     * @description Exact numeric HTTP loopback callback
+                     * @description Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for version 3
                      */
                     redirectUri: string;
+                    /**
+                     * @description Required only for the managed macOS callback
+                     * @enum {integer}
+                     */
+                    pairingVersion?: 3;
                 };
             };
         };
         responses: {
-            /** @description Single-use approval code and state in the exact loopback callback */
+            /** @description Single-use approval code and state in the approved callback */
             200: {
                 headers: {
                     [name: string]: unknown;

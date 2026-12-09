@@ -8,6 +8,7 @@ region=us-east-2
 stack=sbtest-main
 registry=ghcr.io/jflatten/shiftbox-main-test
 macos_helper=ShiftBox-Local-Helper.dmg
+macos_installer=ShiftBox-Local-Helper.pkg
 x64_helper=ShiftBox-Local-Helper-windows-x64.exe
 arm64_helper=ShiftBox-Local-Helper-windows-arm64.exe
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -65,6 +66,7 @@ fetch_helpers() {
   local dir=$1
   mkdir "$dir"
   fetch_helper "$dir" "$macos_helper" "${TEST_MACOS_VERSION:-}" "${TEST_MACOS_SHA256:-}"
+  fetch_helper "$dir" "$macos_installer" "${TEST_MACOS_INSTALLER_VERSION:-}" "${TEST_MACOS_INSTALLER_SHA256:-}"
   fetch_helper "$dir" macos-helper-release.json "${TEST_DESCRIPTOR_VERSION:-}" "${TEST_DESCRIPTOR_SHA256:-}"
   fetch_helper "$dir" "$x64_helper" "${TEST_WINDOWS_X64_VERSION:-}" "${TEST_WINDOWS_X64_SHA256:-}"
   fetch_helper "$dir" "$arm64_helper" "${TEST_WINDOWS_ARM64_VERSION:-}" "${TEST_WINDOWS_ARM64_SHA256:-}"
@@ -95,7 +97,7 @@ if [[ $operation == stage-helper ]]; then
   [[ -f ${2:-} && -s $2 ]] || fail 'the helper package is missing'
   name=${2##*/}
   case "$name" in
-    macos-helper-release.json|"$macos_helper"|"$x64_helper"|"$arm64_helper") ;;
+    macos-helper-release.json|"$macos_installer"|"$macos_helper"|"$x64_helper"|"$arm64_helper") ;;
     *) fail 'unexpected helper package filename' ;;
   esac
   helper_version=$(stage_file "$name" "$2")

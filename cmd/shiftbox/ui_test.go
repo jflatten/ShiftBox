@@ -28,7 +28,7 @@ import (
 // export. The image build checks the asset hashes and source revision before embedding them.
 func TestEmbeddedHelperInstallers(t *testing.T) {
 	if os.Getenv("SHIFTBOX_REQUIRE_HELPERS") != "1" {
-		t.Skip("the container build supplies the three native helper installers")
+		t.Skip("the container build supplies the private native helper assets")
 	}
 	files, err := helperInstallerFiles()
 	if err != nil {
@@ -93,13 +93,13 @@ func TestEmbeddedBrowserAssets(t *testing.T) {
 	}
 }
 
-// Exercise both native routes against the actual embedded bytes using a scoped
-// credential issued by an active installation. This runs in the image build.
+// Exercise browser installation and native update against the embedded artifacts
+// with the user session and helper credential issued by this installation.
 func checkEmbeddedMacRelease(t *testing.T, files fs.FS) {
 	t.Helper()
 	db, active, actor, now := starterProfileDatabase(t)
 	store := auth.NewStore(db)
-	session, _, err := auth.NewSession(uuid.NewString(), actor, "normal", now, time.Hour)
+	session, cookie, err := auth.NewSession(uuid.NewString(), actor, "normal", now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +116,16 @@ func checkEmbeddedMacRelease(t *testing.T, files fs.FS) {
 	}
 	origin := active.Settings.ManagementOrigin
 	handler := web.NewWorkspaceSSHAPI(db, nil, nil, nil, func() time.Time { return now }, origin, files)
+	// Browser installation and native update must retrieve their own embedded artifacts.
+	req := httptest.NewRequest(http.MethodGet, origin+"/api/v1/ssh/helper/download", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: cookie})
+	installer := httptest.NewRecorder()
+	handler.ServeHTTP(installer, req)
+	pkg, err := fs.ReadFile(files, "ShiftBox-Local-Helper.pkg")
+	if err != nil || !bytes.HasPrefix(pkg, []byte("xar!")) || installer.Code != http.StatusOK || !bytes.Equal(pkg, installer.Body.Bytes()) ||
+		installer.Header().Get("Content-Disposition") != `attachment; filename="ShiftBox-Local-Helper.pkg"` {
+		t.Fatalf("browser installer status %d, header %q, embedded PKG error %v", installer.Code, installer.Header().Get("Content-Disposition"), err)
+	}
 	get := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, origin+"/api/v1/ssh/helper/macos/"+path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -136,6 +146,10 @@ func checkEmbeddedMacRelease(t *testing.T, files fs.FS) {
 		t.Fatal(err)
 	}
 	body := get("package").Body.Bytes()
+	image, err := fs.ReadFile(files, "ShiftBox-Local-Helper.dmg")
+	if err != nil || !bytes.Equal(body, image) {
+		t.Fatalf("native update differs from embedded DMG: %v", err)
+	}
 	if release.Package.SizeBytes != len(body) || len(body) == 0 || release.Package.SHA256 != fmt.Sprintf("%x", sha256.Sum256(body)) {
 		t.Fatal("authorized package differs from the published size or SHA-256")
 	}

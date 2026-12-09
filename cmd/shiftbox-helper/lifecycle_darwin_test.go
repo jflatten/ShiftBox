@@ -42,7 +42,7 @@ func TestMacRefreshDeniedKeychain(t *testing.T) {
 	h.action(t.Context(), "wake", "")
 	got := h.menu.snapshot()
 	if got.Pairing != "Pairing required" || !got.NeedsAttention || got.PairAction != "Pair Helper…" ||
-		!strings.Contains(got.Detail, got.PairAction) || !strings.Contains(got.Detail, "browser") ||
+		!strings.Contains(got.Detail, got.PairAction) || !strings.Contains(got.Detail, "sign-in window") ||
 		!got.LoginSettings || got.StartupStatus != h.startupStatus {
 		t.Errorf("refresh with inaccessible legacy pairing = %+v, want pairing guidance and login settings", got)
 	}
@@ -77,9 +77,9 @@ func TestMacLoginNeedsApprovalQuietly(t *testing.T) {
 				}
 				return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
 			})},
-			openBrowser: func(context.Context, string) error {
+			authenticate: func(context.Context, string) (string, error) {
 				t.Error("refresh at login opened a browser, want quiet recovery")
-				return context.Canceled
+				return "", context.Canceled
 			},
 		}
 		h.refresh(t.Context())
@@ -108,9 +108,9 @@ func TestMacWakeRestoresConnection(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"items":[{"id":"workspace","name":"Recovered"}]}`))}, nil
 		})},
-		openBrowser: func(context.Context, string) error {
+		authenticate: func(context.Context, string) (string, error) {
 			t.Error("background recovery opened a browser, want quiet refresh")
-			return context.Canceled
+			return "", context.Canceled
 		},
 	}
 	h.refresh(t.Context())
@@ -135,8 +135,11 @@ func TestMacPortableMenuPairingAndStartupNotice(t *testing.T) {
 		{browser: "Browser connection port is already in use"},
 	} {
 		var opens []string
-		h := macHelper{store: &memoryHelperStore{}, paths: sshConfigFixture(t), dataDir: t.TempDir(), now: time.Now, startupStatus: tc.startup, browserNotice: tc.browser,
-			openBrowser: func(_ context.Context, target string) error { opens = append(opens, target); return context.Canceled },
+		h := macHelper{store: &memoryHelperStore{}, paths: sshConfigFixture(t), dataDir: t.TempDir(), now: time.Now, client: managedPairingClient(t, 3, nil), startupStatus: tc.startup, browserNotice: tc.browser,
+			authenticate: func(_ context.Context, target string) (string, error) {
+				opens = append(opens, target)
+				return "", context.Canceled
+			},
 		}
 		h.refresh(t.Context())
 		h.action(t.Context(), macMenuCommand("pair"), "")
@@ -165,14 +168,14 @@ func TestMacFirstPairUsesBundledController(t *testing.T) {
 	}
 	opened := false
 	h := macHelper{
-		selected: selection, store: &memoryHelperStore{}, dataDir: dir, paths: sshConfigFixture(t), now: time.Now,
-		openBrowser: func(_ context.Context, target string) error {
+		selected: selection, client: managedPairingClient(t, 3, nil), store: &memoryHelperStore{}, dataDir: dir, paths: sshConfigFixture(t), now: time.Now,
+		authenticate: func(_ context.Context, target string) (string, error) {
 			opened = true
 			u, err := url.Parse(target)
 			if err != nil || u.Scheme != "https" || u.Host != "bundled.test" || u.Path != "/account/helper/" {
 				t.Errorf("action(first bundled pair) opened %v, %v; want approved bundled controller", u, err)
 			}
-			return context.Canceled
+			return "", context.Canceled
 		},
 	}
 	h.refresh(t.Context())

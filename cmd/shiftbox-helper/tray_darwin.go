@@ -6,6 +6,7 @@ package main
 #cgo LDFLAGS: -framework AppKit
 #include <stdint.h>
 #include <stdlib.h>
+void shiftbox_first_connect(const char *origin);
 int shiftbox_menu_run(uintptr_t handle);
 void shiftbox_menu_refresh(uintptr_t handle);
 void shiftbox_menu_stop(uintptr_t handle);
@@ -127,4 +128,10 @@ func shiftboxMenuReady(id C.uintptr_t) {
 	if menu.ready != nil {
 		go menu.ready()
 	}
+}
+
+func showMacFirstConnect(origin string) {
+	value := C.CString(origin)
+	defer C.free(unsafe.Pointer(value))
+	C.shiftbox_first_connect(value)
 }

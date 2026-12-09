@@ -70,6 +70,8 @@ func NewWorkspaceSSHAPI(db *sql.DB, registry *proxy.Registry, journal *operation
 			mux.Handle(pattern, ssh.authenticated(ssh.macReleaseRead(helperFiles, macRelease, route.OperationID == "downloadMacHelperPackage")))
 		case "downloadWorkspaceSSHHelper":
 			mux.Handle(pattern, helperDownloadHandler(db, origin, now, route, helperFiles))
+		case "getHelperPairingCapabilities":
+			mux.HandleFunc(pattern, managedPairingCapabilities)
 		case "approveWorkspaceSSHHelper":
 			mux.HandleFunc(pattern, pairing.approve)
 		case "exchangeWorkspaceSSHHelper":

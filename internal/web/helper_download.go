@@ -17,7 +17,7 @@ import (
 type helperInstaller struct{ filename, mediaType, platform string }
 
 var helperInstallers = map[string]helperInstaller{
-	"macos":         {"ShiftBox-Local-Helper.dmg", "application/x-apple-diskimage", "macOS"},
+	"macos":         {"ShiftBox-Local-Helper.pkg", "application/octet-stream", "macOS"},
 	"windows-x64":   {"ShiftBox-Local-Helper-windows-x64.exe", "application/octet-stream", "Windows x64"},
 	"windows-arm64": {"ShiftBox-Local-Helper-windows-arm64.exe", "application/octet-stream", "Windows ARM64"},
 }

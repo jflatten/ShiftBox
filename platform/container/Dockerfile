@@ -33,7 +33,7 @@ RUN --mount=from=helper-assets,target=/helper-assets,ro \
     { [ -z "$SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION" ] || [ "${CONTROLLER_BUILD_VERSION#dev-}" != "$CONTROLLER_BUILD_VERSION" ]; } && \
     sh scripts/verify-helper-assets.sh /helper-assets "$HELPER_SOURCE_REVISION" && \
     mkdir -p ui/out/_shiftbox && \
-    cp /helper-assets/macos-helper-release.json /helper-assets/ShiftBox-Local-Helper.dmg /helper-assets/ShiftBox-Local-Helper-windows-x64.exe \
+    cp /helper-assets/macos-helper-release.json /helper-assets/ShiftBox-Local-Helper.dmg /helper-assets/ShiftBox-Local-Helper.pkg /helper-assets/ShiftBox-Local-Helper-windows-x64.exe \
        /helper-assets/ShiftBox-Local-Helper-windows-arm64.exe ui/out/_shiftbox/
 # Go test links this package under its import path while go build links main.
 RUN set -eu; \

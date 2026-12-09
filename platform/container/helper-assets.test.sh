@@ -8,6 +8,8 @@ cd "$stage"
 revision=1234567890123456789012345678901234567890
 printf '%s\n' "$revision" > SOURCE_REVISION
 mac=ShiftBox-Local-Helper.dmg
+pkg=ShiftBox-Local-Helper.pkg
+printf 'xar!test installer\n' > "$pkg"
 x64=ShiftBox-Local-Helper-windows-x64.exe
 arm=ShiftBox-Local-Helper-windows-arm64.exe
 for name in "$mac" "$x64" "$arm"; do printf '%s\n' "$name" > "$name"; done
@@ -29,9 +31,33 @@ write_descriptor() {
 digest=$(hash "$mac" | cut -d' ' -f1)
 size=$(wc -c < "$mac" | tr -d ' ')
 write_descriptor "$digest" "$size" "$revision"
-manifest() { hash "$mac" "$arm" "$x64" "$descriptor" > SHA256SUMS; }
+manifest() { hash "$pkg" "$mac" "$arm" "$x64" "$descriptor" > SHA256SUMS; }
 manifest
 verify "$revision"
+
+# A release needs a browser installer and an independent native update payload.
+mv "$pkg" held.pkg
+reason='missing browser PKG'; reject "$revision"
+mv held.pkg "$pkg"
+mv "$mac" swapped; mv "$pkg" "$mac"; mv swapped "$pkg"
+manifest
+reason='swapped PKG/DMG even with fresh checksums'; reject "$revision"
+# Detect a producer that computed its descriptor after reversing both filenames.
+write_descriptor "$(hash "$mac" | cut -d' ' -f1)" "$(wc -c < "$mac" | tr -d ' ')" "$revision"
+manifest
+reason='swapped payloads before generating a fresh descriptor'; reject "$revision"
+mv "$mac" swapped; mv "$pkg" "$mac"; mv swapped "$pkg"
+write_descriptor "$(hash "$pkg" | cut -d' ' -f1)" "$(wc -c < "$pkg" | tr -d ' ')" "$revision"
+manifest
+reason='descriptor refers to the PKG'; reject "$revision"
+# Even an otherwise valid installer cannot serve as its own disk-image update.
+mv "$mac" held.dmg
+cp "$pkg" "$mac"
+manifest
+reason='same installer published as both artifacts'; reject "$revision"
+mv held.dmg "$mac"
+write_descriptor "$digest" "$size" "$revision"
+manifest
 
 # A development stack may explicitly carry forward both verified Windows
 # installers. Its separate producer record cannot be consumed by a release.

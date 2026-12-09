@@ -263,16 +263,32 @@ paths:
         - name: target
           in: query
           required: false
-          description: Installer platform. Omitting the parameter downloads the macOS disk image.
+          description: Authenticated browser installer download. Omitting the parameter downloads the macOS Installer package (.pkg).
           schema: { type: string, enum: [macos, windows-x64, windows-arm64] }
       responses:
         '200':
-          description: Helper installer for the requested platform
+          description: Mac Installer package or Windows executable for the requested platform
           content:
-            application/x-apple-diskimage:
-              schema: { type: string, format: binary }
             application/octet-stream:
               schema: { type: string, format: binary }
+        default: { $ref: '#/components/responses/Error' }
+
+  /ssh/helper/pairing-capabilities:
+    get:
+      tags: [Workspaces]
+      operationId: getHelperPairingCapabilities
+      security: []
+      description: Reports managed pairing support over HTTPS before an unpaired Mac opens an authentication session.
+      responses:
+        '200':
+          description: Managed pairing protocol supported by this controller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [managedPairingVersion]
+                properties:
+                  managedPairingVersion: { type: integer, enum: [3] }
         default: { $ref: '#/components/responses/Error' }
 
   /ssh/helper/approve:
@@ -292,10 +308,11 @@ paths:
               properties:
                 state: { type: string }
                 challenge: { type: string, description: Base64url SHA-256 proof challenge }
-                redirectUri: { type: string, format: uri, description: Exact numeric HTTP loopback callback }
+                redirectUri: { type: string, format: uri, description: Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for version 3 }
+                pairingVersion: { type: integer, enum: [3], description: Required only for the managed macOS callback }
       responses:
         '200':
-          description: Single-use approval code and state in the exact loopback callback
+          description: Single-use approval code and state in the approved callback
           content:
             application/json:
               schema:

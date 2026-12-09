@@ -3,11 +3,13 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework Foundation -framework Security -framework ServiceManagement -framework LocalAuthentication
+#cgo LDFLAGS: -framework Foundation -framework Security -framework ServiceManagement -framework LocalAuthentication -framework AuthenticationServices
 #include <Security/Security.h>
 #include <stdint.h>
 #include <stdlib.h>
 
+int shiftbox_begin_auth(uintptr_t handle, const char *target);
+void shiftbox_cancel_auth(uintptr_t handle);
 int32_t shiftbox_keychain_read(const char *origin, void **value, size_t *length);
 int32_t shiftbox_keychain_add_slot(const char *slot, const void *value, size_t length);
 int shiftbox_unregister_login(void);
@@ -17,17 +19,17 @@ int32_t shiftbox_keychain_remove(const char *origin);
 int shiftbox_login_item(int supervised, int repair, char **message);
 void shiftbox_open_login_settings(void);
 void shiftbox_installed_release(char **release, int *build, int *protocol, char **osVersion);
-int shiftbox_offer_install(const char *destination);
 void shiftbox_install_guide(const char *destination);
-void shiftbox_show_install_error(const char *message);
 */
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime/cgo"
 	"unsafe"
 )
 
@@ -135,18 +137,6 @@ func showMacInstallGuide(destination string) {
 	C.shiftbox_install_guide(text)
 }
 
-func offerMacInstall(destination string) bool {
-	text := C.CString(destination)
-	defer C.free(unsafe.Pointer(text))
-	return C.shiftbox_offer_install(text) != 0
-}
-
-func showMacInstallError(err error) {
-	text := C.CString(err.Error())
-	defer C.free(unsafe.Pointer(text))
-	C.shiftbox_show_install_error(text)
-}
-
 func installedMacHelperRelease() (release string, build, protocol int, osVersion string) {
 	var label, version *C.char
 	var b, p C.int
@@ -196,4 +186,47 @@ func macPIDHasExecutable(pid int, path string) bool {
 
 func removeMacUpdateSlot(slot string) error {
 	return (nativeHelperStore{}).Remove(slot)
+}
+
+// macWebAuthenticate gives the active OS session sole ownership of its callback.
+// Synchronous cancellation releases the native request before deleting its Go handle.
+func macWebAuthenticate(ctx context.Context, target string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	done := make(chan macAuthResult, 1)
+	handle := cgo.NewHandle(done)
+	defer handle.Delete()
+	id := C.uintptr_t(handle)
+	link := C.CString(target)
+	defer C.free(unsafe.Pointer(link))
+	if C.shiftbox_begin_auth(id, link) == 0 {
+		return "", errors.New("macOS could not open the pairing window; try pairing again")
+	}
+	select {
+	case result := <-done:
+		return result.callback, result.err
+	case <-ctx.Done():
+		C.shiftbox_cancel_auth(id)
+		return "", ctx.Err()
+	}
+}
+
+type macAuthResult struct {
+	callback string
+	err      error
+}
+
+//export shiftboxAuthCompleted
+func shiftboxAuthCompleted(id C.uintptr_t, callback *C.char, status C.int) {
+	result := macAuthResult{}
+	switch status {
+	case 0:
+		result.callback = C.GoString(callback)
+	case 1:
+		result.err = context.Canceled
+	default:
+		result.err = errors.New("macOS could not complete pairing; try pairing again")
+	}
+	cgo.Handle(id).Value().(chan macAuthResult) <- result
 }

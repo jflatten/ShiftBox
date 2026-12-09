@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,8 +27,8 @@ func isInstalledMacBundle(app, home string) bool {
 }
 
 // A mounted or translocated app can explain installation, but cannot register
-// a temporary executable with Service Management. Finder owns the first copy.
-func prepareMacHelperLaunch(ctx context.Context, executable string, supervised bool) (bool, error) {
+// a temporary executable with Service Management. Installer handles fresh installs and migration.
+func prepareMacHelperLaunch(ctx context.Context, executable string, supervised bool, guide func(string)) (bool, error) {
 	app := filepath.Dir(filepath.Dir(filepath.Dir(executable)))
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -40,30 +39,20 @@ func prepareMacHelperLaunch(ctx context.Context, executable string, supervised b
 			return false, macLoginRegistration(true)
 		}
 		err := ensureMacAgentStarted(ctx, app, false)
+		if err == nil {
+			_, dir, err := helperPaths(executable)
+			if err != nil {
+				return true, err
+			}
+			return true, sendMacExplicitOpen(ctx, dir)
+		}
 		// An approval or startup failure leaves the explicit menu available for help.
-		return err == nil, err
+		return false, err
 	}
 	if supervised {
 		return true, errors.New("the login agent must run from the installed ShiftBox Local Helper")
 	}
-	dest := macInstallDestination(home)
-	var volume unix.Statfs_t
-	if err := unix.Statfs(app, &volume); err != nil {
-		return true, fmt.Errorf("locate ShiftBox Local Helper: %w", err)
-	}
-	if volume.Flags&unix.MNT_RDONLY == 0 || !isLegacyMacInstall(ctx, dest) {
-		showMacInstallGuide(dest)
-		return true, nil
-	}
-	if !offerMacInstall(dest) {
-		return true, nil
-	}
-	if err := installAndOpenMacBundle(ctx, app, dest, func(ctx context.Context, path string) error {
-		return exec.CommandContext(ctx, "/usr/bin/open", "-n", path).Run()
-	}); err != nil {
-		showMacInstallError(err)
-		return true, err
-	}
+	guide(macInstallDestination(home))
 	return true, nil
 }
 
@@ -210,82 +199,4 @@ func claimMacRunner(file *os.File, supervised bool) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// The pre-menu app had a fixed build and no helper protocol. Only adopt an
-// intact, sealed older helper at the expected per-user path.
-func isLegacyMacInstall(ctx context.Context, app string) bool {
-	if filepath.Base(app) != macHelperAppName {
-		return false
-	}
-	if err := macVerifySignature(ctx, app, ""); err != nil {
-		return false
-	}
-	data, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", filepath.Join(app, "Contents", "Info.plist")).Output()
-	if err != nil {
-		return false
-	}
-	var info struct {
-		CFBundleExecutable, CFBundleVersion, CFBundlePackageType string
-		ShiftBoxHelperProtocol, ShiftBoxHelperRelease            json.RawMessage
-		LSUIElement                                              bool
-	}
-	if json.Unmarshal(data, &info) != nil {
-		return false
-	}
-	return info.CFBundleVersion == "1" && info.CFBundleExecutable == "shiftbox-helper" && info.CFBundlePackageType == "APPL" &&
-		info.LSUIElement && len(info.ShiftBoxHelperProtocol) == 0 && len(info.ShiftBoxHelperRelease) == 0
-}
-
-// A verified pre-menu app has no updater. Retain its inode through the explicit
-// migration so a failed launch can restore the original installation.
-func installAndOpenMacBundle(ctx context.Context, source, destination string, open func(context.Context, string) error) error {
-	parent := filepath.Dir(destination)
-	dir, err := os.Open(parent)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	if err := lockRunner(dir); err != nil {
-		return fmt.Errorf("another installation is using %s: %w", parent, err)
-	}
-	incumbent, err := os.Lstat(destination)
-	if err != nil {
-		return err
-	}
-	if !incumbent.IsDir() || !isLegacyMacInstall(ctx, destination) {
-		return fmt.Errorf("an app already exists at %s; open that copy to manage it", destination)
-	}
-	stage, err := os.MkdirTemp(parent, ".shiftbox-install-")
-	if err != nil {
-		return err
-	}
-	keepBackup := false
-	defer func() {
-		if !keepBackup {
-			os.RemoveAll(stage)
-		}
-	}()
-	bundle := filepath.Join(stage, macHelperAppName)
-	if err := runMacBundleTool(ctx, "/usr/bin/ditto", "--rsrc", "--extattr", "--qtn", source, bundle); err != nil {
-		return err
-	}
-	if err := macVerifySignature(ctx, bundle, macPublisherTeamID); err != nil {
-		return err
-	}
-	unchanged, err := os.Lstat(destination)
-	if err != nil || !os.SameFile(incumbent, unchanged) {
-		return errors.New("the previous helper changed during installation; reopen the disk image")
-	}
-	if err := unix.RenamexNp(bundle, destination, unix.RENAME_SWAP); err != nil {
-		return err
-	}
-	if err := open(ctx, destination); err != nil {
-		if rollback := unix.RenamexNp(bundle, destination, unix.RENAME_SWAP); rollback != nil {
-			keepBackup = true
-			return fmt.Errorf("could not open the helper or restore its prior copy at %s: %w", bundle, errors.Join(err, rollback))
-		}
-		return fmt.Errorf("open the installed app at %s: %w", destination, err)
-	}
-	return nil
 }

@@ -34,10 +34,26 @@ type pairingApproval struct {
 	expires                            time.Time
 }
 
+const managedPairingCallback = "com.shiftbox.local-helper://pairing/callback"
+
+// An unpaired helper needs only the public protocol version before opening a managed session.
+func managedPairingCapabilities(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.TLS == nil {
+		WriteProblem(w, RequestID(r.Context()), sshDenied)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		ManagedPairingVersion int `json:"managedPairingVersion"`
+	}{3})
+}
+
 type pairingRequest struct {
-	State       string `json:"state"`
-	Challenge   string `json:"challenge"`
-	RedirectURI string `json:"redirectUri"`
+	PairingVersion int    `json:"pairingVersion,omitempty"`
+	State          string `json:"state"`
+	Challenge      string `json:"challenge"`
+	RedirectURI    string `json:"redirectUri"`
 }
 
 type pairingExchange struct {
@@ -62,7 +78,7 @@ func (s *helperPairing) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	var input pairingRequest
 	err = DecodeJSON(w, r, &input, 4096)
-	redirect := pairingLoopback(input.RedirectURI)
+	redirect := input.callback()
 	if err == nil && (redirect == nil || !pairingOpaque(input.State, 22, 128) || !pairingDigest(input.Challenge)) {
 		err = Problem{Status: http.StatusBadRequest, Code: "ssh.pairing_request_invalid", Title: "Invalid local helper pairing request"}
 	}
@@ -203,6 +219,21 @@ func pairingOpaque(value string, minimum, maximum int) bool {
 		}
 	}
 	return true
+}
+
+// Legacy clients provide a numeric loopback listener. The managed session
+// returns only to the single callback registered by the ShiftBox Mac helper.
+func (input pairingRequest) callback() *url.URL {
+	switch input.PairingVersion {
+	case 0:
+		return pairingLoopback(input.RedirectURI)
+	case 3:
+		if input.RedirectURI == managedPairingCallback {
+			u, _ := url.Parse(managedPairingCallback)
+			return u
+		}
+	}
+	return nil
 }
 
 func pairingLoopback(value string) *url.URL {

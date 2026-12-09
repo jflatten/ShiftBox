@@ -2,6 +2,11 @@
 // a query must disable UI before the first call that could access a credential.
 #import "../native_darwin.m"
 
+// A Keychain policy probe must never enter the interactive pairing bridge.
+void shiftboxAuthCompleted(uintptr_t request, char *callback, int status) {
+    abort();
+}
+
 int main(void) {
     @autoreleasepool {
         NSDictionary *query = helper_query("unit-test-slot");

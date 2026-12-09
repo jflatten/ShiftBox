@@ -16,7 +16,7 @@ if [ "${#revision}" -ne 40 ] || [ ! -f SOURCE_REVISION ] || [ -L SOURCE_REVISION
     exit 1
 fi
 case "${3:-}" in
-    '') set -- macos-helper-release.json ShiftBox-Local-Helper.dmg ShiftBox-Local-Helper-windows-x64.exe ShiftBox-Local-Helper-windows-arm64.exe ;;
+    '') set -- macos-helper-release.json ShiftBox-Local-Helper.dmg ShiftBox-Local-Helper.pkg ShiftBox-Local-Helper-windows-x64.exe ShiftBox-Local-Helper-windows-arm64.exe ;;
     windows) set -- ShiftBox-Local-Helper-windows-x64.exe ShiftBox-Local-Helper-windows-arm64.exe ;;
     *) echo 'Unknown helper asset set.' >&2; exit 2 ;;
 esac
@@ -48,10 +48,18 @@ if [ -d windows-source ] || [ -n "${SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION:-}" ];
     [ "$windows_sums" = "$(sed "s/$cr$//" windows-source/SHA256SUMS | sort)" ] || exit 1
 fi
 
-# The checksum manifest binds the four files together. The descriptor must also
+# The checksum manifest binds both Mac artifacts, the descriptor and both Windows installers. The descriptor must also
 # identify the exact disk image and producer revision the native endpoint serves.
 if [ "$1" = macos-helper-release.json ]; then
     digest=$(printf '%s\n' "$computed" | awk '$2=="ShiftBox-Local-Helper.dmg" {print $1}')
+    # Catch a producer mixing up the browser installer and updater even if it
+    # calculated its checksums after naming the wrong files. A flat PKG is XAR.
+    pkg_magic=$(od -An -N4 -tx1 ShiftBox-Local-Helper.pkg | tr -d '[:space:]')
+    pkg_digest=$(printf '%s\n' "$computed" | awk '$2=="ShiftBox-Local-Helper.pkg" {print $1}')
+    if [ "$pkg_magic" != 78617221 ] || [ "$pkg_digest" = "$digest" ]; then
+        echo 'Expected a flat macOS installer and a separate update disk image.' >&2
+        exit 1
+    fi
     size=$(wc -c < ShiftBox-Local-Helper.dmg)
     jq -es --arg revision "$revision" --arg digest "$digest" --argjson size "$size" '
       length == 1 and (.[0] |

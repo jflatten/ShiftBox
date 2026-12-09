@@ -20,6 +20,8 @@ import (
 // request. Its build stamp is independent of guest enrollment compatibility.
 var MacHelperControllerVersion = "development"
 
+var macHelperUpdateImage = helperInstaller{"ShiftBox-Local-Helper.dmg", "application/x-apple-diskimage", "macOS"}
+
 // Private release assets are immutable for the life of the controller. Verify
 // the full image once when constructing the router, before advertising an offer.
 func embeddedMacRelease(files fs.FS) helperrelease.Metadata {
@@ -37,7 +39,7 @@ func embeddedMacRelease(files fs.FS) helperrelease.Metadata {
 	if err != nil || len(data) > 32<<10 || json.Unmarshal(data, &pkg) != nil || pkg.Validate() != nil || pkg.SourceRevision == "" {
 		return metadata
 	}
-	image, err := files.Open(helperInstallers["macos"].filename)
+	image, err := files.Open(macHelperUpdateImage.filename)
 	if err != nil {
 		return metadata
 	}
@@ -71,7 +73,7 @@ func (s workspaceSSH) macReleaseRead(files fs.FS, release helperrelease.Metadata
 				WriteProblem(w, RequestID(ctx), Problem{Status: http.StatusNotFound, Code: "ssh.helper_unavailable", Title: "The macOS helper update is unavailable"})
 				return
 			}
-			serveFixedInstaller(w, r, files, helperInstallers["macos"])
+			serveFixedInstaller(w, r, files, macHelperUpdateImage)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -43,14 +43,14 @@ Open **Actions → View progress** to follow the operation. The **Performance** 
 
 ### Installing and pairing the local helper
 
-Current Windows and macOS helpers ship without a verified publisher. Windows or macOS may block installation under your organization’s policy. Obtain the installer from your own controller.
+Download the installer from your own controller. Your organization’s Windows policy may require approval to run the Windows installer.
 
 1. From your ShiftBox user menu, open **Install Local Helper**. Select the download for your computer. **Other downloads** lets you change the platform before downloading. If Windows offers both architectures, check **Settings → System → About → System type**. Choose **x64** for an x64-based processor or **ARM64** for an ARM-based processor.
 2. Install the helper for your platform.
-   - **macOS** — Open the downloaded disk image in Finder. In a second Finder window, choose **Go → Home**. Open the **Applications** folder there, or create it with **File → New Folder**. Drag **ShiftBox Local Helper** from the disk image into that folder. Eject the disk image and open the installed app from `~/Applications`. If macOS requests approval for automatic startup, open **System Settings → General → Login Items**.
+   - **macOS** — Open **ShiftBox-Local-Helper.pkg** and follow Installer to install for your account. Then open **ShiftBox Local Helper** in your home Applications folder (`~/Applications`). If macOS requests approval for automatic startup, open **System Settings → General → Login Items**.
    - **Windows 11** — Open the installer from the account that will use the helper. Setup starts the helper automatically for both standard users and administrators.
-3. On macOS, open the ShiftBox menu bar icon and choose **Pair Helper…**. On Windows, the installer starts pairing automatically. A helper packaged for your controller already has its address. If you install a portable build, use **Copy URL** on the download page when the helper asks for the controller address.
-4. Sign in if prompted. The same browser tab returns to the pairing request. Check the **Controller** and **Account**. Select **Pair helper** only if you started this request on this computer and want the helper to discover and connect to your eligible workspaces. **Cancel** ends the request. If the request expires on macOS, open the menu bar icon and choose the pairing action again. On Windows, reopen the helper to start again.
+3. On your first open on macOS, choose **Connect**. To defer, choose **Later** and use **Pair Helper…** from the menu bar when ready. On Windows, the installer starts pairing automatically. A helper packaged for your controller already has its address. If you install a portable build, use **Copy URL** on the download page when the helper asks for the controller address.
+4. Sign in if prompted. On macOS the helper opens a system-managed sign-in window. On Windows the browser returns to the pairing request. Check the **Controller** and **Account**. Select **Pair helper** only if you started this request on this computer and want the helper to discover and connect to your eligible workspaces. On macOS, approval or **Cancel** closes the sign-in window and returns you to the helper. If the request expires on macOS, open the menu bar icon and choose the pairing action again. On Windows, reopen the helper to start again.
 
 After the helper finishes pairing and syncs, use the command from **Connect with SSH**. In VS Code Desktop, open **Remote-SSH: Connect to Host…** and select the same alias. On Windows, if the helper reports a missing OpenSSH Client, ask a Windows administrator to install it, then reopen the helper.
 
@@ -66,7 +66,7 @@ Claude runs shell commands, reads and writes files, and runs workspace-configure
 
 ### Managing the macOS helper
 
-Open the ShiftBox icon in the menu bar to see your current controller, pairing, and installed helper version. **Change Controller…** lets you enter another controller’s HTTPS address. **Re-pair Helper…** renews the pairing at the current address. Check the proposed controller and account in the browser before approving. Each Mac user has their own selection.
+Open the ShiftBox icon in the menu bar to see your current controller, pairing, and installed helper version. **Change Controller…** lets you enter another controller’s HTTPS address. **Re-pair Helper…** renews the pairing at the current address. Check the proposed controller and account in the sign-in window before approving. Canceling a re-pair keeps your working connection. Each Mac user has their own selection.
 
 **Starts automatically at login** means the signed-in user’s background service is running the menu. If the menu says **Running manually — check Login Items**, open **Login Items Settings…** to check approval. A separate update line says **Helper is up to date** when the controller offers the current build.
 
@@ -74,11 +74,9 @@ If changing the controller or account would close workspace connections, choose 
 
 **Compatible** means this helper speaks a protocol the controller accepts. **Helper update required** and **Controller update required** identify the component to update. Older controllers may show **Compatibility unknown**. When offline, the menu labels a previously observed controller version **last seen**. Reconnect to check for an update.
 
-When moving from a helper that predates the menu bar, open the new controller DMG and choose **Install**. If the icon has not appeared, quit the old helper runner in Activity Monitor after checking its path, or sign out and back in when ready. An existing workspace SSH connection can stay open while the old runner exits.
+When moving from a pre-menu helper or an ad-hoc test build such as build 5 or 6, run the signed PKG once when it becomes available on your controller. Open the installed app from `~/Applications`. If the signed app needs a new pairing, choose **Pair Helper…** and confirm the controller and account. Subsequent signed releases use **Update Helper**.
 
-If you use an ad-hoc test build such as build 5 or 6, install the first Developer ID–signed release once from the controller’s DMG when it becomes available. In Finder, replace the app in `~/Applications`, eject the DMG and open the installed copy. If its menu asks you to pair again, choose **Pair Helper…** and approve it in the browser. Subsequent signed releases use **Update Helper**.
-
-Choose **Update Helper** to download and verify the package from the paired controller. An established SSH connection can stay open during an in-place update. A connection that is still opening, a Claude handoff, or a move to a different folder can leave the update pending. Let the handoff finish, or close the affected workspace connections when you are ready. A shared installation that requires administrator access offers **Move Helper** to install in your Applications folder. **Keep Current Location** cancels the move. After the helper returns, open its menu to check the new version. If the update fails, review the message and choose **Retry** to check the controller’s offer again.
+Choose **Update Helper** to let the helper download and verify the update disk image from the paired controller. An established SSH connection can stay open during an in-place update. A connection that is still opening, a Claude handoff, or a move to a different folder can leave the update pending. Let the handoff finish, or close the affected workspace connections when you are ready. A shared installation that requires administrator access offers **Move Helper** to install in your Applications folder. **Keep Current Location** cancels the move. After the helper returns, open its menu to check the new version. If the update fails, review the message and choose **Retry** to check the controller’s offer again.
 
 ### Updating or removing the Windows helper
 
