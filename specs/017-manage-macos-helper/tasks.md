@@ -195,4 +195,4 @@ Write the commented tests T055–T057 first. These three tasks can run in parall
 
 - [X] T073 [P] Test and fix obsolete update failures after native or package upgrades. Preserve actionable failures and retry when a newer eligible build is available.
 - [X] T074 [P] Test and expose the same one-click update and retry actions in About ShiftBox Helper, using current availability and preserving dismissal.
-- [ ] T075 Verify the signed in-app update candidate, publish it to the test controller, and leave the installed Mac helper to the tester for the build 11 walkthrough.
+- [X] T075 Verify the signed in-app update candidate, publish it to the test controller, and leave the installed Mac helper to the tester for the build 11 walkthrough.
