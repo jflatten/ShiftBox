@@ -23,6 +23,7 @@ type macHelper struct {
 	updateRunning bool
 	updateRetry   bool
 	updateStatus  string
+	updateIntent  macUpdateIntent
 	stopRunner    context.CancelFunc
 	wakeRefreshed chan struct{}
 	selected      helperSelection
@@ -88,8 +89,6 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	h.stopRunner = cancel
-	h.updateStatus = macUpdateRetry(dir)
-	h.updateRetry = h.updateStatus != ""
 	defer cancel()
 	menuReady := make(chan struct{})
 	stopOpens, err := listenMacExplicitOpen(dir, menuReady, func() { h.firstOpen(showMacFirstConnect) })
@@ -108,6 +107,8 @@ func runMacHelper(ctx context.Context, exe, configured string, supervised bool) 
 		}); err != nil {
 			return
 		}
+		// The worker clears previous failures only after this runner signals readiness.
+		h.restoreMacUpdateRetry()
 		h.pollController(ctx)
 	}()
 	return runMacHelperUI(ctx, &h.menu, h.action, func() {

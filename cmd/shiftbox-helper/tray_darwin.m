@@ -109,6 +109,11 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     [self updateMenu:self.item.menu];
 }
 
+- (NSString *)updateActionTitle {
+    if (![self.snapshot[@"UpdateAvailable"] boolValue]) return nil;
+    return [self.snapshot[@"RetryAvailable"] boolValue] ? @"Retry Update" : @"Update Helper";
+}
+
 - (void)updateMenu:(NSMenu *)menu {
     NSDictionary *s = self.snapshot;
     [menu removeAllItems];
@@ -132,9 +137,8 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
         SEL action = [pairing isEqualToString:@"Sign in to continue"] ? @selector(signIn:) : @selector(pair:);
         addAction(menu, pairAction, action, self).enabled = !pending;
     }
-    BOOL retry = [s[@"RetryAvailable"] boolValue];
-    addAction(menu, retry ? @"Retry Update" : @"Update Helper", @selector(update:), self).enabled =
-        retry || [s[@"UpdateAvailable"] boolValue];
+    NSString *updateTitle = [self updateActionTitle];
+    addAction(menu, updateTitle ?: @"Update Helper", @selector(update:), self).enabled = updateTitle != nil;
     if ([s[@"LoginSettings"] boolValue]) {
         addAction(menu, @"Open Login Items Settings…", @selector(loginSettings:), self);
     }
@@ -161,6 +165,8 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     alert.messageText = @"About ShiftBox Helper";
     alert.informativeText = [lines componentsJoinedByString:@"\n\n"];
     [alert addButtonWithTitle:@"OK"];
+    NSString *updateTitle = [self updateActionTitle];
+    if (updateTitle) [alert addButtonWithTitle:updateTitle];
     return alert;
 }
 
@@ -168,8 +174,12 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     if (self.confirming || self.inputAlert || shiftbox_auth_active()) return;
     [self refresh];
     self.confirming = YES;
-    runUserAlert([self aboutAlert]);
+    NSModalResponse response = runUserAlert([self aboutAlert]);
     self.confirming = NO;
+    if (response == NSAlertSecondButtonReturn) {
+        [self refresh];
+        if ([self updateActionTitle]) [self update:sender];
+    }
 }
 
 - (void)menuWillOpen:(NSMenu *)menu {

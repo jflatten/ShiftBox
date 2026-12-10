@@ -1,9 +1,22 @@
 // Construct menu items and the About alert without displaying either or accessing a real pairing.
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #include <stdint.h>
 
 char *shiftboxMenuSnapshot(uintptr_t id) { return NULL; }
-void shiftboxMenuAction(uintptr_t id, char *action, char *argument) { abort(); }
+static NSUInteger updates;
+void shiftboxMenuAction(uintptr_t id, char *action, char *argument) {
+    if (strcmp(action, "update") || *argument) abort();
+    updates++;
+}
+
+// Exercise the production modal response handler without presenting a window or starting an update.
+static NSModalResponse aboutResponse;
+static NSMutableDictionary *withdrawOffer;
+static NSModalResponse testModal(id receiver, SEL selector) {
+    if (withdrawOffer) withdrawOffer[@"UpdateAvailable"] = @NO;
+    return aboutResponse;
+}
 int shiftboxMenuOriginValid(char *value) { return 0; }
 int shiftboxMenuConfirmAllowed(uintptr_t id) { return 0; }
 void shiftboxMenuReady(uintptr_t id) { abort(); }
@@ -39,12 +52,15 @@ static void checkLight(NSMenu *menu, NSString *title, NSImageName name) {
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        Method modal = class_getInstanceMethod(NSAlert.class, @selector(runModal));
+        class_replaceMethod(NSAlert.class, @selector(runModal), (IMP)testModal, method_getTypeEncoding(modal));
         ShiftBoxMenu *controller = [[[ShiftBoxMenu alloc] init] autorelease];
         NSMutableDictionary *snapshot = [@{
             @"Origin": @"https://test.shiftbox.dev", @"Connection": @"Offline", @"Pairing": @"Paired",
             @"ControllerVersion": @"controller-12", @"HelperVersion": @"helper-8", @"LastSeenLabel": @"yesterday",
             @"Compatibility": @"Compatible", @"StartupStatus": @"Starts automatically at login",
-            @"UpdateStatus": @"Update failed", @"Detail": @"A diagnostic", @"RetryAvailable": @YES,
+            @"UpdateStatus": @"Update failed", @"Detail": @"A diagnostic", @"RetryAvailable": @YES, @"UpdateAvailable": @YES,
             @"PairAction": @"Re-pair Helper…", @"LoginSettings": @YES
         } mutableCopy];
         NSMenu *menu = [[[NSMenu alloc] init] autorelease];
@@ -68,7 +84,33 @@ int main(void) {
         for (NSString *field in @[@"controller-12", @"helper-8", @"yesterday", @"Compatible", @"Starts automatically at login", @"Update failed", @"A diagnostic"]) {
             require([alert.informativeText containsString:field], [NSString stringWithFormat:@"About is missing %@", field]);
         }
-        require(alert.buttons.count == 1, @"About needs a dismissal button");
+        // About exposes the same update command for a new offer and for a retry.
+        for (NSNumber *retry in @[@YES, @NO]) {
+            snapshot[@"RetryAvailable"] = retry;
+            NSString *title = retry.boolValue ? @"Retry Update" : @"Update Helper";
+            NSArray *buttons = [[[controller aboutAlert] buttons] valueForKey:@"title"];
+            require(([buttons isEqualToArray:@[@"OK", title]]), @"About needs dismissal and the available update action");
+            NSUInteger before = updates;
+            aboutResponse = NSAlertFirstButtonReturn;
+            [controller showAbout:nil];
+            require(updates == before, @"dismissing About must not start an update");
+            aboutResponse = NSAlertSecondButtonReturn;
+            [controller showAbout:nil];
+            require(updates == before + 1, @"the update button must dispatch exactly one update command");
+        }
+        // The controller may withdraw its offer while the dialog is open.
+        NSUInteger before = updates;
+        withdrawOffer = snapshot;
+        [controller showAbout:nil];
+        withdrawOffer = nil;
+        require(updates == before, @"an offer withdrawn before confirmation must not start an update");
+        // A stale retry or unavailable offer must not let the user start an update from either surface.
+        snapshot[@"RetryAvailable"] = @YES;
+        snapshot[@"UpdateAvailable"] = @NO;
+        [controller updateMenu:menu];
+        require([[controller aboutAlert].buttons count] == 1, @"About should offer only dismissal when no update is available");
+        NSMenuItem *inactive = [menu itemWithTitle:@"Update Helper"];
+        require(inactive && !inactive.enabled, @"the menu must disable updates when the controller has no offer");
         // A long, unbroken diagnostic path should wrap inside the modal and never widen the menu.
         NSString *longPath = [@"/Applications/ShiftBox/" stringByPaddingToLength:380 withString:@"long-path/" startingAtIndex:0];
         snapshot[@"Detail"] = longPath;

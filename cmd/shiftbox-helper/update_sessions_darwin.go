@@ -70,7 +70,8 @@ func (h *macHelper) beginMacUpdate() (macUpdateIntent, bool) {
 	}
 	h.updateRunning = true
 	h.updateRetry = false
-	return macUpdateIntent{h.selected, *h.releaseReport.Offer}, true
+	h.updateIntent = macUpdateIntent{h.selected, *h.releaseReport.Offer}
+	return h.updateIntent, true
 }
 
 // Keep progress visible while ordinary refresh replaces connection and release data.
@@ -84,21 +85,18 @@ func (h *macHelper) updateProgress(message string, running, retry bool) {
 }
 func (h *macHelper) applyUpdateStatus(o *helperMenuObservation) {
 	o.UpdateStatus = h.releaseReport.Detail
-	if h.updateStatus != "" {
+	o.UpdateAvailable = h.releaseReport.Offer != nil && !h.updateRunning && !h.pairing
+	matchesOffer := o.UpdateAvailable && h.selected == h.updateIntent.Selection &&
+		h.releaseReport.Offer.Build == h.updateIntent.Package.Build &&
+		strings.EqualFold(h.releaseReport.Offer.SHA256, h.updateIntent.Package.SHA256)
+	o.RetryAvailable = matchesOffer && h.updateRetry
+	if h.updateStatus != "" && (h.updateRunning || matchesOffer) {
 		o.UpdateStatus = h.updateStatus
 	}
-	o.RetryAvailable = h.updateRetry && !h.updateRunning
-	o.UpdateAvailable = h.releaseReport.Offer != nil && !h.updateRunning && !h.pairing
 }
 
 func (h *macHelper) updateFromMenu(ctx context.Context) {
-	// Retry may be presented after a restart or a network failure.
-	h.mu.Lock()
-	retry := h.updateRetry && !h.updateRunning
-	h.mu.Unlock()
-	if retry {
-		h.refresh(ctx)
-	}
+	// Pin the displayed offer before fetching fresh metadata, including on Retry.
 	intent, ok := h.beginMacUpdate()
 	if !ok {
 		return

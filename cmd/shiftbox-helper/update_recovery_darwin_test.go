@@ -78,7 +78,7 @@ func (u *updateTestFixture) assertWorking(t *testing.T) {
 	if got := readSSHConfigFixture(t, u.txn.paths.ConfigFile); !strings.Contains(got, macUpdateExecutable(r.Original)) || !strings.Contains(got, "Host personal") {
 		t.Fatalf("restored aliases %q", got)
 	}
-	if len(u.starts) == 0 || u.starts[len(u.starts)-1] != r.Original || !strings.Contains(macUpdateRetry(u.txn.dir), "Retry Update") {
+	if len(u.starts) == 0 || u.starts[len(u.starts)-1] != r.Original || !strings.Contains(readMacUpdateFailure(u.txn.dir).Message, "Retry Update") {
 		t.Fatalf("rollback registration %v or missing Retry Update action", u.starts)
 	}
 }
@@ -122,7 +122,7 @@ func TestMacUpdateInterruptedPhases(t *testing.T) {
 			if stage == "confirmed" {
 				sel, _ := committedMacSelection(tx.dir)
 				got, _ := os.ReadFile(macUpdateExecutable(tx.r.Destination))
-				if sel != tx.r.nextSelection() || string(got) != "candidate" || macUpdateRetry(tx.dir) != "" {
+				if sel != tx.r.nextSelection() || string(got) != "candidate" || readMacUpdateFailure(tx.dir).Message != "" {
 					t.Fatal("committed successor did not survive restart")
 				}
 			} else {
@@ -327,5 +327,53 @@ func TestMacUpdateTerminalCleanup(t *testing.T) {
 				t.Fatalf("completed journal still present: %v", err)
 			}
 		})
+	}
+}
+
+// Relaunch after rollback recovers Retry for that exact offer. A successor that
+// starts before confirmation and a package upgrade must not resurrect the old failure.
+func TestMacUpdateRestoreActionableRetry(t *testing.T) {
+	u := newUpdateTestFixture(t)
+	tx := &u.txn
+	tx.ops.assess = func(context.Context, string) error { return errors.New("Gatekeeper rejected candidate") }
+	if err := tx.execute(t.Context(), u.session); err == nil {
+		t.Fatal("execute(rejected candidate) = nil, want a rollback")
+	}
+	h := macHelper{dataDir: tx.dir, paths: tx.paths, selected: tx.r.Old, releaseReport: helperReleaseReport{Offer: &tx.r.Offer}}
+	h.restoreMacUpdateRetry()
+	var state helperMenuObservation
+	h.applyUpdateStatus(&state)
+	if !state.RetryAvailable || !strings.Contains(state.UpdateStatus, "Gatekeeper rejected candidate") {
+		t.Fatalf("restoreMacUpdateRetry(working incumbent) = %+v, want actionable rejection", state)
+	}
+	h.releaseReport = helperReleaseReport{Status: 200, Detail: "Helper is up to date"}
+	h.applyUpdateStatus(&state)
+	if state.RetryAvailable || state.UpdateStatus != h.releaseReport.Detail {
+		t.Errorf("applyUpdateStatus(after install) = %q, retry %t; want up to date without retry", state.UpdateStatus, state.RetryAvailable)
+	}
+	// A PKG can install an intermediate build while an even newer offer remains.
+	// A failure attached to the old app must not mark its replacement as failed.
+	if err := os.Rename(tx.r.Original, tx.r.Original+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(tx.r.Original, 0700); err != nil {
+		t.Fatal(err)
+	}
+	replaced := macHelper{dataDir: tx.dir, paths: tx.paths, selected: tx.r.Old, releaseReport: helperReleaseReport{Offer: &tx.r.Offer, Detail: "Update available"}}
+	replaced.restoreMacUpdateRetry()
+	replaced.applyUpdateStatus(&state)
+	if state.RetryAvailable || !state.UpdateAvailable || state.UpdateStatus != "Update available" {
+		t.Errorf("restoreMacUpdateRetry(replaced bundle) = %+v, want new offer without Retry", state)
+	}
+	// Pre-build-12 records do not identify a package or pairing. They cannot
+	// establish that a corrected offer has failed on the newly installed build.
+	if err := writeHelperState(filepath.Join(tx.dir, "update-retry.json"), "Old Gatekeeper rejection"); err != nil {
+		t.Fatal(err)
+	}
+	legacy := macHelper{dataDir: tx.dir, paths: tx.paths, selected: tx.r.Old, releaseReport: helperReleaseReport{Offer: &tx.r.Offer, Detail: "Update available"}}
+	legacy.restoreMacUpdateRetry()
+	legacy.applyUpdateStatus(&state)
+	if state.RetryAvailable || state.UpdateStatus != "Update available" || !state.UpdateAvailable {
+		t.Errorf("restoreMacUpdateRetry(legacy record) = %+v, want available offer without obsolete failure", state)
 	}
 }

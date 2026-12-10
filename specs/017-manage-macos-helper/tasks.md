@@ -190,3 +190,9 @@ Write the commented tests T055–T057 first. These three tasks can run in parall
 - [X] T070 [P] Test and implement macOS durable pairing, serialized and retryable Keychain renewal, explicit reauthentication, and distinct offline, seven-day expiry, revocation and locked Keychain states across helper entry points.
 - [X] T071 [P] Test and implement account controls to list and revoke a paired helper and explicitly approve durable access or renew identity authorization.
 - [X] T072 Integrate the versioned controller endpoints with the helper and management UI, verify revocation, reconnect and legacy compatibility, and document the resulting contract.
+
+## In-app update walkthrough
+
+- [X] T073 [P] Test and fix obsolete update failures after native or package upgrades. Preserve actionable failures and retry when a newer eligible build is available.
+- [X] T074 [P] Test and expose the same one-click update and retry actions in About ShiftBox Helper, using current availability and preserving dismissal.
+- [ ] T075 Verify the signed in-app update candidate, publish it to the test controller, and leave the installed Mac helper to the tester for the build 11 walkthrough.

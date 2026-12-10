@@ -195,3 +195,47 @@ func TestMacUpdateForRetiredSelection(t *testing.T) {
 		t.Errorf("retired selection: decision=%q, error=%v", decision, err)
 	}
 }
+
+// A failure remains actionable only for the verified offer and pairing that failed.
+// Reconnect can restore Retry, while a newer install, replacement offer, or changed
+// controller must show its own status.
+func TestMacUpdateRetryFollowsCurrentOffer(t *testing.T) {
+	offer := downloadTestOffer("failed offer")
+	selected := helperSelection{Generation: 2, Origin: "https://work.test", AccountID: "owner", KeychainSlot: "slot"}
+	h := macHelper{selected: selected, releaseReport: helperReleaseReport{Offer: &offer}}
+	if _, ok := h.beginMacUpdate(); !ok {
+		t.Fatal("beginMacUpdate(failed offer) = false, want true")
+	}
+	const failure = "macOS declined the candidate"
+	h.updateProgress(failure, false, true)
+	other := offer
+	other.SHA256 = strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name      string
+		report    helperReleaseReport
+		wantRetry bool
+	}{
+		{"offline", helperReleaseReport{Offline: true, Detail: "Waiting for controller"}, false},
+		{"unauthorized", helperReleaseReport{Status: 401, Detail: "Re-pair Helper"}, false},
+		{"already installed by PKG", helperReleaseReport{Status: 200, Detail: "Helper is up to date"}, false},
+		{"offer replaced", helperReleaseReport{Status: 200, Detail: "New offer", Offer: &other}, false},
+		{"original offer after reconnect", helperReleaseReport{Status: 200, Offer: &offer}, true},
+		{"pairing replaced", helperReleaseReport{Status: 200, Detail: "Update available", Offer: &offer}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "pairing replaced" {
+				h.selected.Generation++
+			}
+			h.releaseReport = tc.report
+			var o helperMenuObservation
+			h.applyUpdateStatus(&o)
+			want := tc.report.Detail
+			if tc.wantRetry {
+				want = failure
+			}
+			if o.UpdateStatus != want || o.RetryAvailable != tc.wantRetry {
+				t.Errorf("applyUpdateStatus(%s) = %q, retry %t; want %q, retry %t", tc.name, o.UpdateStatus, o.RetryAvailable, want, tc.wantRetry)
+			}
+		})
+	}
+}

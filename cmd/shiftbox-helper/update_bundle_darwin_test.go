@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jflatten/ShiftBox/internal/helperrelease"
+	"golang.org/x/sys/unix"
 )
 
 func macBundleFixture(t *testing.T, app, id, executable string) helperrelease.Package {
@@ -206,6 +207,21 @@ func TestStagePackagedMacUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if macPublisherTeamID != "" {
+		// Gatekeeper assesses the replacement at its installed path after the
+		// worker exchanges bundles. Exercise that check in a private directory.
+		installed := filepath.Join(t.TempDir(), macHelperAppName)
+		if err := os.Mkdir(installed, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := renameMacUpdateBundle(path, installed, unix.RENAME_SWAP); err != nil {
+			t.Fatal(err)
+		}
+		if err := workerUpdateOps(dir, macUpdateRecord{}).assess(t.Context(), installed); err != nil {
+			t.Fatal(err)
+		}
+		if err := renameMacUpdateBundle(installed, path, unix.RENAME_SWAP); err != nil {
+			t.Fatal(err)
+		}
 		// A valid signed offer from the real team must fail the same check under a different pin.
 		otherTeam := "AAAAAAAAAA"
 		if otherTeam == macPublisherTeamID {

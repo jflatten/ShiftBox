@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -301,7 +300,9 @@ func (tx *macUpdateTxn) rollback(ctx context.Context, reason error) error {
 	if err := restoreMacSSHBlock(tx.paths, r.OldBlock); err != nil {
 		return err
 	}
-	if err := writeHelperState(filepath.Join(tx.dir, "update-retry.json"), "Update failed. "+reason.Error()+". Choose Retry Update to try again."); err != nil {
+	failure := macUpdateFailure{Bundle: r.OldID, Intent: macUpdateIntent{r.Old, r.Offer},
+		Message: "Update failed. " + reason.Error() + ". Choose Retry Update to try again."}
+	if err := writeHelperState(filepath.Join(tx.dir, "update-retry.json"), failure); err != nil {
 		return err
 	}
 	if err := tx.ops.start(ctx, r.Original); err != nil {
@@ -353,13 +354,40 @@ func (tx *macUpdateTxn) cleanup(success bool) error {
 	return removeMacState(tx.dir, "update.json")
 }
 
-func macUpdateRetry(dir string) string {
-	var reason string
-	data, err := os.ReadFile(filepath.Join(dir, "update-retry.json"))
-	if err == nil && len(data) <= 4096 {
-		_ = json.Unmarshal(data, &reason)
+type macUpdateFailure struct {
+	Bundle  macBundleID
+	Intent  macUpdateIntent
+	Message string
+}
+
+func readMacUpdateFailure(dir string) macUpdateFailure {
+	file, err := os.Open(filepath.Join(dir, "update-retry.json"))
+	if err != nil {
+		return macUpdateFailure{}
 	}
-	return reason
+	defer file.Close()
+	var failure macUpdateFailure
+	// Older records were bare strings with no way to identify the failed offer.
+	if err := readHelperResponse(file, &failure, 8192); err != nil {
+		return macUpdateFailure{}
+	}
+	return failure
+}
+
+func (h *macHelper) restoreMacUpdateRetry() {
+	failure := readMacUpdateFailure(h.dataDir)
+	if failure.Message == "" {
+		return
+	}
+	installed, err := macBundleIdentity(macUpdateApp(h.paths.HelperExecutable))
+	if err != nil || installed != failure.Bundle {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.updateIntent.Selection.Origin == "" {
+		h.updateIntent, h.updateStatus, h.updateRetry = failure.Intent, failure.Message, true
+	}
 }
 
 type macUpdateReady struct {
