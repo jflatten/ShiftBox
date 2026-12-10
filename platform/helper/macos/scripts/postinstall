@@ -1,0 +1,22 @@
+#!/bin/sh
+# In Apple's CurrentUserHomeDirectory domain, $2 is the installing user's
+# absolute Applications directory. Never run code from a home directory as root.
+set -eu
+uid=$(/usr/bin/id -u)
+if [ "$uid" = 0 ] || [ -z "${HOME:-}" ] || [ "${2:-}" != "$HOME/Applications" ]; then
+    echo 'ShiftBox must be installed in the current user’s Applications folder.' >&2
+    exit 1
+fi
+
+# A previous install may have stopped the login job before it could restart it.
+# The app reconciles that state whenever the user's graphical session exists.
+/bin/launchctl print "gui/$uid" >/dev/null 2>&1 || {
+    result=$?
+    case "$result" in
+        112) exit 0 ;; # launchd could not find the GUI domain
+        *) echo "Could not inspect the current login session (launchctl $result)." >&2; exit "$result" ;;
+    esac
+}
+# The newly installed app checks the existing login item and waits for the new
+# runner. This maintenance command never opens pairing or a first-run window.
+exec /bin/launchctl asuser "$uid" "$2/ShiftBox Local Helper.app/Contents/MacOS/shiftbox-helper" mac-update-after-pkg

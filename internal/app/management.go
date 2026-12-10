@@ -160,6 +160,8 @@ func NewManagementSite(api, login, dex, assets http.Handler, workstation ...http
 	mux := http.NewServeMux()
 	if len(workstation) == 1 && workstation[0] != nil {
 		mux.Handle("/api/v1/ssh/", workstation[0])
+		mux.Handle("/api/v1/account/paired-helpers", workstation[0])
+		mux.Handle("/api/v1/account/paired-helpers/", workstation[0])
 	}
 	mux.Handle("/api/v1/", api)
 	mux.Handle("/auth/", login)

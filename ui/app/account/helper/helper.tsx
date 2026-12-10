@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { clearHelperPairing, resolveHelperPairing, resumeHelperPairing, type PendingPairing } from '../../../lib/helper-pairing';
+import { clearHelperPairing, managedPairingCallback, resolveHelperPairing, resumeHelperPairing, type PendingPairing } from '../../../lib/helper-pairing';
 import { SignInChoices } from '../../../features/session/sign-in';
 import { useMutation } from '@tanstack/react-query';
 import { Alert, Button, Chip, Group, Paper, Stack, Text, Title } from '@mantine/core';
@@ -11,6 +11,7 @@ import { readControllerJSON } from '../../../lib/api-problem';
 import { useSession } from '../../../lib/use-session';
 import type { operations } from '../../../lib/api-types';
 import { HelperDownload } from './helper-download';
+import { PairedHelpers } from './paired-helpers';
 
 type Approval = operations['approveWorkspaceSSHHelper']['requestBody']['content']['application/json'];
 type ApprovalResponse = operations['approveWorkspaceSSHHelper']['responses'][200]['content']['application/json'];
@@ -19,9 +20,10 @@ const proofPattern = /^[A-Za-z0-9_-]{43}$/;
 class InvalidCallback extends Error {}
 
 function helperCallback(redirectUri: string, fields: Record<string, string>) {
-  // Only the listener port varies between helpers.
-  const callback = new URL('http://127.0.0.1/callback');
-  callback.port = new URL(redirectUri).port;
+  // Construct the return from fixed destinations; only the legacy listener port varies.
+  const managed = redirectUri === managedPairingCallback;
+  const callback = new URL(managed ? managedPairingCallback : 'http://127.0.0.1/callback');
+  if (!managed) callback.port = new URL(redirectUri).port;
   callback.search = new URLSearchParams(fields).toString();
   return callback.href;
 }
@@ -66,7 +68,7 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
     const stored = resumeHelperPairing();
     if (pending && stored && pending.version === stored.version && pending.deadline === stored.deadline &&
         pending.request.state === stored.request.state && pending.request.challenge === stored.request.challenge &&
-        pending.request.redirectUri === stored.request.redirectUri) return stored;
+        pending.request.redirectUri === stored.request.redirectUri && pending.request.deviceName === stored.request.deviceName) return stored;
     setPending(null);
     return null;
   }
@@ -95,7 +97,7 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
     submitting.current = true;
     clearHelperPairing();
     setCanceled(true);
-    if (stored.version === 2) {
+    if (stored.version !== 1) {
       onReturn(helperCallback(stored.request.redirectUri, { state: stored.request.state, error: 'access_denied' }));
     }
   }
@@ -120,7 +122,10 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
           {current && !eligible ? <Alert color="blue" title="Workspace access is required">
             <Button component="a" href="/account/" variant="default" mt="sm">Open personal settings</Button>
           </Alert> : null}
-          {eligible && current && !pairing ? <HelperDownload /> : null}
+          {eligible && current && !pairing ? <>
+            <HelperDownload />
+            <PairedHelpers key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} />
+          </> : null}
 
           {eligible && current && pending ? <Paper component="section" aria-label="Pairing details" withBorder radius="md" p="lg">
             <Stack gap="md">
@@ -133,6 +138,11 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
                 {current.user.displayName ? <Text>{current.user.displayName}</Text> : null}
                 <Text style={{ overflowWrap: 'anywhere' }}>{current.user.primaryEmail ?? (current.user.displayName ? null : 'Your signed-in account')}</Text>
               </Stack>
+              {pending.version === 4 && <Stack gap={4}>
+                <Title order={2} size="h3">Mac</Title>
+                <Text style={{ overflowWrap: 'anywhere' }}>{pending.request.deviceName}</Text>
+                <Text size="sm">This Mac will stay paired after you sign out of your browser. You can revoke its access from Paired Helpers in your account menu.</Text>
+              </Stack>}
               <Text size="sm">Approve only if you opened ShiftBox Local Helper on this computer. The app will be able to discover and connect to workspaces available to this account.</Text>
               {approval.error instanceof InvalidCallback ? <PairingError /> : approval.error ? <APIProblemView error={approval.error} /> : null}
               <Group>

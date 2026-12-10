@@ -43,22 +43,25 @@ function json(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body, headers: { get: () => "application/json" } } as unknown as Response;
 }
 
-// The installer links to the authenticated macOS download and explains drag-to-Applications.
+// The first-install download guides a standard user through Installer and deliberate first pairing.
 test('offers the internal macOS artifact to the signed-in account', async () => {
   restoreBrowser.push(browserProperty('platform', 'MacIntel'));
-  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  globalThis.fetch = jest.fn(async url => json(url === '/api/v1/account/paired-helpers' ? { helpers: [] } : current));
   renderHelper();
   expect(await screen.findByRole('heading', { name: 'Install Local Helper' })).toBeVisible();
   const download = await screen.findByRole('link', { name: 'Download for macOS' });
   expect(download).toHaveAttribute('href', '/api/v1/ssh/helper/download');
-  expect(screen.getByText(/drag ShiftBox Local Helper to Applications/i)).toBeVisible();
+  expect(screen.getByText(/open the.+\.pkg/i)).toBeVisible();
+  expect(screen.queryByText(/drag.+disk image/i)).not.toBeInTheDocument();
+  expect(screen.getByText(/open ShiftBox Local Helper.+Connect/i)).toBeVisible();
+  expect(screen.getByText(/Later.+Pair Helper/i)).toBeVisible();
 });
 
 // Windows receives a specific installer only when both architecture and bitness are known.
 test.each([['arm', 'arm64'], ['x86', 'x64']])('selects the Windows download from %s 64-bit hints', async (architecture, suffix) => {
   restoreBrowser.push(browserProperty('userAgentData', { platform: 'Windows',
     getHighEntropyValues: async () => ({ architecture, bitness: '64' }) }));
-  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  globalThis.fetch = jest.fn(async url => json(url === '/api/v1/account/paired-helpers' ? { helpers: [] } : current));
   renderHelper();
   const link = await screen.findByRole('link', { name: /Download for Windows 11/ });
   expect(link).toHaveAttribute('href', '/api/v1/ssh/helper/download?target=windows-' + suffix);
@@ -71,7 +74,7 @@ test('retains the manually selected download when Windows hints arrive late', as
   let resolve!: (value: { architecture: string; bitness: string }) => void;
   const hints = new Promise(r => { resolve = r; });
   restoreBrowser.push(browserProperty('userAgentData', { platform: 'Windows', getHighEntropyValues: () => hints }));
-  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  globalThis.fetch = jest.fn(async url => json(url === '/api/v1/account/paired-helpers' ? { helpers: [] } : current));
   const user = userEvent.setup();
   renderHelper();
   expect(await screen.findByRole('combobox', { name: 'Windows architecture' })).toHaveValue('');
@@ -84,7 +87,8 @@ test('retains the manually selected download when Windows hints arrive late', as
   await user.selectOptions(screen.getByRole('combobox', { name: 'Download platform' }), 'macos');
   await act(async () => resolve({ architecture: 'arm', bitness: '64' }));
   expect(screen.getByRole('link', { name: 'Download for macOS' })).toBeVisible();
-  expect(screen.getByText(/drag ShiftBox Local Helper to Applications/i)).toBeVisible();
+  expect(screen.getByText(/your Applications folder/i)).toBeVisible();
+  expect(screen.getByText(/Later.+Pair Helper/i)).toBeVisible();
   expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/helper/download'), expect.anything());
   expect(screen.getByRole('combobox', { name: 'Download platform' })).toHaveValue('macos');
 });
@@ -92,7 +96,7 @@ test('retains the manually selected download when Windows hints arrive late', as
 // iPad desktop mode may report MacIntel, but must offer all platforms and a manual copy fallback.
 test('offers all downloads on mobile and keeps the URL visible when copying fails', async () => {
   restoreBrowser.push(browserProperty('platform', 'MacIntel'), browserProperty('maxTouchPoints', 5));
-  globalThis.fetch = jest.fn().mockResolvedValue(json(current));
+  globalThis.fetch = jest.fn(async url => json(url === '/api/v1/account/paired-helpers' ? { helpers: [] } : current));
   const user = userEvent.setup();
   jest.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('Clipboard unavailable'));
   renderHelper();
@@ -173,4 +177,80 @@ test.each([1, 2])('cancels version %i without granting approval', async version 
   expect(fetch).not.toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.anything());
   if (version === 2) expect(redirect).toHaveBeenCalledWith(request.redirectUri + '?state=' + request.state + '&error=access_denied');
   else expect(redirect).not.toHaveBeenCalled();
+});
+
+// After sign-in, macOS handles the callback for either explicit decision. A wrong state stays on the controller.
+test.each(['approve', 'cancel', 'wrong state'])('completes a managed pairing session after %s', async decision => {
+  const redirectUri = 'com.shiftbox.local-helper://pairing/callback';
+  const fields = { ...request, redirectUri, pairingVersion: '3', expiresAt: String(Math.floor(Date.now() / 1000) + 240) };
+  const approved = redirectUri + '?' + new URLSearchParams({ code: 'A'.repeat(43), state: request.state });
+  globalThis.fetch = jest.fn(async url => url === '/api/v1/session' ? json(current) :
+    json({ callbackUrl: decision === 'wrong state' ? approved.replace(request.state, 'x'.repeat(32)) : approved }));
+  const redirect = renderHelper(new URLSearchParams(fields).toString());
+  const details = await screen.findByRole('region', { name: 'Pairing details' });
+  expect(redirect).not.toHaveBeenCalled();
+  await userEvent.setup().click(within(details).getByRole('button', { name: decision === 'cancel' ? 'Cancel' : 'Pair helper' }));
+  if (decision === 'wrong state') {
+    expect(await screen.findByText(/Reopen ShiftBox Local Helper/)).toBeVisible();
+    expect(redirect).not.toHaveBeenCalled();
+  } else if (decision === 'cancel') {
+    expect(redirect).toHaveBeenCalledWith(redirectUri + '?state=' + request.state + '&error=access_denied');
+    expect(fetch).not.toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.anything());
+  } else {
+    expect(redirect).toHaveBeenCalledWith(approved);
+    expect(fetch).toHaveBeenCalledWith('/api/v1/ssh/helper/approve', expect.objectContaining({
+      body: JSON.stringify({ ...request, redirectUri, pairingVersion: 3 }),
+    }));
+  }
+});
+
+// A durable pairing names the Mac and explains persistent access before sending explicit consent.
+test('approves durable access for the displayed Mac', async () => {
+  const redirectUri = 'com.shiftbox.local-helper://pairing/callback';
+  const deviceName = 'Alex’s Mac';
+  const fields = { ...request, redirectUri, pairingVersion: '4', deviceName, expiresAt: String(Math.floor(Date.now() / 1000) + 240) };
+  const approved = redirectUri + '?' + new URLSearchParams({ code: 'A'.repeat(43), state: request.state });
+  globalThis.fetch = jest.fn(async url => url === '/api/v1/session' ? json(current) : json({ callbackUrl: approved }));
+  const redirect = renderHelper(new URLSearchParams(fields).toString());
+  const details = await screen.findByRole('region', { name: 'Pairing details' });
+  expect(within(details).getByText(deviceName)).toBeVisible();
+  expect(within(details).getByText(/after you sign out/i)).toBeVisible();
+  await userEvent.setup().click(within(details).getByRole('button', { name: 'Pair helper' }));
+  expect(await screen.findByText('Approval sent')).toBeVisible();
+  const [, init] = jest.mocked(fetch).mock.calls.find(([url]) => url === '/api/v1/ssh/helper/approve')!;
+  expect(JSON.parse(String(init?.body))).toEqual({ ...request, redirectUri, pairingVersion: 4, deviceName });
+  expect(redirect).toHaveBeenCalledWith(approved);
+});
+
+// Revoking a named device requires confirmation, posts CSRF, and reloads the account's saved list.
+test('revokes only the selected Mac and preserves that result after reloading', async () => {
+  const user = userEvent.setup();
+  const route = '/api/v1/account/paired-helpers';
+  const timestamps = { createdAt: '2026-12-01T09:00:00Z', lastUsedAt: '2026-12-10T12:30:00Z' };
+  let devices = [
+    { id: 'one', name: 'Office Mac', ...timestamps }, { id: 'two', name: 'Travel Mac', ...timestamps },
+  ];
+  globalThis.fetch = jest.fn(async (url, init) => {
+    if (url === route) return json({ helpers: devices });
+    if (url === route + '/two' && init?.method === 'DELETE') {
+      devices = devices.filter(device => device.id !== 'two');
+      return json(null, 204);
+    }
+    return json(current);
+  });
+  const first = render(<Providers><LocalHelper query="" /></Providers>);
+  const revoke = await screen.findByRole('button', { name: 'Revoke Travel Mac' });
+  await user.click(revoke);
+  const dialog = await screen.findByRole('dialog', { name: 'Revoke Travel Mac?' });
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(devices).toHaveLength(2);
+  await user.click(revoke);
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke access' }));
+  expect(await screen.findByRole('status', { name: 'Revocation result' })).toHaveTextContent('Travel Mac');
+  expect(fetch).toHaveBeenCalledWith(route + '/two', expect.objectContaining({ method: 'DELETE',
+    headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture-csrf' }) }));
+  first.unmount();
+  renderHelper();
+  expect(await screen.findByRole('button', { name: 'Revoke Office Mac' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Revoke Travel Mac' })).toBeNull();
 });

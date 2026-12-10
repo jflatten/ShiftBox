@@ -76,7 +76,7 @@ jobs:
       - run: go test -tags shiftbox_ui ./cmd/shiftbox -run '^TestEmbeddedBrowserAssets$'
   macos-helper:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +84,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Exercise macOS menu, update recovery and helper authority
+        run: go test -race ./cmd/shiftbox-helper ./internal/helperrelease ./internal/web ./internal/auth
+      - name: Exercise the native helper against a TLS controller
+        run: go test ./cmd/shiftbox-helper -run '^TestClaudeHelperControllerTLS$' -count=1
+      - run: go test ./tests/contract -run '^TestManagementRouteContract$'
+      - run: sh platform/container/helper-assets.test.sh
       - run: sh platform/helper/macos/package.test.sh
   windows-helper:
     runs-on: windows-2022

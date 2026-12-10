@@ -1,0 +1,9 @@
+ShiftBox Local Helper
+
+The helper uses this disk image for automatic updates.
+
+To install manually, open your ShiftBox controller in a browser. From the
+user menu, choose Install Local Helper and download the macOS installer.
+Open ShiftBox-Local-Helper.pkg and follow the instructions in Installer.
+Then open ShiftBox Local Helper in your home Applications folder
+(~/Applications) and choose Connect to pair with your controller.

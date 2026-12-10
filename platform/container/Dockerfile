@@ -14,6 +14,8 @@ FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS controller
 ARG TARGETOS
 ARG TARGETARCH
 ARG RELEASE_CANDIDATE=""
+ARG CONTROLLER_BUILD_VERSION=""
+ARG SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION=""
 ARG HELPER_SOURCE_REVISION
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -25,11 +27,13 @@ COPY LICENSE ./
 COPY scripts/stage-controller-licenses.sh ./scripts/
 COPY ui/export.go ./ui/
 COPY --from=browser /src/ui/out/ ./ui/out/
+RUN apk add --no-cache jq
 COPY platform/container/verify-helper-assets.sh ./scripts/
 RUN --mount=from=helper-assets,target=/helper-assets,ro \
+    { [ -z "$SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION" ] || [ "${CONTROLLER_BUILD_VERSION#dev-}" != "$CONTROLLER_BUILD_VERSION" ]; } && \
     sh scripts/verify-helper-assets.sh /helper-assets "$HELPER_SOURCE_REVISION" && \
     mkdir -p ui/out/_shiftbox && \
-    cp /helper-assets/ShiftBox-Local-Helper.dmg /helper-assets/ShiftBox-Local-Helper-windows-x64.exe \
+    cp /helper-assets/macos-helper-release.json /helper-assets/ShiftBox-Local-Helper.dmg /helper-assets/ShiftBox-Local-Helper.pkg /helper-assets/ShiftBox-Local-Helper-windows-x64.exe \
        /helper-assets/ShiftBox-Local-Helper-windows-arm64.exe ui/out/_shiftbox/
 # Go test links this package under its import path while go build links main.
 RUN set -eu; \
@@ -43,12 +47,15 @@ RUN set -eu; \
         fi; \
     fi; \
     controller_release=${RELEASE_CANDIDATE:-development}; \
-    test_ldflags="-X github.com/jflatten/ShiftBox/cmd/shiftbox.controllerRelease=$controller_release"; \
+    build_version=${CONTROLLER_BUILD_VERSION:-${RELEASE_CANDIDATE:-development-$HELPER_SOURCE_REVISION}}; \
+    case "$build_version" in ""|*[!a-zA-Z0-9.-]*) exit 2 ;; esac; \
+    version_flags="-X github.com/jflatten/ShiftBox/internal/web.MacHelperControllerVersion=$build_version"; \
+    test_ldflags="$version_flags -X github.com/jflatten/ShiftBox/cmd/shiftbox.controllerRelease=$controller_release"; \
     SHIFTBOX_EXPECT_CONTROLLER_RELEASE="$controller_release" SHIFTBOX_REQUIRE_HELPERS=1 CGO_ENABLED=0 \
         go test -tags shiftbox_ui -ldflags "$test_ldflags" ./cmd/shiftbox \
         -run '^Test(EmbeddedBrowserAssets|EmbeddedHelperInstallers|ControllerReleaseMatchesBuild)$' -count=1; \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
-        go build -trimpath -tags shiftbox_ui -ldflags "-X main.controllerRelease=$controller_release" -o /release/shiftbox ./cmd/shiftbox; \
+        go build -trimpath -tags shiftbox_ui -ldflags "$version_flags -X main.controllerRelease=$controller_release" -o /release/shiftbox ./cmd/shiftbox; \
     sh scripts/stage-controller-licenses.sh /release/shiftbox /release/licenses
 
 FROM ghcr.io/dexidp/dex:v2.46.1 AS dex

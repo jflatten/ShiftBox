@@ -149,6 +149,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ssh/helper/macos/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Reads compatibility and the optional embedded package using a current native helper credential over HTTPS. */
+        get: operations["getMacHelperRelease"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ssh/helper/macos/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Authorizes the native helper again before serving the fixed embedded macOS disk image. */
+        get: operations["downloadMacHelperPackage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ssh/helper/download": {
         parameters: {
             query?: never;
@@ -157,6 +191,23 @@ export interface paths {
             cookie?: never;
         };
         get: operations["downloadWorkspaceSSHHelper"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ssh/helper/pairing-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Reports managed pairing support over HTTPS before an unpaired Mac opens an authentication session. */
+        get: operations["getHelperPairingCapabilities"];
         put?: never;
         post?: never;
         delete?: never;
@@ -192,6 +243,55 @@ export interface paths {
         put?: never;
         post: operations["exchangeWorkspaceSSHHelper"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ssh/helper/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Rotate a device's refresh credential over HTTPS within seven days of issuance. Retry an interrupted rotation with the same saved successor. An exact retry preserves its original deadline. */
+        post: operations["refreshHelperDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/account/paired-helpers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPairedHelpers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/account/paired-helpers/{deviceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revokePairedHelper"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1288,6 +1388,17 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        MacHelperPackage: {
+            release: string;
+            build: number;
+            protocol: number;
+            architectures: ("arm64" | "amd64")[];
+            /** @example 13.0 */
+            minimumMacOS: string;
+            sizeBytes: number;
+            sha256: string;
+            sourceRevision?: string;
+        };
         GitHubAppSetupStatus: {
             /** @enum {string} */
             state: "not_configured" | "registering" | "exchanging" | "installation_pending" | "ready" | "revoking" | "file_managed" | "recovery_required";
@@ -2351,10 +2462,64 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getMacHelperRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Running controller release and supported helper protocol range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        controllerVersion: string;
+                        helperProtocols: {
+                            min: number;
+                            max: number;
+                        };
+                        package: components["schemas"]["MacHelperPackage"] | null;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    downloadMacHelperPackage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified ShiftBox Local Helper disk image */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-apple-diskimage": string;
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
     downloadWorkspaceSSHHelper: {
         parameters: {
             query?: {
-                /** @description Installer platform. Omitting the parameter downloads the macOS disk image. */
+                /** @description Authenticated browser installer download. Omitting the parameter downloads the macOS Installer package (.pkg). */
                 target?: "macos" | "windows-x64" | "windows-arm64";
             };
             header?: never;
@@ -2363,14 +2528,42 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Helper installer for the requested platform */
+            /** @description Mac Installer package or Windows executable for the requested platform */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/x-apple-diskimage": string;
                     "application/octet-stream": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getHelperPairingCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Managed pairing protocol supported by this controller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {integer} */
+                        managedPairingVersion: 3;
+                        /**
+                         * @description Supports explicit persistent device approval with version 4
+                         * @enum {integer}
+                         */
+                        durablePairingVersion?: 1;
+                    };
                 };
             };
             default: components["responses"]["Error"];
@@ -2393,14 +2586,21 @@ export interface operations {
                     challenge: string;
                     /**
                      * Format: uri
-                     * @description Exact numeric HTTP loopback callback
+                     * @description Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for versions 3 and 4
                      */
                     redirectUri: string;
+                    /**
+                     * @description Version 4 requires explicit approval for access after browser sign-out
+                     * @enum {integer}
+                     */
+                    pairingVersion?: 3 | 4;
+                    /** @description Required only for version 4. Up to 128 UTF-8 bytes. */
+                    deviceName?: string;
                 };
             };
         };
         responses: {
-            /** @description Single-use approval code and state in the exact loopback callback */
+            /** @description Single-use approval code and state in the approved callback */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2446,8 +2646,123 @@ export interface operations {
                         expiresAt: string;
                         /** Format: uuid */
                         accountId: string;
+                        /** @description Human-readable approving account */
+                        accountLabel?: string;
+                        /**
+                         * Format: uuid
+                         * @description Present for durable pairing
+                         */
+                        deviceId?: string;
+                        /** @description Present for durable pairing */
+                        refreshToken?: string;
                     };
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    refreshHelperDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    refreshToken: string;
+                    /** @description Fresh cryptographically random 32-byte base64url secret */
+                    nextRefreshToken: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Rotated helper credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        credential: string;
+                        /** Format: date-time */
+                        expiresAt: string;
+                        accountId: string;
+                        accountLabel?: string;
+                        /** Format: uuid */
+                        deviceId: string;
+                        refreshToken: string;
+                    };
+                };
+            };
+            /** @description Invalid or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organizational sign-in or installation policy blocks access */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listPairedHelpers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current account's paired helpers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        helpers: {
+                            /** Format: uuid */
+                            id: string;
+                            name: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            lastUsedAt: string;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    revokePairedHelper: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Grant revoked and live connections closed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

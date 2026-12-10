@@ -14,8 +14,10 @@ import (
 
 // Installer paths never come from the request. The browser can only select one
 // of the attachments built into this controller.
-var helperInstallers = map[string]struct{ filename, mediaType, platform string }{
-	"macos":         {"ShiftBox-Local-Helper.dmg", "application/x-apple-diskimage", "macOS"},
+type helperInstaller struct{ filename, mediaType, platform string }
+
+var helperInstallers = map[string]helperInstaller{
+	"macos":         {"ShiftBox-Local-Helper.pkg", "application/octet-stream", "macOS"},
 	"windows-x64":   {"ShiftBox-Local-Helper-windows-x64.exe", "application/octet-stream", "Windows x64"},
 	"windows-arm64": {"ShiftBox-Local-Helper-windows-arm64.exe", "application/octet-stream", "Windows ARM64"},
 }
@@ -58,6 +60,10 @@ func serveHelperInstaller(w http.ResponseWriter, r *http.Request, files fs.FS) {
 		WriteProblem(w, RequestID(r.Context()), Problem{Status: http.StatusBadRequest, Code: "ssh.invalid_helper_target", Title: "Choose one supported helper platform"})
 		return
 	}
+	serveFixedInstaller(w, r, files, installer)
+}
+
+func serveFixedInstaller(w http.ResponseWriter, r *http.Request, files fs.FS, installer helperInstaller) {
 	missing := Problem{Status: http.StatusNotFound, Code: "ssh.helper_unavailable", Title: "The " + installer.platform + " helper is unavailable on this installation"}
 	if files == nil {
 		WriteProblem(w, RequestID(r.Context()), missing)

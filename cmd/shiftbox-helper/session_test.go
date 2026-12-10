@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -395,5 +396,83 @@ func (s *memoryHelperStore) Remove(origin string) error {
 	if s.origin == origin {
 		s.session = helperSession{}
 	}
+	return nil
+}
+
+// A candidate's discovery result belongs to staged pairing until the live user's selection is committed.
+func TestCandidateDiscoveryPreservesWorkingPairing(t *testing.T) {
+	now := time.Now()
+	const origin = "https://current.example"
+	active := helperSession{AccountID: "owner", Credential: strings.Repeat("A", 43), ExpiresAt: now.Add(time.Hour)}
+	paths := sshConfigFixture(t)
+	if err := reconcileSSHConfig(paths, origin, active.AccountID, []sshAliasWorkspace{{ID: "live-id", Name: "Current work"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := readSSHConfigFixture(t, paths.ConfigFile)
+	for _, tc := range []struct {
+		name, target, body string
+		status             int
+		expired            bool
+		wantOK             bool
+	}{
+		{"same origin replacement", origin, `{"items":[{"id":"new-id","name":"New work"}]}`, 200, false, true},
+		{"candidate refused", "https://candidate.example", "", 401, false, false},
+		{"invalid payload", "https://candidate.example", `{"items":null}`, 200, false, false},
+		{"expired approval", origin, "", 200, true, false},
+		{"invalid origin", "http://candidate.example", "", 200, false, false},
+		{"unreachable origin", "https://candidate.example", "", 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := helperSession{AccountID: "candidate", Credential: strings.Repeat("Q", 43), ExpiresAt: now.Add(time.Hour)}
+			if tc.expired {
+				candidate.ExpiresAt = now
+			}
+			client := &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+				if tc.expired || r.URL.Scheme != "https" || r.Header.Get("Authorization") != "Bearer "+candidate.Credential {
+					t.Error("candidate discovery attempted an invalid or unauthorized request")
+				}
+				if tc.status == 0 {
+					return nil, errors.New("controller unreachable")
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			store := candidateTestSlots{origin: active}
+			slot, items, err := stageHelperCandidate(t.Context(), client, tc.target, candidate, store, func() time.Time { return now })
+			if (err == nil) != tc.wantOK || (tc.wantOK && (len(items) != 1 || items[0].ID != "new-id")) {
+				t.Errorf("discoverHelperAliases(%s) = %+v, %v; want candidate items on success=%t", tc.target, items, err, tc.wantOK)
+			}
+			if got := readSSHConfigFixture(t, paths.ConfigFile); got != before {
+				t.Errorf("live config after discovery at %s = %q, want %q", tc.target, got, before)
+			}
+			if store[origin] != active {
+				t.Error("staging replaced the active credential")
+			}
+			if tc.wantOK {
+				if slot == "" || slot == origin || store[slot] != candidate {
+					t.Error("candidate did not get a separate credential slot")
+				}
+			} else if slot != "" || len(store) != 1 {
+				t.Errorf("failed staging left %d slots, want 1", len(store))
+			}
+		})
+	}
+}
+
+type candidateTestSlots map[string]helperSession
+
+func (s candidateTestSlots) Load(slot string) (helperSession, error) {
+	if session, ok := s[slot]; ok {
+		return session, nil
+	}
+	return helperSession{}, errNoHelperCredential
+}
+
+func (s candidateTestSlots) Save(slot string, session helperSession) error {
+	s[slot] = session
+	return nil
+}
+
+func (s candidateTestSlots) Remove(slot string) error {
+	delete(s, slot)
 	return nil
 }

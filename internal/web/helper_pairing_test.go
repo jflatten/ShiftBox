@@ -22,6 +22,13 @@ import (
 // TestHelperPairingBindsBrowserApproval verifies cookie and CSRF requirements,
 // exact numeric loopback, proof, expiry, and one successful concurrent exchange.
 func TestHelperPairingBindsBrowserApproval(t *testing.T) {
+	for _, redirect := range []string{"http://127.0.0.1:47777/callback", "com.shiftbox.local-helper://pairing/callback"} {
+		t.Run(redirect, func(t *testing.T) { testBoundHelperPairing(t, redirect) })
+	}
+}
+
+// Both the managed macOS session and existing loopback helpers must retain the same proof and authorization rules.
+func testBoundHelperPairing(t *testing.T, redirect string) {
 	db, now := readySSHWorkspace(t)
 	const origin = "https://management.test"
 	api := web.NewWorkspaceSSHAPI(db, nil, nil, nil, func() time.Time { return now }, origin, nil)
@@ -34,7 +41,7 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	request := func(path, cookie, csrf string, payload map[string]string) *httptest.ResponseRecorder {
+	request := func(path, cookie, csrf string, payload map[string]any) *httptest.ResponseRecorder {
 		data, _ := json.Marshal(payload)
 		req := httptest.NewRequest(http.MethodPost, origin+"/api/v1/ssh/helper/"+path, bytes.NewReader(data))
 		if cookie != "" {
@@ -48,9 +55,21 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 	}
 	verifier := strings.Repeat("v", 43)
 	sum := sha256.Sum256([]byte(verifier))
-	const redirect = "http://127.0.0.1:47777/callback"
 	const state = "012345678901234567890123456789"
-	approval := map[string]string{"state": state, "challenge": base64.RawURLEncoding.EncodeToString(sum[:]), "redirectUri": redirect}
+	approval := map[string]any{"state": state, "challenge": base64.RawURLEncoding.EncodeToString(sum[:]), "redirectUri": redirect}
+	if strings.HasPrefix(redirect, "com.shiftbox.") {
+		if res := request("approve", token, auth.CSRFToken(token), approval); res.Code != http.StatusBadRequest {
+			t.Fatalf("managed callback without version = %d, want 400", res.Code)
+		}
+		approval["pairingVersion"] = 3
+		for _, invalid := range []string{"com.shiftbox.local-helper://other/callback", redirect + "#", redirect + "?", "http://127.0.0.1:47777/callback"} {
+			approval["redirectUri"] = invalid
+			if res := request("approve", token, auth.CSRFToken(token), approval); res.Code != http.StatusBadRequest {
+				t.Fatalf("managed callback %q = %d, want 400", invalid, res.Code)
+			}
+		}
+		approval["redirectUri"] = redirect
+	}
 	if res := request("approve", "", "", approval); res.Code != http.StatusUnauthorized {
 		t.Fatalf("unapproved browser status = %d, want 401", res.Code)
 	}
@@ -66,7 +85,7 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 			t.Fatalf("approval = %d %s, %v, want callback", res.Code, res.Body, err)
 		}
 		callback, err := url.Parse(body.CallbackURL)
-		if err != nil || callback.Scheme != "http" || callback.Host != "127.0.0.1:47777" || callback.Path != "/callback" ||
+		if err != nil || !strings.HasPrefix(body.CallbackURL, redirect+"?") ||
 			callback.Query().Get("state") != state || callback.Query().Get("code") == "" {
 			t.Fatalf("callback = %s, %v, want exact loopback address and bound code", body.CallbackURL, err)
 		}
@@ -79,7 +98,7 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 	approval["redirectUri"] = redirect
 	code := approve()
 	exchange := func(code, state, verifier, callback string) *httptest.ResponseRecorder {
-		return request("exchange", "", "", map[string]string{"code": code, "state": state, "verifier": verifier, "redirectUri": callback})
+		return request("exchange", "", "", map[string]any{"code": code, "state": state, "verifier": verifier, "redirectUri": callback})
 	}
 	for _, res := range []*httptest.ResponseRecorder{
 		exchange(code, state, strings.Repeat("x", 43), redirect),
@@ -103,12 +122,13 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 			continue
 		}
 		var body struct {
-			Credential string
-			AccountID  string
-			ExpiresAt  time.Time
+			Credential   string
+			AccountID    string
+			AccountLabel string
+			ExpiresAt    time.Time
 		}
 		err := json.Unmarshal(res.Body.Bytes(), &body)
-		if res.Code != http.StatusOK || err != nil || body.Credential == "" || body.AccountID != "user" || !body.ExpiresAt.Equal(session.ExpiresAt) {
+		if res.Code != http.StatusOK || err != nil || body.Credential == "" || body.AccountID != "user" || body.AccountLabel == "" || !body.ExpiresAt.Equal(session.ExpiresAt) {
 			t.Fatalf("exchange = %d %s, %v, want scoped helper credential", res.Code, res.Body, err)
 		}
 		successes++
@@ -129,5 +149,17 @@ func TestHelperPairingBindsBrowserApproval(t *testing.T) {
 	}
 	if res := exchange(code, state, verifier, redirect); res.Code != http.StatusUnauthorized {
 		t.Fatalf("exchange after browser logout = %d, want 401", res.Code)
+	}
+}
+
+// A helper can check protocol support before starting a browser session on an older controller.
+func TestManagedPairingCapabilities(t *testing.T) {
+	db, now := readySSHWorkspace(t)
+	api := web.NewWorkspaceSSHAPI(db, nil, nil, nil, func() time.Time { return now }, "https://management.test", nil)
+	res := httptest.NewRecorder()
+	api.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "https://management.test/api/v1/ssh/helper/pairing-capabilities", nil))
+	var reply struct{ ManagedPairingVersion int }
+	if err := json.Unmarshal(res.Body.Bytes(), &reply); err != nil || res.Code != http.StatusOK || reply.ManagedPairingVersion != 3 {
+		t.Fatalf("capability = %d %s, want managed pairing version 3", res.Code, res.Body)
 	}
 }

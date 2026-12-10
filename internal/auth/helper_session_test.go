@@ -88,3 +88,44 @@ func TestHelperCredentialUsesCurrentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A long browser session cannot grant an older Mac or Windows helper more than
+// seven days, including credentials issued before the limit was introduced.
+func TestLegacyHelperCredentialSevenDayLimit(t *testing.T) {
+	f := pairedDevice(t)
+	ctx := t.Context()
+	now := f.at
+	store := f.store
+	var credential string
+	expires := now.Add(7 * 24 * time.Hour)
+	f.tx(t, func(tx *sql.Tx) error {
+		longSession, _, err := auth.NewSession("legacy-long-session", f.user, "normal", now, 30*24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if err := store.SaveSession(ctx, tx, longSession); err != nil {
+			return err
+		}
+		var returned time.Time
+		credential, returned, err = store.IssueHelperCredential(ctx, tx, longSession.ID, now)
+		if err != nil {
+			return err
+		}
+		if !returned.Equal(expires) {
+			t.Errorf("legacy credential expires at %v, want %v", returned, expires)
+		}
+		// Model a previously issued token with a thirty-day deadline.
+		_, err = tx.ExecContext(ctx, `UPDATE helper_credentials SET expires_at=$1 WHERE credential_digest=$2`, longSession.ExpiresAt.Format(time.RFC3339Nano), auth.TokenDigest(credential))
+		return err
+	})
+	f.tx(t, func(tx *sql.Tx) error {
+		_, deadline, err := store.HelperPrincipal(ctx, tx, credential, expires.Add(-time.Second))
+		if err != nil || !deadline.Equal(expires) {
+			t.Errorf("legacy relay deadline = %v, %v; want %v", deadline, err, expires)
+		}
+		if _, _, err := store.HelperPrincipal(ctx, tx, credential, expires); !errors.Is(err, auth.ErrHelperCredential) {
+			t.Errorf("legacy access at seven days = %v, want denied", err)
+		}
+		return nil
+	})
+}

@@ -570,11 +570,14 @@ controller_commands = controller["run"]
 # The native helper is produced from the same source and tied to an immutable
 # same-run artifact ID before the Linux image can be built.
 helper = jobs["candidate-helper"]
-assert helper["runs-on"] == "macos-15"
+assert helper["runs-on"] == "${{ vars.SHIFTBOX_MAC_SIGNING_RUNNER || 'macos-15' }}"
+mac_build = next(step for step in helper["steps"] if "package.sh --portable" in step.get("run", ""))
+assert mac_build["env"]["SHIFTBOX_MAC_INSTALLER_IDENTITY"] == "${{ vars.SHIFTBOX_MAC_INSTALLER_IDENTITY }}"
 assert helper["permissions"] == {"contents": "read"}
 # The native build uploads and checksums the same disk image the controller embeds.
 assert any("shasum -a 256 ShiftBox-Local-Helper.dmg" in step.get("run", "") for step in helper["steps"])
 assert any("macos-helper/ShiftBox-Local-Helper.dmg" in step.get("with", {}).get("path", "") for step in helper["steps"])
+assert any("macos-helper/ShiftBox-Local-Helper.pkg" in step.get("with", {}).get("path", "") for step in helper["steps"])
 assert "candidate-helper" in jobs["candidate"]["needs"]
 assert "needs.candidate-helper.result == 'success'" in jobs["candidate"]["if"]
 assert any(step.get("with", {}).get("artifact-ids") == "${{ needs.candidate-helper.outputs.artifact }}" for step in candidate_steps)
@@ -601,6 +604,7 @@ assert "io.shiftbox.helper." in controller_commands
 # Run the controller's staging commands on three tiny files. Even a
 # correctly hashed Windows installer is unusable if it came from another commit.
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -617,6 +621,30 @@ with tempfile.TemporaryDirectory() as temp:
         (handoff / filename).write_bytes(payload)
         (handoff / "SHA256SUMS").write_bytes(f"{hashlib.sha256(payload).hexdigest()}  {filename}\n".encode())
         (handoff / "SOURCE_REVISION").write_bytes((source + "\n").encode())
+    # The macOS producer binds both its descriptor and its final DMG to its source revision.
+    mac = candidate_dir / "macos"
+    installer = mac / "ShiftBox-Local-Helper.pkg"
+    installer.write_bytes(b"xar!browser installer")
+    with (mac / "SHA256SUMS").open("a") as manifest:
+        manifest.write(f"{hashlib.sha256(installer.read_bytes()).hexdigest()}  {installer.name}\n")
+    descriptor_name = "macos-helper-release.json"
+    def describe(path, build, payload):
+        path.write_text(json.dumps({"release":"v1","build":build,"protocol":1,
+            "architectures":["arm64"],"minimumMacOS":"13.0","sourceRevision":source,
+            "sizeBytes":len(payload),"sha256":hashlib.sha256(payload).hexdigest()}))
+    descriptor = mac / descriptor_name
+    describe(descriptor, 5, b"macos")
+    with (mac / "SHA256SUMS").open("a") as manifest:
+        manifest.write(f"{hashlib.sha256(descriptor.read_bytes()).hexdigest()}  {descriptor_name}\n")
+
+    # New bytes must advance the published build. An exact qualified retry or stable promotion is allowed.
+    gate = "platform/release/verify-helper-build.py"
+    assert gate in str(jobs), "release publishing must compare against the previous published helper"
+    nxt = Path(temp) / "next.json"
+    for build, payload, accepted in [(5,b"macos",True), (5,b"other",False), (4,b"older",False), (6,b"next",True)]:
+        describe(nxt, build, payload)
+        checked = subprocess.run(["python3", gate, descriptor, nxt], capture_output=True)
+        assert (checked.returncode == 0) == accepted, (build, payload, checked.stderr)
     commands = controller_commands[controller_commands.index("helper_assets="):controller_commands.index("docker buildx create")]
     env = {**os.environ, "RUNNER_TEMP": Path(temp).as_posix(), "SOURCE_COMMIT": source,
            "MACOS_ARTIFACT": "101", "X64_ARTIFACT": "102", "ARM64_ARTIFACT": "103"}
@@ -624,7 +652,12 @@ with tempfile.TemporaryDirectory() as temp:
         return subprocess.run(["bash", "-euo", "pipefail", "-c", commands], env=env, capture_output=True)
     valid = stage()
     assert valid.returncode == 0, valid.stderr
-    assert len((candidate_dir / "helper-assets" / "SHA256SUMS").read_text().splitlines()) == 3
+    assert len((candidate_dir / "helper-assets" / "SHA256SUMS").read_text().splitlines()) == 5
+    assert (candidate_dir / "helper-assets" / installer.name).read_bytes() == installer.read_bytes()
+    assert (candidate_dir / "helper-assets" / descriptor_name).read_bytes() == descriptor.read_bytes()
+    descriptor.unlink()
+    assert stage().returncode != 0, "accepted missing macOS release descriptor"
+    describe(descriptor, 5, b"macos")
     (handoff / "SOURCE_REVISION").write_bytes(b"b" * 40 + b"\n")
     assert stage().returncode != 0, "accepted a different Windows source revision"
     (handoff / "SOURCE_REVISION").write_bytes((source + "\n").encode())

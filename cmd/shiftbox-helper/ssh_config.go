@@ -59,14 +59,8 @@ func reconcileSSHConfig(paths sshConfigPaths, origin, accountID string, eligible
 		return err
 	}
 
-	// Replace the target of a dotfiles symlink, retaining the user's symlink.
-	configPath, err := filepath.EvalSymlinks(paths.ConfigFile)
-	if errors.Is(err, os.ErrNotExist) {
-		if info, statErr := os.Lstat(paths.ConfigFile); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return errors.New("SSH config symlink has no readable target")
-		}
-		configPath = paths.ConfigFile
-	} else if err != nil {
+	configPath, err := sshConfigTarget(paths.ConfigFile)
+	if err != nil {
 		return err
 	}
 	config, mode, err := readSSHUserConfig(configPath)
@@ -187,30 +181,51 @@ func (paths sshConfigPaths) sshStanza(alias, origin, account, workspace, hostKey
 }
 
 func withoutSSHManagedBlock(config []byte) ([]byte, error) {
-	var user bytes.Buffer
+	user, _, err := splitSSHManagedBlock(config)
+	return user, err
+}
+
+// Resolve the target of a dotfiles symlink, retaining the user's symlink.
+func sshConfigTarget(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("SSH config symlink has no readable target")
+		}
+		return path, nil
+	}
+	return target, err
+}
+
+func splitSSHManagedBlock(config []byte) ([]byte, []byte, error) {
+	var user, managed bytes.Buffer
 	inside, seen := false, false
 	for _, line := range bytes.SplitAfter(config, []byte{'\n'}) {
 		switch string(bytes.TrimRight(line, "\r\n")) {
 		case sshConfigStart:
 			if seen {
-				return nil, errors.New("duplicate ShiftBox workspace SSH config block")
+				return nil, nil, errors.New("duplicate ShiftBox workspace SSH config block")
 			}
 			inside, seen = true, true
+			managed.Write(line)
 		case sshConfigEnd:
 			if !inside {
-				return nil, errors.New("unmatched ShiftBox workspace SSH config block end")
+				return nil, nil, errors.New("unmatched ShiftBox workspace SSH config block end")
 			}
 			inside = false
+			managed.Write(line)
 		default:
-			if !inside {
+			if inside {
+				managed.Write(line)
+			} else {
 				user.Write(line)
 			}
 		}
 	}
 	if inside {
-		return nil, errors.New("incomplete ShiftBox workspace SSH config block")
+		return nil, nil, errors.New("incomplete ShiftBox workspace SSH config block")
 	}
-	return user.Bytes(), nil
+	return user.Bytes(), managed.Bytes(), nil
 }
 
 var sshConfigWord = regexp.MustCompile(`"[^"]*"|'[^']*'|[^[:space:]=]+`)

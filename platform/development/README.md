@@ -129,7 +129,7 @@ directory, pushes an immutable `dev-*` tag, and returns the exact digest URI.
 Run the builder on macOS to package the helper. Pass the
 stack's management HTTPS origin as the second argument to prefill it in the
 helper. Without that argument, the image includes the portable helper, which
-prompts for the URL on first launch.
+asks for the URL when the user chooses **Pair Helper…**.
 For a controller-specific Windows build, pass `-ControllerOrigin "$management_origin"`
 and `-Unsigned` to `platform/helper/windows/package.ps1` for both architectures.
 This packages the same HTTPS origin used for the Mac build. Omit the argument
@@ -137,8 +137,31 @@ for a portable Windows release.
 Set `SHIFTBOX_WINDOWS_HELPER_DIR` to the protected handoff containing both
 Windows installers, their two entries in `SHA256SUMS`, and the full
 commit SHA in `SOURCE_REVISION`. The builder verifies those inputs and packages
-the Mac helper from the same commit. The controller and UI use the current checkout.
+the Mac helper from the same commit by default. For a development rollout that
+retains existing Windows installers, set `SHIFTBOX_DEVELOPMENT_WINDOWS_REVISION`
+to their original verified source commit. The builder checks both Windows
+checksums against the original handoff and embeds them alongside the Mac
+package from the current revision. The controller and UI use the current checkout.
 Use the running stack’s guest compatibility version. The pinned private image URI identifies the development build.
+
+On the signing Mac, install **Developer ID Application** and **Developer ID Installer** certificates with their private keys in the login keychain. Find the Team ID under **Membership details** in the enrolled Apple Developer account. Use `security find-identity -v -p codesigning` for the application identity and `security find-identity -v` to locate the installer identity for the same team. [Apple’s certificate instructions](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+
+Create a notarization profile once. Run the following command in Terminal using the Apple Account associated with the team. Enter an app-specific password at the secure prompt. An existing validated notarytool profile for this team also works. [Apple’s app-specific password instructions](https://support.apple.com/en-us/102654)
+
+```sh
+xcrun notarytool store-credentials shiftbox-notary --apple-id "YOUR_APPLE_ACCOUNT" --team-id "YOUR_TEAM_ID"
+```
+
+Before building the controller, export the Team ID from Membership details, both full certificate names from Keychain, and the local profile name. The publisher key and notarization credentials stay in the signing Mac’s keychain. Apple receives the app, installer package and update disk image for notarization. Signing or notarization failure stops the build before publication.
+
+```sh
+export SHIFTBOX_MAC_TEAM_ID="YOUR_TEAM_ID"
+export SHIFTBOX_MAC_SIGNING_IDENTITY="Developer ID Application: YOUR_REGISTERED_NAME (YOUR_TEAM_ID)"
+export SHIFTBOX_MAC_INSTALLER_IDENTITY="Developer ID Installer: YOUR_REGISTERED_NAME (YOUR_TEAM_ID)"
+export SHIFTBOX_MAC_NOTARY_PROFILE="shiftbox-notary"
+```
+
+For the protected packaging workflows, set the four matching Actions variables and select a Mac runner provisioned with those identities and profile using `SHIFTBOX_MAC_SIGNING_RUNNER`. The default runner label is `macos-15`. The browser receives the current-user PKG, and the native updater receives the DMG. Both contain the same signed app. The private handoff checks each artifact independently. For local packaging tests, use `sh platform/helper/macos/package.test.sh`.
 
 ```sh
 export SHIFTBOX_WINDOWS_HELPER_DIR=/path/to/verified-windows-helpers

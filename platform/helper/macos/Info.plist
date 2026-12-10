@@ -15,9 +15,22 @@
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>12</string>
+    <key>ShiftBoxHelperProtocol</key>
+    <integer>1</integer>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.shiftbox.local-helper.pairing</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>com.shiftbox.local-helper</string></array>
+        </dict>
+    </array>
     <key>LSUIElement</key>
     <true/>
 </dict>

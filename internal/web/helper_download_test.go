@@ -12,7 +12,7 @@ import (
 )
 
 // TestHelperDownload restricts fixed private installer files to eligible HTTPS
-// browser sessions and preserves the original no-query macOS download.
+// browser sessions and serves the per-user PKG on the no-query macOS download.
 func TestHelperDownload(t *testing.T) {
 	db, now := readySSHWorkspace(t)
 	const origin = "https://management.test"
@@ -31,14 +31,15 @@ func TestHelperDownload(t *testing.T) {
 		return res
 	}
 	files := fstest.MapFS{
-		"ShiftBox-Local-Helper.dmg":               {Data: []byte("Mac fixture")},
+		"ShiftBox-Local-Helper.dmg":               {Data: []byte("native update only")},
+		"ShiftBox-Local-Helper.pkg":               {Data: []byte("Mac installer")},
 		"ShiftBox-Local-Helper-windows-x64.exe":   {Data: []byte("x64 fixture")},
 		"ShiftBox-Local-Helper-windows-arm64.exe": {Data: []byte("ARM64 fixture")},
 	}
 	handler := web.NewWorkspaceSSHAPI(db, nil, nil, nil, func() time.Time { return now }, origin, files)
 	for _, tc := range []struct{ query, filename, media string }{
-		{"", "ShiftBox-Local-Helper.dmg", "application/x-apple-diskimage"},
-		{"?target=macos", "ShiftBox-Local-Helper.dmg", "application/x-apple-diskimage"},
+		{"", "ShiftBox-Local-Helper.pkg", "application/octet-stream"},
+		{"?target=macos", "ShiftBox-Local-Helper.pkg", "application/octet-stream"},
 		{"?target=windows-x64", "ShiftBox-Local-Helper-windows-x64.exe", "application/octet-stream"},
 		{"?target=windows-arm64", "ShiftBox-Local-Helper-windows-arm64.exe", "application/octet-stream"},
 	} {
@@ -54,6 +55,11 @@ func TestHelperDownload(t *testing.T) {
 		if res := request(handler, origin, query, token, ""); res.Code != http.StatusBadRequest {
 			t.Errorf("download %q = %d, want 400", query, res.Code)
 		}
+	}
+	// A missing installer must not expose the native updater image through the browser.
+	delete(files, "ShiftBox-Local-Helper.pkg")
+	if res := request(handler, origin, "?target=macos", token, ""); res.Code != http.StatusNotFound {
+		t.Errorf("download with only a DMG = %d, want 404", res.Code)
 	}
 	delete(files, "ShiftBox-Local-Helper-windows-arm64.exe")
 	if res := request(handler, origin, "?target=windows-arm64", token, ""); res.Code != http.StatusNotFound ||
@@ -78,10 +84,10 @@ func TestHelperDownload(t *testing.T) {
 }
 
 // TestHelperDownloadsHiddenFromStatic makes the private-route check with all
-// three files present so a missing file cannot accidentally satisfy it.
+// private artifacts present so a missing file cannot accidentally satisfy it.
 func TestHelperDownloadsHiddenFromStatic(t *testing.T) {
 	files := fstest.MapFS{"index.html": {Data: []byte("ShiftBox")}}
-	for _, name := range []string{"ShiftBox-Local-Helper.dmg", "ShiftBox-Local-Helper-windows-x64.exe", "ShiftBox-Local-Helper-windows-arm64.exe"} {
+	for _, name := range []string{"ShiftBox-Local-Helper.dmg", "ShiftBox-Local-Helper.pkg", "ShiftBox-Local-Helper-windows-x64.exe", "ShiftBox-Local-Helper-windows-arm64.exe"} {
 		files["_shiftbox/"+name] = &fstest.MapFile{Data: []byte("private")}
 	}
 	handler, err := web.NewStaticHandler(files)

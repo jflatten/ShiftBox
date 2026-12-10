@@ -95,7 +95,7 @@ export function HelperDownload() {
       const objectUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = objectUrl;
-      link.download = target === 'macos' ? 'ShiftBox-Local-Helper.dmg' : 'ShiftBox-Local-Helper-' + target + '.exe';
+      link.download = target === 'macos' ? 'ShiftBox-Local-Helper.pkg' : 'ShiftBox-Local-Helper-' + target + '.exe';
       link.click();
       // Let the browser take ownership of the download before releasing its backing data.
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
@@ -128,7 +128,10 @@ export function HelperDownload() {
         {(showAll ? allTargets : windowsTargets).map(value => <option key={value} value={value}>{labels[value]}</option>)}
       </NativeSelect>}
     </div>
-    {target === 'macos' && <Text size="sm">Open the disk image and drag ShiftBox Local Helper to Applications. Open it from Applications. Approve the login item in System Settings to keep workspace aliases up to date.</Text>}
+    {target === 'macos' && <Stack gap="xs">
+      <Text size="sm">Open the downloaded .pkg and follow Installer to install the helper in your Applications folder (~/Applications).</Text>
+      <Text size="sm">Open ShiftBox Local Helper and choose Connect. Check the controller and account before approving. The sign-in window closes automatically. Choose Later to use Pair Helper… from the menu bar when you’re ready.</Text>
+    </Stack>}
     {target && target !== 'macos' && <Text size="sm">Run the {labels[target]} installer. Setup starts ShiftBox Local Helper automatically. On first install, follow the browser prompt to pair.</Text>}
     {origin && <Stack gap={4}>
       <Text fw={600}>Controller URL</Text>

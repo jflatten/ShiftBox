@@ -17,6 +17,8 @@ const helperBrowserAddress = "127.0.0.1:48652"
 // helperBrowserStatus bridges the authorized helper and its management origin.
 // Only the locally managed alias is shared with the browser.
 type helperBrowserStatus struct {
+	generation  uint64
+	claim       func(context.Context, string) (context.Context, func(), error)
 	origin      string
 	paths       sshConfigPaths
 	store       helperCredentialStore
@@ -64,13 +66,24 @@ func (s helperBrowserStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	account := r.URL.Query().Get("account")
-	session, err := loadProxySession(s.store, s.origin, account, s.now())
+	ctx, release, err := s.claimRequest(r.Context(), account)
 	if err != nil {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	defer release()
+	session, err := loadProxySession(s.store, s.origin, account, s.now())
+	if err != nil {
+		problem := helperAccessProblem(err)
+		if problem.Code == "helper.pairing_required" {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			w.WriteHeader(problem.Status)
+		}
+		return
+	}
 	alias := s.paths.activeAlias(s.origin, account, workspace)
-	if alias == "" || !s.workspaceReady(r.Context(), workspace, session) {
+	if alias == "" || !s.workspaceReady(ctx, workspace, session) || ctx.Err() != nil {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -78,6 +91,14 @@ func (s helperBrowserStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(struct {
 		Alias string `json:"alias"`
 	}{Alias: alias})
+}
+
+// macOS admissions pin a committed selection until the browser response or handoff ends.
+func (s helperBrowserStatus) claimRequest(ctx context.Context, account string) (context.Context, func(), error) {
+	if s.claim == nil {
+		return ctx, func() {}, nil
+	}
+	return s.claim(ctx, account)
 }
 
 func (s helperBrowserStatus) workspaceReady(ctx context.Context, workspace string, session helperSession) bool {

@@ -72,7 +72,7 @@ func TestSSHProxyPinsBeforeRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = runSSHProxy(ctx, server.Client(), server.URL, workspaceID, credential, pinDir,
-		input, checkOutput, &stderr)
+		input, checkOutput, &stderr, nil)
 	if err != nil || stdout.String() != serverData || stderr.String() != "Starting workspace\n" {
 		t.Errorf("SSH relay output = %q, diagnostic = %q, error = %v", &stdout, &stderr, err)
 	}
@@ -136,7 +136,7 @@ func TestSSHProxyRejectsUnexpectedIdentity(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			err = runSSHProxy(ctx, server.Client(), server.URL, workspaceID, "scoped", pinDir,
-				strings.NewReader("client bytes"), &stdout, io.Discard)
+				strings.NewReader("client bytes"), &stdout, io.Discard, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || stdout.Len() != 0 {
 				t.Errorf("runSSHProxy(%s) = %v, stdout = %q, want refusal before SSH transport", tc.name, err, &stdout)
 			}
@@ -162,7 +162,7 @@ func TestSSHProxyDoesNotRedirect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err := runSSHProxy(ctx, server.Client(), server.URL, "workspace-one", "scoped", t.TempDir(),
-		strings.NewReader(""), io.Discard, io.Discard)
+		strings.NewReader(""), io.Discard, io.Discard, nil)
 	if err == nil {
 		t.Fatal("runSSHProxy(redirect) = nil, want refusal")
 	}
@@ -183,7 +183,7 @@ func TestSSHProxyStopsOnRemoteClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err = runSSHProxy(ctx, server.Client(), server.URL, "workspace-one", "scoped", t.TempDir(),
-		input, io.Discard, io.Discard)
+		input, io.Discard, io.Discard, nil)
 	if err != nil {
 		t.Fatalf("runSSHProxy(remote close and idle input) = %v, want clean exit", err)
 	}

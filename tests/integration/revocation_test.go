@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -509,4 +511,58 @@ func doRevocationRequest(t *testing.T, client *http.Client, request *http.Reques
 		t.Fatalf("%s %s = HTTP %d, want %d", request.Method, request.URL.Path, response.StatusCode, want)
 	}
 	return response
+}
+
+// Disabling a member through the admin route invalidates every paired Mac,
+// including an offline Mac whose unexpired access token is still in Keychain.
+func TestDisableInvalidatesAllPairedHelpers(t *testing.T) {
+	f := newRevocationFixture(t)
+	store := auth.NewStore(f.db)
+	var devices []auth.HelperTokens
+	err := database.Transaction(t.Context(), f.db, func(tx *sql.Tx) error {
+		principal, err := store.Principal(t.Context(), tx, f.ownerToken)
+		if err != nil {
+			return err
+		}
+		for _, name := range []string{"Office Mac", "Offline Mac"} {
+			device, err := store.IssueHelperDevice(t.Context(), tx, principal.Session.ID, name, f.now)
+			if err != nil {
+				return err
+			}
+			devices = append(devices, device)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	unregister, err := f.tunnels.Registry.Register(proxy.Scope{UserID: f.owner, SessionID: devices[0].DeviceID}, func() error { return nil }, func() error { closed = true; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregister()
+	req := f.disableRequest(t, t.Context(), revocationManagementOrigin)
+	req.SetPathValue("userId", f.owner)
+	res := httptest.NewRecorder()
+	f.membershipHandler().ServeHTTP(res, req)
+	if res.Code != http.StatusOK || !closed {
+		t.Fatalf("disable = HTTP %d, connection closed %v; want 200 and closed", res.Code, closed)
+	}
+	next := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{24}, 32))
+	for _, device := range devices {
+		err := database.Transaction(t.Context(), f.db, func(tx *sql.Tx) error {
+			if _, _, err := store.HelperPrincipal(t.Context(), tx, device.Credential, f.now); !errors.Is(err, auth.ErrHelperCredential) {
+				return fmt.Errorf("access after disable = %v, want credential denial", err)
+			}
+			_, err := store.RefreshHelperDevice(t.Context(), tx, device.RefreshToken, next, f.now)
+			if !errors.Is(err, auth.ErrHelperCredential) {
+				return fmt.Errorf("refresh after disable = %v, want credential denial", err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 }
