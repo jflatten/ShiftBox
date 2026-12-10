@@ -181,5 +181,5 @@ Write the commented tests T055–T057 first. These three tasks can run in parall
 
 - [X] T065 [P] Test and package an installer hook that hands a repeat installation to the newly installed helper in the installing user's GUI session. Preserve quiet first installation and disabled login items.
 - [X] T066 [P] Test and implement a native package-upgrade command that refreshes the running helper's registration and verifies that the new version starts. Keep pairing and independent workspace sessions intact.
-- [ ] T067 Build the next test PKG and deploy it to the test controller. Verify the exact package and record the build 8 upgrade walkthrough.
-- [ ] T068 [P] Exercise the upgrade with an isolated Mac login service and Apple Installer where possible. Verify the old process is replaced and the new process starts before Installer reports success. Preserve the tester’s build 8 installation for the live walkthrough.
+- [X] T067 Build the next test PKG and deploy it to the test controller. Verify the exact package and record the build 8 upgrade walkthrough.
+- [X] T068 [P] Exercise the upgrade with an isolated Mac login service and Apple Installer where possible. Verify the old process is replaced and the new process starts before Installer reports success. Preserve the tester’s build 8 installation for the live walkthrough.
