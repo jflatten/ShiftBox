@@ -153,10 +153,11 @@ func sshConfigFixture(t *testing.T) sshConfigPaths {
 	t.Helper()
 	dir := t.TempDir()
 	return sshConfigPaths{
-		ConfigFile:       filepath.Join(dir, "config"),
-		AliasStateFile:   filepath.Join(dir, "helper", "aliases.json"),
-		HelperExecutable: filepath.Join(dir, "ShiftBox Local Helper.app", "Contents", "MacOS", "helper"),
-		PinDir:           filepath.Join(dir, "helper", "host pins"),
+		ConfigFile:         filepath.Join(dir, "config"),
+		ClaudeSettingsFile: filepath.Join(dir, "claude-settings.json"),
+		AliasStateFile:     filepath.Join(dir, "helper", "aliases.json"),
+		HelperExecutable:   filepath.Join(dir, "ShiftBox Local Helper.app", "Contents", "MacOS", "helper"),
+		PinDir:             filepath.Join(dir, "helper", "host pins"),
 	}
 }
 

@@ -331,13 +331,17 @@ func discoverHelperAliases(ctx context.Context, client *http.Client, origin stri
 		return nil, fmt.Errorf("ShiftBox could not list eligible workspaces (HTTP %d)", response.StatusCode)
 	}
 	var discovery struct {
-		Items *[]sshAliasWorkspace `json:"items"`
+		Items         *[]sshAliasWorkspace `json:"items"`
+		ClaudeEnabled bool                 `json:"claudeEnabled"`
 	}
 	if err := readHelperResponse(response.Body, &discovery, 1<<20); err != nil || discovery.Items == nil {
 		return nil, errors.New("ShiftBox returned an invalid eligible workspace list")
 	}
 	if !session.validAt(now()) {
 		return nil, errSSHSignInRequired
+	}
+	for i := range *discovery.Items {
+		(*discovery.Items)[i].ClaudeOnLaunch = !discovery.ClaudeEnabled
 	}
 	return *discovery.Items, nil
 }

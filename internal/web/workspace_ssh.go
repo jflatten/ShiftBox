@@ -109,10 +109,15 @@ func (s workspaceSSH) authenticated(handler func(http.ResponseWriter, *http.Requ
 func (s workspaceSSH) list(w http.ResponseWriter, r *http.Request, token string) {
 	ctx := r.Context()
 	items := []sshWorkspaceAlias{}
+	var claudeEnabled bool
 	err := database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
 		now := s.now()
 		store := auth.NewStore(nil)
 		principal, _, err := store.HelperPrincipal(ctx, tx, token, now)
+		if err != nil {
+			return err
+		}
+		claudeEnabled, err = claudeCodeEnabled(ctx, tx, principal.InstallationID)
 		if err != nil {
 			return err
 		}
@@ -141,8 +146,9 @@ func (s workspaceSSH) list(w http.ResponseWriter, r *http.Request, token string)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Items []sshWorkspaceAlias `json:"items"`
-	}{Items: items})
+		Items         []sshWorkspaceAlias `json:"items"`
+		ClaudeEnabled bool                `json:"claudeEnabled"`
+	}{Items: items, ClaudeEnabled: claudeEnabled})
 }
 
 func sshAliasCandidates(ctx context.Context, tx *sql.Tx, principal auth.Principal) ([]sshWorkspaceAlias, error) {

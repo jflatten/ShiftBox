@@ -444,8 +444,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, claudeEnabled]
                 properties:
+                  claudeEnabled: { type: boolean, description: Publish named Claude SSH connections on discovery when enabled. }
                   items:
                     type: array
                     items:

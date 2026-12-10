@@ -21,15 +21,17 @@ const (
 )
 
 type sshConfigPaths struct {
-	ConfigFile       string
-	AliasStateFile   string
-	HelperExecutable string
-	PinDir           string
+	ConfigFile         string
+	AliasStateFile     string
+	ClaudeSettingsFile string
+	HelperExecutable   string
+	PinDir             string
 }
 
 type sshAliasWorkspace struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	ClaudeOnLaunch bool   `json:"claudeOnLaunch,omitempty"`
 }
 
 // reconcileSSHConfig writes the current authoritative discovery snapshot. The
@@ -74,7 +76,7 @@ func reconcileSSHConfig(paths sshConfigPaths, origin, accountID string, eligible
 	if accountID == "" {
 		// An unpaired helper still owns its previous block. Clear that block
 		// without depending on which account installed it or rewriting history.
-		return writeSSHFile(configPath, config, userConfig, mode, &paths)
+		return paths.publishWorkspaceConfig(configPath, config, nil, userConfig, mode)
 	}
 	previous, err := os.ReadFile(paths.AliasStateFile)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -122,7 +124,7 @@ func reconcileSSHConfig(paths sshConfigPaths, origin, accountID string, eligible
 	if bytes.Contains(config, []byte("\r\n")) {
 		managed = bytes.ReplaceAll(managed, []byte("\n"), []byte("\r\n"))
 	}
-	return writeSSHFile(configPath, config, append(managed, userConfig...), mode, &paths)
+	return paths.publishWorkspaceConfig(configPath, config, managed, userConfig, mode)
 }
 
 func renderSSHManagedBlock(paths sshConfigPaths, origin, accountID string, eligible []sshAliasWorkspace,
@@ -140,8 +142,8 @@ func renderSSHManagedBlock(paths sshConfigPaths, origin, accountID string, eligi
 	}
 	workspaces := slices.Clone(eligible)
 	slices.SortFunc(workspaces, func(a, b sshAliasWorkspace) int { return strings.Compare(a.ID, b.ID) })
-	var block bytes.Buffer
-	fmt.Fprintln(&block, sshConfigStart)
+	var labels, block bytes.Buffer
+	fmt.Fprintln(&labels, sshConfigStart)
 	lastID := ""
 	for _, workspace := range workspaces {
 		hostKeyAlias, knownHosts, err := sshHostPin(origin, workspace.ID, paths.PinDir)
@@ -162,11 +164,21 @@ func renderSSHManagedBlock(paths sshConfigPaths, origin, accountID string, eligi
 			history[workspace.ID] = host
 			used[host] = true
 		}
+		// Keep the terminal shortcut and give Claude a host that survives a
+		// rename and can never be inherited by a same-name replacement.
+		if canonicalWorkspaceUUID(workspace.ID) && !used[workspace.ID] {
+			label, err := json.Marshal(workspace)
+			if err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(&labels, "%s%s\n", claudeLabelComment, label)
+			block.WriteString(paths.sshStanza(workspace.ID, origin, accountID, workspace.ID, hostKeyAlias, knownHosts))
+		}
 		block.WriteString(paths.sshStanza(host, origin, accountID, workspace.ID, hostKeyAlias, knownHosts))
 	}
 	// Reopen the top-level user scope after our literal Host stanzas.
 	fmt.Fprintf(&block, "\nHost *\n%s\n", sshConfigEnd)
-	return block.Bytes(), nil
+	return append(labels.Bytes(), block.Bytes()...), nil
 }
 
 // Browser handoff verifies the same complete stanza that discovery publishes.

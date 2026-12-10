@@ -58,7 +58,7 @@ After the helper finishes pairing and syncs, use the command from **Connect with
 
 Your administrator must enable Claude Code and provide a compatible workspace guest. Install Claude Desktop **2.31226.0 or later** and sign in with a Claude Team or Enterprise seat that includes Claude Code. Usage is billed through that seat. On Windows, use the direct-download edition of Claude Desktop and Microsoft OpenSSH **9.4 or later**. Run `ssh -V` in PowerShell to see the client version. If it needs an update, ask a Windows administrator, then reopen Claude Desktop. [Enable Claude Code for your organization]({{ '/configure/' | relative_url }}#enabling-claude-code-for-your-organization)
 
-In **Workspaces**, select **Open in Claude Code** in the row for your workspace. The Claude icon becomes a spinner while ShiftBox prepares the connection. Confirm the SSH target in Claude Desktop. Claude opens the project folder in the workspace’s primary devcontainer. An uncommitted edit made there is visible through SSH, VS Code and Claude Desktop.
+In **Workspaces**, select **Open in Claude Code** in the row for your workspace. The Claude icon becomes a spinner while ShiftBox prepares the connection. Claude Desktop shows the workspace name in its environment selector. Confirm the SSH target, which uses the full workspace UUID. Renaming a workspace keeps its connection. Deleting it and creating another with the same name gives Claude a new target. Claude opens the project folder in the workspace’s primary devcontainer. An uncommitted edit made there is visible through SSH, VS Code and Claude Desktop.
 
 To cancel before Desktop opens, select **Actions → Cancel Claude launch**. If ShiftBox has already accepted a workspace start, the start continues.
 

@@ -21,6 +21,7 @@ import (
 const claudePrepareTimeout = 15 * time.Minute
 
 var (
+	errClaudeConnection      = errors.New("The helper could not match the workspace in your SSH and Claude settings. Check for a conflicting UUID host or an invalid ~/.claude/settings.json, then retry after the helper syncs.")
 	errWindowsOpenSSHMissing = errors.New("ShiftBox requires the Windows OpenSSH Client. Ask a Windows administrator to install it, then reopen ShiftBox Local Helper.")
 	errClaudeOpenSSHUpdate   = errors.New("Claude Desktop requires Microsoft OpenSSH 9.4 or later. Ask a Windows administrator to update the client, then reopen Claude Desktop.")
 	errWindowsClaudeDesktop  = errors.New("Install the direct-download edition of Claude Desktop, version 2.31226.0 or later, to use your Windows SSH configuration.")
@@ -166,6 +167,8 @@ func pairingRequired() *helperLaunchProblem {
 
 func helperAccessProblem(err error) *helperLaunchProblem {
 	switch {
+	case errors.Is(err, errClaudeConnection):
+		return launchProblem(409, "claude.connection_unavailable", err.Error())
 	case errors.Is(err, errMacExternalSignIn):
 		return launchProblem(403, "helper.sign_in_required", "Sign in to your controller to resume access for this paired helper.")
 	case errors.Is(err, errMacRefreshRestricted):
@@ -184,8 +187,7 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	if err != nil {
 		return helperAccessProblem(err)
 	}
-	alias := s.paths.activeAlias(s.origin, input.Account, input.Workspace)
-	if alias == "" {
+	if s.paths.managedStanza(s.origin, input.Account, input.Workspace, input.Workspace) == "" {
 		// A newly provisioned workspace can be authorized before periodic
 		// discovery has written its SSH stanza. Refresh once for this click.
 		if err := syncHelperAliases(ctx, s.client, s.paths, s.origin, session, s.now); err != nil {
@@ -197,8 +199,10 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 			}
 			return launchProblem(503, "helper.discovery_unavailable", "The helper could not refresh workspace aliases. Retry the launch.")
 		}
-		alias = s.paths.activeAlias(s.origin, input.Account, input.Workspace)
-		if alias == "" {
+		if s.paths.managedStanza(s.origin, input.Account, input.Workspace, input.Workspace) == "" {
+			if s.paths.activeAlias(s.origin, input.Account, input.Workspace) != "" {
+				return helperAccessProblem(errClaudeConnection)
+			}
 			return pairingRequired()
 		}
 	}
@@ -215,7 +219,7 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	if err != nil || app == "" || !supportsClaudeSSH(version) {
 		return launchProblem(409, "claude.desktop_update_required", "Install or update Claude Desktop to version 2.31226.0 or later")
 	}
-	session, err = s.claudeMappingSession(input, session, alias)
+	session, err = s.claudeMappingSession(input, session)
 	if err != nil {
 		return helperAccessProblem(err)
 	}
@@ -224,19 +228,23 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 		return problem
 	}
 	// Pin the managed stanza from the last check through OS acceptance.
-	// Discovery owns the exclusive lock while replacing the alias and config.
-	lock, err := os.Open(s.paths.AliasStateFile + ".lock")
+	// Hold the same writer lock as discovery while publishing the friendly label.
+	lock, err := os.OpenFile(s.paths.AliasStateFile+".lock", os.O_RDWR, 0)
 	if err != nil {
 		return pairingRequired()
 	}
 	defer lock.Close()
-	if err := tryReadAliases(lock); err != nil {
+	if err := lockRunner(lock); err != nil {
 		return launchProblem(409, "helper.mapping_changing", "The helper is updating workspace aliases. Retry the launch.")
 	}
-	if _, err := s.claudeMappingSession(input, session, alias); err != nil {
+	if _, err := s.claudeMappingSession(input, session); err != nil {
 		return helperAccessProblem(err)
 	}
-	link := url.URL{Scheme: "claude", Host: "code", Path: "/new", RawQuery: url.Values{"ssh_host": {alias}, "ssh_folder": {target.ProjectFolder}}.Encode()}
+	block := s.paths.managedStanza(s.origin, input.Account, input.Workspace, input.Workspace)
+	if err := syncClaudeConnections(s.paths.ClaudeSettingsFile, claudeWorkspaces([]byte(block)), input.Workspace); err != nil {
+		return helperAccessProblem(errClaudeConnection)
+	}
+	link := url.URL{Scheme: "claude", Host: "code", Path: "/new", RawQuery: url.Values{"ssh_host": {input.Workspace}, "ssh_folder": {target.ProjectFolder}}.Encode()}
 	if ctx.Err() != nil {
 		return launchInterrupted()
 	}
@@ -246,14 +254,18 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	return nil
 }
 
-func (s helperBrowserStatus) claudeMappingSession(input claudeLaunchInput, session helperSession, alias string) (helperSession, error) {
+func (s helperBrowserStatus) claudeMappingSession(input claudeLaunchInput, session helperSession) (helperSession, error) {
 	current, err := loadProxySession(s.store, s.origin, input.Account, s.now())
 	if err != nil {
 		return helperSession{}, err
 	}
 	// Access tokens rotate during normal use. The device grant is the
 	// identity pinned by this handoff; legacy credentials identify themselves.
-	if current.DeviceID != session.DeviceID || (session.DeviceID == "" && current.Credential != session.Credential) || s.paths.activeAlias(s.origin, input.Account, input.Workspace) != alias {
+	if current.DeviceID != session.DeviceID || (session.DeviceID == "" && current.Credential != session.Credential) {
+		return helperSession{}, errSSHSignInRequired
+	}
+	block := s.paths.managedStanza(s.origin, input.Account, input.Workspace, input.Workspace)
+	if block == "" {
 		return helperSession{}, errSSHSignInRequired
 	}
 	return current, nil

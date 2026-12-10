@@ -136,9 +136,13 @@ func (paths sshConfigPaths) activeAlias(origin, account, workspace string) strin
 		return ""
 	}
 	alias := histories[origin+"\x00"+account][workspace]
-	if !validManagedAlias(alias) {
+	if !validManagedAlias(alias) || paths.managedStanza(origin, account, workspace, alias) == "" {
 		return ""
 	}
+	return alias
+}
+
+func (paths sshConfigPaths) managedStanza(origin, account, workspace, alias string) string {
 	config, _, err := readSSHUserConfig(paths.ConfigFile)
 	if err != nil {
 		return ""
@@ -151,5 +155,5 @@ func (paths sshConfigPaths) activeAlias(origin, account, workspace string) strin
 	if err != nil || !managed || !complete || !strings.Contains(block, paths.sshStanza(alias, origin, account, workspace, hostKeyAlias, pin)+"\nHost ") {
 		return ""
 	}
-	return alias
+	return block
 }
