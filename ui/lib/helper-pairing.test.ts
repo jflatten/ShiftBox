@@ -55,3 +55,15 @@ test('resumes only the exact managed callback and version through sign-in', () =
   expect(resolveHelperPairing('resume=1', now + 20_000)).toEqual(initial);
   expect(resumeHelperPairing(now + 91_000)).toBeNull();
 });
+
+// Resuming durable consent must bind the same device name and proof to the managed callback.
+test('retains the durable device name across login and rejects a substituted name', () => {
+  const fields = { ...request, redirectUri: 'com.shiftbox.local-helper://pairing/callback', pairingVersion: '4',
+    expiresAt: String(now / 1000 + 90), deviceName: 'Alex’s Mac' };
+  const initial = resolveHelperPairing(new URLSearchParams(fields).toString(), now);
+  expect(initial).toMatchObject({ version: 4, request: { deviceName: fields.deviceName, pairingVersion: 4 } });
+  expect(resolveHelperPairing('resume=1', now + 1000)).toEqual(initial);
+  for (const deviceName of ['Other Mac', '', '  ', 'Desk\nMac', 'x'.repeat(129)]) {
+    expect(resolveHelperPairing(new URLSearchParams({ ...fields, deviceName }).toString(), now)).toBeNull();
+  }
+});

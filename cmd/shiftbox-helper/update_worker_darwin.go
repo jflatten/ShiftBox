@@ -45,6 +45,12 @@ func startMacUpdateWorker(ctx context.Context, gate *macAdmission, exe, dest, st
 	if err := macVerifySignature(ctx, old, macPublisherTeamID); err != nil {
 		return err
 	}
+	// Freeze credential rotation until the worker has journaled the handoff.
+	renewLock, err := lockMacRenewal(ctx, gate.dir)
+	if err != nil {
+		return err
+	}
+	defer renewLock.Close()
 	s, err := readMacKeychain(sel.KeychainSlot)
 	if err != nil {
 		return fmt.Errorf("read the current pairing without Keychain interaction: %w", err)
@@ -154,7 +160,7 @@ func runMacUpdateMaintenance(ctx context.Context, mode string) error {
 		if err != nil {
 			return err
 		}
-		if r.Phase != "exchange" || r.Challenge != in.Record.Challenge || exe != macUpdateExecutable(r.Destination) || in.Session.AccountID != r.Old.AccountID || !in.Session.validAt(time.Now()) {
+		if r.Phase != "exchange" || r.Challenge != in.Record.Challenge || exe != macUpdateExecutable(r.Destination) || in.Session.AccountID != r.Old.AccountID || !in.Session.transferableAt(time.Now()) {
 			return errors.New("invalid successor pairing handoff")
 		}
 		if err := verifyMacUpdateBundle(ctx, r.Destination, r.Offer); err != nil {
@@ -406,7 +412,7 @@ func publishMacUpdateReadiness(exe, dir string, paths sshConfigPaths) {
 		return
 	}
 	session, err := readMacKeychain(selected.KeychainSlot)
-	if err != nil || session.AccountID != selected.AccountID || !session.validAt(time.Now()) {
+	if err != nil || session.AccountID != selected.AccountID || !session.transferableAt(time.Now()) {
 		return
 	}
 	config, _, err := readSSHUserConfig(paths.ConfigFile)

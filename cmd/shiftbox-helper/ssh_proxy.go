@@ -33,6 +33,7 @@ var errSSHSignInRequired = errors.New("sign in to ShiftBox before connecting")
 // release its short setup lease once the independent relay needs no more
 // credential or bundle reads.
 type sshProxyAccess struct {
+	dir         string
 	ctx         context.Context
 	slot        string
 	established func()

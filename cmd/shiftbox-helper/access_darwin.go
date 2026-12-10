@@ -186,7 +186,7 @@ func acquireMacLease(ctx context.Context, dir, executable, origin, account strin
 			}
 		}
 	}()
-	lease := sshProxyAccess{ctx: access, slot: selected.KeychainSlot, release: func() {
+	lease := sshProxyAccess{ctx: access, dir: dir, slot: selected.KeychainSlot, release: func() {
 		cancel()
 		file.Close()
 		if relay != nil {

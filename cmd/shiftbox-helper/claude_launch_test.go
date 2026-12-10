@@ -348,3 +348,37 @@ func TestClaudeHelperDiscoversFreshWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// A rotation during desktop discovery belongs to the same account and device.
+// Changing grants or replacing a legacy bearer still invalidates the handoff.
+func TestClaudeLaunchRotatingDevice(t *testing.T) {
+	for _, tc := range []struct {
+		before, after string
+		status        int
+	}{{"mac", "mac", 204}, {"mac", "another-mac", 403}, {"", "", 403}} {
+		f := newClaudeHelperFixture(t)
+		session, err := f.handler.store.Load(f.handler.origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.DeviceID = tc.before
+		if err := f.handler.store.Save(f.handler.origin, session); err != nil {
+			t.Fatal(err)
+		}
+		f.handler.desktop = func(context.Context) (string, string, error) {
+			session.Credential = strings.Repeat("C", 42) + "A"
+			session.DeviceID = tc.after
+			return f.appPath, f.version, f.handler.store.Save(f.handler.origin, session)
+		}
+		f.handler.client = &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") != "Bearer "+session.Credential {
+				t.Error("launch sent a superseded bearer")
+			}
+			return claudeReadyResponse(), nil
+		})}
+		w := f.launch(t.Context())
+		if w.Code != tc.status {
+			t.Errorf("launch across device rotation %q to %q = %d, want %d", tc.before, tc.after, w.Code, tc.status)
+		}
+	}
+}

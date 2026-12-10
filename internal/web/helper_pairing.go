@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -13,8 +12,10 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/database"
@@ -31,6 +32,7 @@ type helperPairing struct {
 type pairingApproval struct {
 	state, challenge, redirectURI      string
 	sessionID, accountID, accountLabel string
+	deviceName                         string
 	expires                            time.Time
 }
 
@@ -46,11 +48,13 @@ func managedPairingCapabilities(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		ManagedPairingVersion int `json:"managedPairingVersion"`
-	}{3})
+		DurablePairingVersion int `json:"durablePairingVersion"`
+	}{3, 1})
 }
 
 type pairingRequest struct {
 	PairingVersion int    `json:"pairingVersion,omitempty"`
+	DeviceName     string `json:"deviceName,omitempty"`
 	State          string `json:"state"`
 	Challenge      string `json:"challenge"`
 	RedirectURI    string `json:"redirectUri"`
@@ -103,7 +107,7 @@ func (s *helperPairing) approve(w http.ResponseWriter, r *http.Request) {
 		if err := checkMutation(r, s.origin, principal.Session); err != nil {
 			return err
 		}
-		approval = pairingApproval{state: input.State, challenge: input.Challenge, redirectURI: input.RedirectURI,
+		approval = pairingApproval{deviceName: input.DeviceName, state: input.State, challenge: input.Challenge, redirectURI: input.RedirectURI,
 			sessionID: principal.Session.ID, accountID: principal.User.ID, accountLabel: principal.User.PrimaryEmail, expires: now.Add(5 * time.Minute)}
 		return nil
 	})
@@ -143,7 +147,18 @@ func (s *helperPairing) exchange(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, RequestID(r.Context()), badPairing)
 		return
 	}
-	credential, expires, err := s.issue(r.Context(), approval, now)
+	var result auth.HelperTokens
+	err := database.Transaction(r.Context(), s.db, func(tx *sql.Tx) error {
+		store := auth.NewStore(s.db)
+		if approval.deviceName != "" {
+			var err error
+			result, err = store.IssueHelperDevice(r.Context(), tx, approval.sessionID, approval.deviceName, now)
+			return err
+		}
+		credential, expires, err := store.IssueHelperCredential(r.Context(), tx, approval.sessionID, now)
+		result = auth.HelperTokens{Credential: credential, ExpiresAt: expires, AccountID: approval.accountID, AccountLabel: approval.accountLabel}
+		return err
+	})
 	if errors.Is(err, auth.ErrHelperCredential) {
 		err = badPairing
 	}
@@ -152,23 +167,7 @@ func (s *helperPairing) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(struct {
-		Credential   string    `json:"credential"`
-		ExpiresAt    time.Time `json:"expiresAt"`
-		AccountID    string    `json:"accountId"`
-		AccountLabel string    `json:"accountLabel,omitempty"`
-	}{credential, expires, approval.accountID, approval.accountLabel})
-}
-
-func (s *helperPairing) issue(ctx context.Context, approval pairingApproval, now time.Time) (string, time.Time, error) {
-	var credential string
-	var expires time.Time
-	err := database.Transaction(ctx, s.db, func(tx *sql.Tx) error {
-		var err error
-		credential, expires, err = auth.NewStore(s.db).IssueHelperCredential(ctx, tx, approval.sessionID, now)
-		return err
-	})
-	return credential, expires, err
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (s *helperPairing) remember(key string, approval pairingApproval, now time.Time) bool {
@@ -224,10 +223,17 @@ func pairingOpaque(value string, minimum, maximum int) bool {
 // Legacy clients provide a numeric loopback listener. The managed session
 // returns only to the single callback registered by the ShiftBox Mac helper.
 func (input pairingRequest) callback() *url.URL {
+	if input.PairingVersion == 4 {
+		if input.DeviceName == "" || len(input.DeviceName) > 128 || strings.TrimSpace(input.DeviceName) != input.DeviceName || strings.ContainsFunc(input.DeviceName, unicode.IsControl) {
+			return nil
+		}
+	} else if input.DeviceName != "" {
+		return nil
+	}
 	switch input.PairingVersion {
 	case 0:
 		return pairingLoopback(input.RedirectURI)
-	case 3:
+	case 3, 4:
 		if input.RedirectURI == managedPairingCallback {
 			u, _ := url.Parse(managedPairingCallback)
 			return u

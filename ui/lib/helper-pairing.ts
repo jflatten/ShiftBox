@@ -1,7 +1,7 @@
 import type { operations } from './api-types';
 
 type Approval = operations['approveWorkspaceSSHHelper']['requestBody']['content']['application/json'];
-export type PendingPairing = { request: Approval; version: 1 | 2 | 3; deadline: number };
+export type PendingPairing = { request: Approval; version: 1 | 2 | 3 | 4; deadline: number };
 
 const storageKey = 'shiftbox:pending-helper';
 const lifetime = 5 * 60 * 1000;
@@ -13,9 +13,14 @@ export const managedPairingCallback = 'com.shiftbox.local-helper://pairing/callb
 
 function validRequest(value: unknown, version: PendingPairing['version']): value is Approval {
   if (!value || typeof value !== 'object') return false;
-  const { state, challenge, redirectUri, pairingVersion } = value as Partial<Approval>;
+  const { state, challenge, redirectUri, pairingVersion, deviceName } = value as Partial<Approval>;
   if (typeof state !== 'string' || !statePattern.test(state) ||
       typeof challenge !== 'string' || !proofPattern.test(challenge)) return false;
+  if (version === 4) {
+    return Object.keys(value).length === 5 && pairingVersion === 4 && redirectUri === managedPairingCallback &&
+      typeof deviceName === 'string' && deviceName.length > 0 && deviceName.trim() === deviceName &&
+      !/\p{Cc}/u.test(deviceName) && new Blob([deviceName]).size <= 128;
+  }
   if (version === 3) {
     return Object.keys(value).length === 4 && pairingVersion === 3 && redirectUri === managedPairingCallback;
   }
@@ -29,7 +34,7 @@ function readStoredPairing(): PendingPairing | null {
   const value: unknown = JSON.parse(stored);
   if (value && typeof value === 'object') {
     const { request, version, deadline } = value as Partial<PendingPairing>;
-    if (Object.keys(value).length === 3 && (version === 1 || version === 2 || version === 3) && validRequest(request, version) &&
+    if (Object.keys(value).length === 3 && (version === 1 || version === 2 || version === 3 || version === 4) && validRequest(request, version) &&
         typeof deadline === 'number' && Number.isSafeInteger(deadline)) return { request, version, deadline };
   }
   return null;
@@ -53,11 +58,11 @@ export function resolveHelperPairing(query: string, now = Date.now()): PendingPa
   const params = new URLSearchParams(query);
   if (params.size === 1 && params.get('resume') === '1') return resumeHelperPairing(now);
   const wireVersion = params.get('pairingVersion');
-  if (wireVersion !== null && wireVersion !== '2' && wireVersion !== '3') return null;
-  const version = wireVersion === '3' ? 3 : wireVersion === '2' ? 2 : 1;
+  if (wireVersion !== null && wireVersion !== '2' && wireVersion !== '3' && wireVersion !== '4') return null;
+  const version = wireVersion === '4' ? 4 : wireVersion === '3' ? 3 : wireVersion === '2' ? 2 : 1;
   const request = { state: params.get('state'), challenge: params.get('challenge'), redirectUri: params.get('redirectUri'),
-    ...(version === 3 ? { pairingVersion: version } : {}) };
-  if (!validRequest(request, version) || params.size !== (version === 1 ? 3 : 5)) return null;
+    ...(version >= 3 ? { pairingVersion: version } : {}), ...(version === 4 ? { deviceName: params.get('deviceName') } : {}) };
+  if (!validRequest(request, version) || params.size !== (version === 4 ? 6 : version === 1 ? 3 : 5)) return null;
   let deadline = now + lifetime;
   if (version !== 1) {
     const seconds = params.get('expiresAt') ?? '';
@@ -70,7 +75,7 @@ export function resolveHelperPairing(query: string, now = Date.now()): PendingPa
     const previous = readStoredPairing();
     if (previous?.request.state === request.state) {
       if (previous.version !== version || previous.request.challenge !== request.challenge ||
-          previous.request.redirectUri !== request.redirectUri) return null;
+          previous.request.redirectUri !== request.redirectUri || previous.request.deviceName !== request.deviceName) return null;
       deadline = Math.min(deadline, previous.deadline);
       if (deadline <= now) {
         clearHelperPairing();

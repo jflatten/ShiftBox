@@ -163,7 +163,7 @@ func saveMacUpdateSlot(slot string, session helperSession) error {
 		return macKeychainError("create successor Keychain item", status)
 	}
 	result, err := readMacKeychain(slot)
-	if err != nil || result.Credential != session.Credential || result.AccountID != session.AccountID || !result.ExpiresAt.Equal(session.ExpiresAt) {
+	if err != nil || result.Credential != session.Credential || result.DeviceID != session.DeviceID || result.RefreshToken != session.RefreshToken || result.PendingRefreshToken != session.PendingRefreshToken || result.AccountID != session.AccountID || !result.ExpiresAt.Equal(session.ExpiresAt) {
 		return errors.Join(errors.New("the updated helper could not read its pairing without Keychain interaction"), removeMacUpdateSlot(slot))
 	}
 	return nil

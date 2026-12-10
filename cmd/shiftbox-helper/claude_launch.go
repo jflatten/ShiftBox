@@ -164,12 +164,25 @@ func pairingRequired() *helperLaunchProblem {
 	return launchProblem(403, "helper.pairing_required", "Open or pair ShiftBox Local Helper for this account and workspace")
 }
 
+func helperAccessProblem(err error) *helperLaunchProblem {
+	switch {
+	case errors.Is(err, errMacExternalSignIn):
+		return launchProblem(403, "helper.sign_in_required", "Sign in to your controller to resume access for this paired helper.")
+	case errors.Is(err, errMacRefreshRestricted):
+		return launchProblem(403, "helper.access_restricted", "Controller policy restricts this helper.")
+	case errors.Is(err, errSSHSignInRequired), errors.Is(err, errNoHelperCredential), errors.Is(err, errMacGrantRevoked), errors.Is(err, errMacGrantExpired):
+		return pairingRequired()
+	default:
+		return launchProblem(503, "helper.credential_unavailable", "Helper credentials are temporarily unavailable. Check the helper menu and retry.")
+	}
+}
+
 func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input claudeLaunchInput) *helperLaunchProblem {
 	ctx, cancel := context.WithTimeout(ctx, claudePrepareTimeout)
 	defer cancel()
 	session, err := loadProxySession(s.store, s.origin, input.Account, s.now())
 	if err != nil {
-		return pairingRequired()
+		return helperAccessProblem(err)
 	}
 	alias := s.paths.activeAlias(s.origin, input.Account, input.Workspace)
 	if alias == "" {
@@ -179,8 +192,8 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 			if ctx.Err() != nil {
 				return launchInterrupted()
 			}
-			if errors.Is(err, errSSHSignInRequired) {
-				return pairingRequired()
+			if errors.Is(err, errMacExternalSignIn) || errors.Is(err, errSSHSignInRequired) {
+				return helperAccessProblem(err)
 			}
 			return launchProblem(503, "helper.discovery_unavailable", "The helper could not refresh workspace aliases. Retry the launch.")
 		}
@@ -202,8 +215,9 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	if err != nil || app == "" || !supportsClaudeSSH(version) {
 		return launchProblem(409, "claude.desktop_update_required", "Install or update Claude Desktop to version 2.31226.0 or later")
 	}
-	if !s.claudeMappingMatches(input, session, alias) {
-		return pairingRequired()
+	session, err = s.claudeMappingSession(input, session, alias)
+	if err != nil {
+		return helperAccessProblem(err)
 	}
 	target, problem := s.requestClaudeTarget(ctx, input.Workspace, session.Credential)
 	if problem != nil {
@@ -219,8 +233,8 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	if err := tryReadAliases(lock); err != nil {
 		return launchProblem(409, "helper.mapping_changing", "The helper is updating workspace aliases. Retry the launch.")
 	}
-	if !s.claudeMappingMatches(input, session, alias) {
-		return pairingRequired()
+	if _, err := s.claudeMappingSession(input, session, alias); err != nil {
+		return helperAccessProblem(err)
 	}
 	link := url.URL{Scheme: "claude", Host: "code", Path: "/new", RawQuery: url.Values{"ssh_host": {alias}, "ssh_folder": {target.ProjectFolder}}.Encode()}
 	if ctx.Err() != nil {
@@ -232,9 +246,17 @@ func (s helperBrowserStatus) prepareAndOpenClaude(ctx context.Context, input cla
 	return nil
 }
 
-func (s helperBrowserStatus) claudeMappingMatches(input claudeLaunchInput, session helperSession, alias string) bool {
+func (s helperBrowserStatus) claudeMappingSession(input claudeLaunchInput, session helperSession, alias string) (helperSession, error) {
 	current, err := loadProxySession(s.store, s.origin, input.Account, s.now())
-	return err == nil && current.Credential == session.Credential && s.paths.activeAlias(s.origin, input.Account, input.Workspace) == alias
+	if err != nil {
+		return helperSession{}, err
+	}
+	// Access tokens rotate during normal use. The device grant is the
+	// identity pinned by this handoff; legacy credentials identify themselves.
+	if current.DeviceID != session.DeviceID || (session.DeviceID == "" && current.Credential != session.Credential) || s.paths.activeAlias(s.origin, input.Account, input.Workspace) != alias {
+		return helperSession{}, errSSHSignInRequired
+	}
+	return current, nil
 }
 
 func (s helperBrowserStatus) requestClaudeTarget(ctx context.Context, workspace, credential string) (workspacessh.ClaudeTarget, *helperLaunchProblem) {

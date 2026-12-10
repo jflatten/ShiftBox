@@ -52,6 +52,11 @@ func (m *helperMenuState) publish(o helperMenuObservation) {
 	switch o.Pairing {
 	case "Paired":
 		next.PairAction = "Re-pair Helper…"
+	case "Sign in to continue":
+		next.PairAction = "Sign in to continue…"
+		next.NeedsAttention = true
+	case "Waiting for Keychain":
+		next.NeedsAttention = true
 	case "Pairing expired", "Pairing revoked":
 		next.PairAction = "Re-pair Helper…"
 		next.NeedsAttention = true

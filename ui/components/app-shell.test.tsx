@@ -272,6 +272,7 @@ test('offers Install Local Helper in the keyboard-accessible user menu', async (
   menu.focus();
   await user.keyboard('{Enter}');
   expect(await screen.findByRole('menuitem', { name: 'Install Local Helper' })).toHaveAttribute('href', '/account/helper/');
+  expect(screen.getByRole('menuitem', { name: 'Paired Helpers' })).toHaveAttribute('href', '/account/helper/#paired-helpers');
   await user.keyboard('{Escape}');
   expect(menu).toHaveFocus();
 });

@@ -11,35 +11,38 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const macPairCallback = "com.shiftbox.local-helper://pairing/callback"
 
 // The capability is public so that an unpaired Mac can detect an older controller
 // before opening a session whose callback that controller cannot deliver.
-func checkMacPairingCapability(ctx context.Context, client *http.Client, origin string) error {
+func checkMacPairingCapability(ctx context.Context, client *http.Client, origin string) (bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/v1/ssh/helper/pairing-capabilities", nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	response, err := helperHTTPClient(client).Do(req)
 	if err != nil {
-		return fmt.Errorf("check controller pairing support: %w", err)
+		return false, fmt.Errorf("check controller pairing support: %w", err)
 	}
 	defer response.Body.Close()
 	var capability struct {
 		Version int `json:"managedPairingVersion"`
+		Durable int `json:"durablePairingVersion"`
 	}
 	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusOK && (readHelperResponse(response.Body, &capability, 8<<10) != nil || capability.Version != 3) {
-		return errors.New("update the ShiftBox controller to support macOS pairing, then try again")
+		return false, errors.New("update the ShiftBox controller to support macOS pairing, then try again")
 	}
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("controller pairing check returned HTTP %d; try again when the controller is available", response.StatusCode)
+		return false, fmt.Errorf("controller pairing check returned HTTP %d; try again when the controller is available", response.StatusCode)
 	}
-	return nil
+	return capability.Durable == 1, nil
 }
 
 // The verifier stays on this Mac. The OS returns the exact approval URL to this
@@ -51,7 +54,8 @@ func pairMacManaged(ctx context.Context, client *http.Client, origin string, now
 	}
 	ctx, cancel := context.WithTimeout(ctx, helperPairTimeout)
 	defer cancel()
-	if err := checkMacPairingCapability(ctx, client, origin); err != nil {
+	durable, err := checkMacPairingCapability(ctx, client, origin)
+	if err != nil {
 		return helperSession{}, err
 	}
 	state, err := randomHelperSecret()
@@ -68,6 +72,15 @@ func pairMacManaged(ctx context.Context, client *http.Client, origin string, now
 		"state": {state}, "challenge": {base64.RawURLEncoding.EncodeToString(digest[:])}, "redirectUri": {macPairCallback},
 		"pairingVersion": {"3"}, "expiresAt": {strconv.FormatInt(deadline.Unix(), 10)},
 	}
+	if durable {
+		host, _ := os.Hostname()
+		name := strings.TrimSpace(strings.TrimSuffix(host, ".local"))
+		if name == "" || len(name) > 128 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			name = "Mac"
+		}
+		params.Set("pairingVersion", "4")
+		params.Set("deviceName", name)
+	}
 	callback, err := present(ctx, origin+"/account/helper/?"+params.Encode())
 	if ctx.Err() != nil {
 		return helperSession{}, ctx.Err()
@@ -79,7 +92,14 @@ func pairMacManaged(ctx context.Context, client *http.Client, origin string, now
 	if err != nil {
 		return helperSession{}, err
 	}
-	return exchangeHelperCode(ctx, client, origin, code, state, verifier, macPairCallback, now)
+	session, err := exchangeHelperCode(ctx, client, origin, code, state, verifier, macPairCallback, now)
+	if err != nil {
+		return helperSession{}, err
+	}
+	if durable && (session.DeviceID == "" || !helperOpaque(session.RefreshToken) || session.PendingRefreshToken != "") {
+		return helperSession{}, errors.New("controller did not return the approved device credential")
+	}
+	return session, nil
 }
 
 func macPairingCode(callback, state string) (string, error) {

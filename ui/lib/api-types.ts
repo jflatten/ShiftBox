@@ -248,6 +248,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ssh/helper/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Rotate a device's refresh credential over HTTPS within seven days of issuance. Retry an interrupted rotation with the same saved successor. An exact retry preserves its original deadline. */
+        post: operations["refreshHelperDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/account/paired-helpers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPairedHelpers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/account/paired-helpers/{deviceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revokePairedHelper"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ssh/workspaces": {
         parameters: {
             query?: never;
@@ -2509,6 +2558,11 @@ export interface operations {
                     "application/json": {
                         /** @enum {integer} */
                         managedPairingVersion: 3;
+                        /**
+                         * @description Supports explicit persistent device approval with version 4
+                         * @enum {integer}
+                         */
+                        durablePairingVersion?: 1;
                     };
                 };
             };
@@ -2532,14 +2586,16 @@ export interface operations {
                     challenge: string;
                     /**
                      * Format: uri
-                     * @description Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for version 3
+                     * @description Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for versions 3 and 4
                      */
                     redirectUri: string;
                     /**
-                     * @description Required only for the managed macOS callback
+                     * @description Version 4 requires explicit approval for access after browser sign-out
                      * @enum {integer}
                      */
-                    pairingVersion?: 3;
+                    pairingVersion?: 3 | 4;
+                    /** @description Required only for version 4. Up to 128 UTF-8 bytes. */
+                    deviceName?: string;
                 };
             };
         };
@@ -2592,8 +2648,121 @@ export interface operations {
                         accountId: string;
                         /** @description Human-readable approving account */
                         accountLabel?: string;
+                        /**
+                         * Format: uuid
+                         * @description Present for durable pairing
+                         */
+                        deviceId?: string;
+                        /** @description Present for durable pairing */
+                        refreshToken?: string;
                     };
                 };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    refreshHelperDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    refreshToken: string;
+                    /** @description Fresh cryptographically random 32-byte base64url secret */
+                    nextRefreshToken: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Rotated helper credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        credential: string;
+                        /** Format: date-time */
+                        expiresAt: string;
+                        accountId: string;
+                        accountLabel?: string;
+                        /** Format: uuid */
+                        deviceId: string;
+                        refreshToken: string;
+                    };
+                };
+            };
+            /** @description Invalid or revoked credential */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organizational sign-in or installation policy blocks access */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listPairedHelpers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current account's paired helpers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        helpers: {
+                            /** Format: uuid */
+                            id: string;
+                            name: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            lastUsedAt: string;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    revokePairedHelper: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Grant revoked and live connections closed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Error"];
         };

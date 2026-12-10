@@ -157,7 +157,7 @@ func (h *macHelper) performMacUpdate(ctx context.Context, intent macUpdateIntent
 			cleanupUnclaimedMacStage(h.dataDir, stage)
 		}
 	}()
-	session, err := loadProxySession(h.store, intent.Selection.KeychainSlot, intent.Selection.AccountID, h.now())
+	session, err := h.loadAccess(ctx, intent.Selection)
 	if err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func (h *macHelper) tryMacUpdate(ctx context.Context, intent macUpdateIntent, de
 	if selected != intent.Selection {
 		return "superseded", nil
 	}
-	session, err := loadProxySession(h.store, intent.Selection.KeychainSlot, intent.Selection.AccountID, h.now())
+	session, err := h.loadAccess(ctx, intent.Selection)
 	if err != nil {
 		return "", err
 	}

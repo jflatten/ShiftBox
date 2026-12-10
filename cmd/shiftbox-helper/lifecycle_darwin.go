@@ -171,13 +171,15 @@ func (h *macHelper) setLoginStatus(supervised bool, notice error) {
 type selectedMacStore struct {
 	helperCredentialStore
 	selection helperSelection
+	helper    *macHelper
+	ctx       context.Context
 }
 
 func (s selectedMacStore) Load(origin string) (helperSession, error) {
 	if origin == "" || origin != s.selection.Origin {
 		return helperSession{}, errNoHelperCredential
 	}
-	return s.helperCredentialStore.Load(s.selection.KeychainSlot)
+	return s.helper.loadAccess(s.ctx, s.selection)
 }
 
 func (h *macHelper) browserStatus(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +194,7 @@ func (h *macHelper) browserStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Pair the helper first", http.StatusForbidden)
 		return
 	}
-	handler := helperBrowserStatus{origin: selected.Origin, generation: selected.Generation, paths: h.paths, store: selectedMacStore{h.store, selected}, client: h.client, now: h.now, launches: &h.launches, desktop: installedClaudeDesktop, openDesktop: openClaudeDesktop}
+	handler := helperBrowserStatus{origin: selected.Origin, generation: selected.Generation, paths: h.paths, store: selectedMacStore{h.store, selected, h, r.Context()}, client: h.client, now: h.now, launches: &h.launches, desktop: installedClaudeDesktop, openDesktop: openClaudeDesktop}
 	handler.claim = func(ctx context.Context, account string) (context.Context, func(), error) {
 		access, _, release, err := claimMacAccess(ctx, h.dataDir, h.paths.HelperExecutable, selected.Origin, account, &selected.Generation)
 		return access, release, err
@@ -220,19 +222,8 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	if sel.Origin == "" {
 		return
 	}
-	session, err := h.store.Load(sel.KeychainSlot)
-	if errors.Is(err, errMacKeychainAccess) {
-		o.Pairing = "Pairing required"
-		o.Detail = strings.TrimSpace(o.Detail + " ShiftBox could not access the saved pairing in Keychain. Choose Pair Helper… to open the sign-in window.")
-		return
-	}
-	if err != nil {
-		if !errors.Is(err, errNoHelperCredential) {
-			o.Detail = strings.TrimSpace(o.Detail + " " + err.Error())
-		}
-		if sel.AccountID != "" {
-			o.Pairing = "Pairing required"
-		}
+	session, err := h.loadAccess(ctx, sel)
+	if h.observeSessionError(&o, sel, session, err) {
 		return
 	}
 	if sel.Generation == 0 && !h.pairing {
@@ -247,7 +238,23 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	if discoveryClient == nil {
 		discoveryClient = macDiscoveryClient
 	}
-	err = syncHelperAliases(ctx, discoveryClient, h.paths, sel.Origin, session, h.now)
+	if session.DeviceID != "" {
+		var eligible []sshAliasWorkspace
+		eligible, err = discoverHelperAliases(ctx, discoveryClient, sel.Origin, session, h.now)
+		if errors.Is(err, errSSHSignInRequired) {
+			session, err = macAccessAfterRejection(ctx, h.dataDir, sel, h.store, discoveryClient, h.now, session.Credential)
+			if h.observeSessionError(&o, sel, session, err) {
+				return
+			}
+			eligible, err = discoverHelperAliases(ctx, discoveryClient, sel.Origin, session, h.now)
+		}
+		if h.observeSessionError(&o, sel, session, err) {
+			return
+		}
+		err = reconcileSSHConfig(h.paths, sel.Origin, session.AccountID, eligible)
+	} else {
+		err = syncHelperAliases(ctx, discoveryClient, h.paths, sel.Origin, session, h.now)
+	}
 	if errors.Is(err, errSSHSignInRequired) {
 		if !session.validAt(h.now()) {
 			o.Pairing = "Pairing expired"
@@ -281,7 +288,73 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	h.refreshRelease(ctx, discoveryClient, sel, session, &o)
 }
 
+func (h *macHelper) observeSessionError(o *helperMenuObservation, sel helperSelection, session helperSession, err error) bool {
+	if errors.Is(err, errMacKeychainAccess) {
+		o.Pairing = "Waiting for Keychain"
+		o.Detail = strings.TrimSpace(o.Detail + " Unlock your login Keychain to resume. ShiftBox will retry automatically.")
+		return true
+	}
+	switch {
+	case errors.Is(err, errMacGrantExpired), errors.Is(err, errMacGrantRevoked):
+		if session.DeviceID != "" {
+			o.Connection = "Connected"
+		}
+		o.Pairing = "Pairing revoked"
+		if errors.Is(err, errMacGrantExpired) {
+			o.Pairing = "Pairing expired"
+			o.Detail = "This Mac has gone seven days without renewing its pairing. Choose Re-pair Helper… to reconnect."
+		}
+		if clearErr := reconcileSSHConfig(h.paths, sel.Origin, "", nil); clearErr != nil {
+			o.Detail = clearErr.Error()
+		}
+		return true
+	case errors.Is(err, errMacExternalSignIn):
+		o.Connection = "Connected"
+		o.Pairing = "Sign in to continue"
+		o.Detail = "Renew your ShiftBox sign-in to resume this Mac’s access."
+		return true
+	case errors.Is(err, errMacRefreshRestricted):
+		o.Connection = "Connected"
+		o.Pairing = "Paired"
+		o.Detail = err.Error()
+		return true
+	case err != nil && session.DeviceID != "":
+		o.Pairing = "Paired"
+		o.Connection = "Unavailable"
+		if helperNetworkUnavailable(err) {
+			o.Connection = "Offline"
+		}
+		o.Detail = err.Error()
+		return true
+	}
+	if err != nil {
+		if !errors.Is(err, errNoHelperCredential) {
+			o.Detail = strings.TrimSpace(o.Detail + " " + err.Error())
+		}
+		if sel.AccountID != "" {
+			o.Pairing = "Pairing required"
+		}
+		return true
+	}
+	return false
+}
+
 func (h *macHelper) action(ctx context.Context, cmd macMenuCommand, value string) {
+	if cmd == "sign-in" {
+		h.mu.Lock()
+		origin := h.selected.Origin
+		needed := h.menu.snapshot().Pairing == "Sign in to continue"
+		h.mu.Unlock()
+		if needed && origin != "" {
+			err := openHelperBrowser(ctx, origin+"/account/")
+			if err != nil {
+				h.mu.Lock()
+				h.refreshLocked(ctx, "Could not open the controller sign-in.")
+				h.mu.Unlock()
+			}
+		}
+		return
+	}
 	if cmd == "explicit-open" {
 		h.firstOpen(showMacFirstConnect)
 		return

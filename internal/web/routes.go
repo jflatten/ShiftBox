@@ -23,6 +23,9 @@ func WorkspaceSSHRoutes() []ManagementRoute {
 		{Method: "GET", Path: "/ssh/helper/download", OperationID: "downloadWorkspaceSSHHelper", Action: "workspace.list"},
 		{Method: "GET", Path: "/ssh/helper/pairing-capabilities", OperationID: "getHelperPairingCapabilities", Resolver: "helper_pairing"},
 		{Method: "POST", Path: "/ssh/helper/approve", OperationID: "approveWorkspaceSSHHelper", Resolver: "helper_pairing"},
+		{Method: "POST", Path: "/ssh/helper/refresh", OperationID: "refreshHelperDevice", Resolver: "helper_pairing"},
+		{Method: "GET", Path: "/account/paired-helpers", OperationID: "listPairedHelpers", Action: "workspace.list"},
+		{Method: "DELETE", Path: "/account/paired-helpers/{deviceId}", OperationID: "revokePairedHelper", Action: "workspace.list"},
 		{Method: "POST", Path: "/ssh/helper/exchange", OperationID: "exchangeWorkspaceSSHHelper", Resolver: "helper_pairing"},
 	}
 }

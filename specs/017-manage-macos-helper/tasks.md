@@ -183,3 +183,10 @@ Write the commented tests T055–T057 first. These three tasks can run in parall
 - [X] T066 [P] Test and implement a native package-upgrade command that refreshes the running helper's registration and verifies that the new version starts. Keep pairing and independent workspace sessions intact.
 - [X] T067 Build the next test PKG and deploy it to the test controller. Verify the exact package and record the build 8 upgrade walkthrough.
 - [X] T068 [P] Exercise the upgrade with an isolated Mac login service and Apple Installer where possible. Verify the old process is replaced and the new process starts before Installer reports success. Preserve the tester’s build 8 installation for the live walkthrough.
+
+## Durable helper authorization
+
+- [X] T069 [P] Test and implement durable per-account device grants, bounded access tokens, rotating refresh tokens, replay protection, current policy enforcement, and transactional offboarding in both database profiles.
+- [X] T070 [P] Test and implement macOS durable pairing, serialized and retryable Keychain renewal, explicit reauthentication, and distinct offline, seven-day expiry, revocation and locked Keychain states across helper entry points.
+- [X] T071 [P] Test and implement account controls to list and revoke a paired helper and explicitly approve durable access or renew identity authorization.
+- [X] T072 Integrate the versioned controller endpoints with the helper and management UI, verify revocation, reconnect and legacy compatibility, and document the resulting contract.

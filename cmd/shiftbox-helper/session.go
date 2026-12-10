@@ -29,13 +29,24 @@ const (
 	helperPollInterval  = 30 * time.Second
 )
 
+var (
+	errMacRefreshRestricted = errors.New("controller policy currently restricts this helper")
+	errMacGrantExpired      = errors.New("this Mac must pair again after seven days without contacting the controller")
+	errMacGrantRevoked      = errors.New("the controller no longer authorizes this paired Mac")
+	errMacExternalSignIn    = errors.New("sign in to the controller to continue using this paired Mac")
+)
+
 var errNoHelperCredential = errors.New("workspace helper credential is missing")
 
 type helperSession struct {
-	Credential   string    `json:"credential"`
-	ExpiresAt    time.Time `json:"expiresAt"`
-	AccountID    string    `json:"accountId"`
-	AccountLabel string    `json:"accountLabel,omitempty"`
+	GrantExpired        bool      `json:"grantExpired,omitempty"`
+	DeviceID            string    `json:"deviceId,omitempty"`
+	RefreshToken        string    `json:"refreshToken,omitempty"`
+	PendingRefreshToken string    `json:"pendingRefreshToken,omitempty"`
+	Credential          string    `json:"credential"`
+	ExpiresAt           time.Time `json:"expiresAt"`
+	AccountID           string    `json:"accountId"`
+	AccountLabel        string    `json:"accountLabel,omitempty"`
 }
 
 type helperCredentialStore interface {
@@ -45,7 +56,7 @@ type helperCredentialStore interface {
 }
 
 func (s helperSession) validAt(now time.Time) bool {
-	return helperOpaque(s.Credential) && s.AccountID != "" && len(s.AccountID) <= 128 &&
+	return !s.GrantExpired && helperOpaque(s.Credential) && s.AccountID != "" && len(s.AccountID) <= 128 &&
 		strings.IndexFunc(s.AccountID, unicode.IsControl) == -1 && now.Before(s.ExpiresAt)
 }
 
@@ -310,6 +321,11 @@ func discoverHelperAliases(ctx context.Context, client *http.Client, origin stri
 	switch response.StatusCode {
 	case http.StatusUnauthorized:
 		return nil, errSSHSignInRequired
+	case http.StatusForbidden:
+		if session.DeviceID != "" && helperProblemCode(response.Body) == "helper.sign_in_required" {
+			return nil, errMacExternalSignIn
+		}
+		return nil, fmt.Errorf("ShiftBox could not list eligible workspaces (HTTP %d)", response.StatusCode)
 	case http.StatusOK:
 	default:
 		return nil, fmt.Errorf("ShiftBox could not list eligible workspaces (HTTP %d)", response.StatusCode)
@@ -337,6 +353,16 @@ func helperHTTPClient(client *http.Client) *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func helperProblemCode(body io.Reader) string {
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if readHelperResponse(body, &problem, 8192) != nil {
+		return ""
+	}
+	return problem.Code
 }
 
 func readHelperResponse(r io.Reader, value any, maxSize int64) error {

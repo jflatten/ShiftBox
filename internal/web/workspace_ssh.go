@@ -70,6 +70,10 @@ func NewWorkspaceSSHAPI(db *sql.DB, registry *proxy.Registry, journal *operation
 			mux.Handle(pattern, ssh.authenticated(ssh.macReleaseRead(helperFiles, macRelease, route.OperationID == "downloadMacHelperPackage")))
 		case "downloadWorkspaceSSHHelper":
 			mux.Handle(pattern, helperDownloadHandler(db, origin, now, route, helperFiles))
+		case "listPairedHelpers", "revokePairedHelper":
+			mux.Handle(pattern, ssh.pairedHelpers(origin, route))
+		case "refreshHelperDevice":
+			mux.HandleFunc(pattern, ssh.refreshDevice)
 		case "getHelperPairingCapabilities":
 			mux.HandleFunc(pattern, managedPairingCapabilities)
 		case "approveWorkspaceSSHHelper":
@@ -405,7 +409,11 @@ func writeSSHControlError(ctx context.Context, socket *websocket.Conn, err error
 }
 
 func writeSSHProblem(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, auth.ErrHelperCredential) {
+	if errors.Is(err, auth.ErrHelperExpired) {
+		err = Problem{Status: http.StatusUnauthorized, Code: "helper.pairing_expired", Title: "Pair this Mac again after seven days without renewal"}
+	} else if errors.Is(err, auth.ErrHelperReauthorization) {
+		err = helperSignInRequired
+	} else if errors.Is(err, auth.ErrHelperCredential) {
 		err = sshSignIn
 	}
 	WriteProblem(w, RequestID(r.Context()), err)

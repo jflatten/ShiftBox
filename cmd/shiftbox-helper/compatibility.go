@@ -31,6 +31,10 @@ type helperReleaseReport struct {
 
 func checkHelperRelease(ctx context.Context, client *http.Client, origin string, session helperSession, now func() time.Time, installed helperInstallInfo) helperReleaseReport {
 	report := helperReleaseReport{Compatibility: "Compatibility unknown"}
+	signInDetail := "Re-pair Helper to check for updates."
+	if session.DeviceID != "" {
+		signInDetail = "Checking authorization for this paired helper."
+	}
 	canonical, err := canonicalSSHOrigin(origin)
 	if err != nil {
 		report.Err = err
@@ -40,7 +44,7 @@ func checkHelperRelease(ctx context.Context, client *http.Client, origin string,
 	if !session.validAt(now()) {
 		report.Status = http.StatusUnauthorized
 		report.Err = errSSHSignInRequired
-		report.Detail = "Re-pair Helper to check for updates."
+		report.Detail = signInDetail
 		return report
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, canonical+helperReleasePath, nil)
@@ -64,9 +68,14 @@ func checkHelperRelease(ctx context.Context, client *http.Client, origin string,
 		return report
 	case http.StatusUnauthorized:
 		report.Err = errSSHSignInRequired
-		report.Detail = "Re-pair Helper to check for updates."
+		report.Detail = signInDetail
 		return report
 	case http.StatusForbidden:
+		if session.DeviceID != "" && helperProblemCode(response.Body) == "helper.sign_in_required" {
+			report.Err = errMacExternalSignIn
+			report.Detail = report.Err.Error()
+			return report
+		}
 		report.Detail = "This account cannot read helper updates."
 		report.Err = errors.New(report.Detail)
 		return report
@@ -86,7 +95,7 @@ func checkHelperRelease(ctx context.Context, client *http.Client, origin string,
 	if !session.validAt(now()) {
 		report.Err = errSSHSignInRequired
 		report.Status = http.StatusUnauthorized
-		report.Detail = "Re-pair Helper to check for updates."
+		report.Detail = signInDetail
 		return report
 	}
 	report.ControllerVersion = metadata.ControllerVersion

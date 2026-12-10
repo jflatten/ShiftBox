@@ -44,8 +44,8 @@ func TestMacRefreshDeniedKeychain(t *testing.T) {
 	h.refresh(t.Context())
 	h.action(t.Context(), "wake", "")
 	got := h.menu.snapshot()
-	if got.Pairing != "Pairing required" || !got.NeedsAttention || got.PairAction != "Pair Helper…" ||
-		!strings.Contains(got.Detail, got.PairAction) || !strings.Contains(got.Detail, "sign-in window") ||
+	if got.Pairing != "Waiting for Keychain" || !got.NeedsAttention ||
+		!strings.Contains(got.Detail, "Keychain") || strings.Contains(got.Detail, "sign-in window") ||
 		!got.LoginSettings || got.StartupStatus != h.startupStatus {
 		t.Errorf("refresh with inaccessible legacy pairing = %+v, want pairing guidance and login settings", got)
 	}

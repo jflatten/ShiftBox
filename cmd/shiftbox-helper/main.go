@@ -160,7 +160,7 @@ func helperProxyCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	defer access.release()
-	session, err := loadProxySession(nativeHelperStore{}, access.slot, *account, time.Now())
+	session, err := access.loadSession(origin, *account)
 	if err != nil {
 		return err
 	}

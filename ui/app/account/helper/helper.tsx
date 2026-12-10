@@ -11,6 +11,7 @@ import { readControllerJSON } from '../../../lib/api-problem';
 import { useSession } from '../../../lib/use-session';
 import type { operations } from '../../../lib/api-types';
 import { HelperDownload } from './helper-download';
+import { PairedHelpers } from './paired-helpers';
 
 type Approval = operations['approveWorkspaceSSHHelper']['requestBody']['content']['application/json'];
 type ApprovalResponse = operations['approveWorkspaceSSHHelper']['responses'][200]['content']['application/json'];
@@ -67,7 +68,7 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
     const stored = resumeHelperPairing();
     if (pending && stored && pending.version === stored.version && pending.deadline === stored.deadline &&
         pending.request.state === stored.request.state && pending.request.challenge === stored.request.challenge &&
-        pending.request.redirectUri === stored.request.redirectUri) return stored;
+        pending.request.redirectUri === stored.request.redirectUri && pending.request.deviceName === stored.request.deviceName) return stored;
     setPending(null);
     return null;
   }
@@ -121,7 +122,10 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
           {current && !eligible ? <Alert color="blue" title="Workspace access is required">
             <Button component="a" href="/account/" variant="default" mt="sm">Open personal settings</Button>
           </Alert> : null}
-          {eligible && current && !pairing ? <HelperDownload /> : null}
+          {eligible && current && !pairing ? <>
+            <HelperDownload />
+            <PairedHelpers key={current.user.id} userId={current.user.id} csrfToken={current.csrfToken} />
+          </> : null}
 
           {eligible && current && pending ? <Paper component="section" aria-label="Pairing details" withBorder radius="md" p="lg">
             <Stack gap="md">
@@ -134,6 +138,11 @@ export function LocalHelper({ query, onReturn = openCallback }: { query: string;
                 {current.user.displayName ? <Text>{current.user.displayName}</Text> : null}
                 <Text style={{ overflowWrap: 'anywhere' }}>{current.user.primaryEmail ?? (current.user.displayName ? null : 'Your signed-in account')}</Text>
               </Stack>
+              {pending.version === 4 && <Stack gap={4}>
+                <Title order={2} size="h3">Mac</Title>
+                <Text style={{ overflowWrap: 'anywhere' }}>{pending.request.deviceName}</Text>
+                <Text size="sm">This Mac will stay paired after you sign out of your browser. You can revoke its access from Paired Helpers in your account menu.</Text>
+              </Stack>}
               <Text size="sm">Approve only if you opened ShiftBox Local Helper on this computer. The app will be able to discover and connect to workspaces available to this account.</Text>
               {approval.error instanceof InvalidCallback ? <PairingError /> : approval.error ? <APIProblemView error={approval.error} /> : null}
               <Group>

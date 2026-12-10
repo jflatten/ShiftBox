@@ -121,14 +121,17 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     else if ([connection isEqualToString:@"Offline"] || [connection isEqualToString:@"Unavailable"]) connectionLight = NSImageNameStatusUnavailable;
     NSImageName pairingLight = NSImageNameStatusUnavailable;
     if ([pairing isEqualToString:@"Paired"]) pairingLight = NSImageNameStatusAvailable;
-    else if ([pairing isEqualToString:@"Checking pairing"] || [pairing isEqualToString:@"Awaiting pairing approval"]) pairingLight = NSImageNameStatusPartiallyAvailable;
+    else if ([pairing isEqualToString:@"Checking pairing"] || [pairing isEqualToString:@"Awaiting pairing approval"] || [pairing isEqualToString:@"Waiting for Keychain"] || [pairing isEqualToString:@"Sign in to continue"]) pairingLight = NSImageNameStatusPartiallyAvailable;
     addRow(menu, [NSString stringWithFormat:@"Connection: %@", connection], connectionLight);
     addRow(menu, [NSString stringWithFormat:@"Pairing: %@", pairing], pairingLight);
     [menu addItem:[NSMenuItem separatorItem]];
     BOOL pending = [pairing isEqualToString:@"Awaiting pairing approval"];
     addAction(menu, @"Change Controller…", @selector(change:), self).enabled = !pending;
     NSString *pairAction = [s[@"PairAction"] length] ? s[@"PairAction"] : @"Pair Helper…";
-    addAction(menu, pairAction, @selector(pair:), self).enabled = !pending;
+    if (![pairing isEqualToString:@"Waiting for Keychain"]) {
+        SEL action = [pairing isEqualToString:@"Sign in to continue"] ? @selector(signIn:) : @selector(pair:);
+        addAction(menu, pairAction, action, self).enabled = !pending;
+    }
     BOOL retry = [s[@"RetryAvailable"] boolValue];
     addAction(menu, retry ? @"Retry Update" : @"Update Helper", @selector(update:), self).enabled =
         retry || [s[@"UpdateAvailable"] boolValue];
@@ -219,6 +222,7 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     self.originField = nil;
     self.validation = nil;
 }
+- (void)signIn:(id)sender { [self send:"sign-in" argument:@""]; }
 - (void)pair:(id)sender {
     if (![self.snapshot[@"Origin"] length]) {
         [self enterOriginFor:"pair"];

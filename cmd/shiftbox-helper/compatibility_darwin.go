@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -34,7 +35,10 @@ func (h *macHelper) refreshRelease(ctx context.Context, client *http.Client, sel
 	case report.Status != 0:
 		o.Connection = "Connected"
 	}
-	if report.Status == http.StatusUnauthorized {
+	if errors.Is(report.Err, errMacExternalSignIn) {
+		o.Pairing = "Sign in to continue"
+	}
+	if report.Status == http.StatusUnauthorized && session.DeviceID == "" {
 		o.Pairing = "Pairing revoked"
 	}
 	if report.ControllerVersion != "" {

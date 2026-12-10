@@ -74,7 +74,12 @@ func (s helperBrowserStatus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	session, err := loadProxySession(s.store, s.origin, account, s.now())
 	if err != nil {
-		w.WriteHeader(http.StatusNotFound)
+		problem := helperAccessProblem(err)
+		if problem.Code == "helper.pairing_required" {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			w.WriteHeader(problem.Status)
+		}
 		return
 	}
 	alias := s.paths.activeAlias(s.origin, account, workspace)

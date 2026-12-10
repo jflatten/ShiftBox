@@ -289,6 +289,7 @@ paths:
                 required: [managedPairingVersion]
                 properties:
                   managedPairingVersion: { type: integer, enum: [3] }
+                  durablePairingVersion: { type: integer, enum: [1], description: Supports explicit persistent device approval with version 4 }
         default: { $ref: '#/components/responses/Error' }
 
   /ssh/helper/approve:
@@ -308,8 +309,9 @@ paths:
               properties:
                 state: { type: string }
                 challenge: { type: string, description: Base64url SHA-256 proof challenge }
-                redirectUri: { type: string, format: uri, description: Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for version 3 }
-                pairingVersion: { type: integer, enum: [3], description: Required only for the managed macOS callback }
+                redirectUri: { type: string, format: uri, description: Exact numeric HTTP loopback callback for legacy requests or the fixed managed macOS callback for versions 3 and 4 }
+                pairingVersion: { type: integer, enum: [3, 4], description: Version 4 requires explicit approval for access after browser sign-out }
+                deviceName: { type: string, maxLength: 128, description: Required only for version 4. Up to 128 UTF-8 bytes. }
       responses:
         '200':
           description: Single-use approval code and state in the approved callback
@@ -353,6 +355,80 @@ paths:
                   expiresAt: { type: string, format: date-time }
                   accountId: { type: string, format: uuid }
                   accountLabel: { type: string, description: Human-readable approving account }
+                  deviceId: { type: string, format: uuid, description: Present for durable pairing }
+                  refreshToken: { type: string, description: Present for durable pairing }
+        default: { $ref: '#/components/responses/Error' }
+
+  /ssh/helper/refresh:
+    post:
+      tags: [Workspaces]
+      operationId: refreshHelperDevice
+      security: []
+      description: Rotate a device's refresh credential over HTTPS within seven days of issuance. Retry an interrupted rotation with the same saved successor. An exact retry preserves its original deadline.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [refreshToken, nextRefreshToken]
+              properties:
+                refreshToken: { type: string, writeOnly: true }
+                nextRefreshToken: { type: string, writeOnly: true, description: Fresh cryptographically random 32-byte base64url secret }
+      responses:
+        '200':
+          description: Rotated helper credentials
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credential, expiresAt, accountId, deviceId, refreshToken]
+                properties:
+                  credential: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  accountId: { type: string }
+                  accountLabel: { type: string }
+                  deviceId: { type: string, format: uuid }
+                  refreshToken: { type: string }
+        '401': { description: Invalid or revoked credential, or helper.pairing_expired after seven days without rotation }
+        '403': { description: Organizational sign-in or installation policy blocks access }
+        default: { $ref: '#/components/responses/Error' }
+
+  /account/paired-helpers:
+    get:
+      tags: [Workspaces]
+      operationId: listPairedHelpers
+      responses:
+        '200':
+          description: Current account's paired helpers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [helpers]
+                properties:
+                  helpers:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, createdAt, lastUsedAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        lastUsedAt: { type: string, format: date-time }
+        default: { $ref: '#/components/responses/Error' }
+
+  /account/paired-helpers/{deviceId}:
+    delete:
+      tags: [Workspaces]
+      operationId: revokePairedHelper
+      parameters:
+        - { name: deviceId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '204': { description: Grant revoked and live connections closed }
         default: { $ref: '#/components/responses/Error' }
 
   /ssh/workspaces:

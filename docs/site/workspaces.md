@@ -66,7 +66,11 @@ Claude runs shell commands, reads and writes files, and runs workspace-configure
 
 ### Managing the macOS helper
 
-Open the ShiftBox icon in the menu bar to see your controller address and the separate connection and pairing indicators. Two green circles mean the helper is connected and paired. Choose **About ShiftBox Helper** for versions, compatibility, login status and details about an update. **Change Controller…** lets you enter another controller’s HTTPS address. **Re-pair Helper…** renews the pairing at the current address. Check the proposed controller and account in the sign-in window before approving. Canceling a re-pair keeps your working connection. Each Mac user has their own selection.
+Open the ShiftBox icon in the menu bar to see your controller address and the separate connection and pairing indicators. Two green circles mean the helper is connected and paired. Choose **About ShiftBox Helper** for versions, compatibility, login status and details about an update. **Change Controller…** lets you enter another controller’s HTTPS address. **Re-pair Helper…** lets you approve the helper again at the current address. Check the proposed controller and account in the sign-in window before approving. Canceling a re-pair keeps your working connection. Each Mac user has their own selection.
+
+When the approval window names your Mac and asks for continued access after browser sign-out, approving it pairs this macOS user with your ShiftBox account. The helper renews access automatically after sleep, a restart, a network interruption or a signed update. A Mac using an older session-bound pairing needs one explicit approval for continued access. Each person who uses a separate macOS login pairs independently.
+
+**Waiting for Keychain** means the helper will retry when your saved credential becomes available. **Sign in to continue…** opens the controller so you can renew your organization’s authorization and resume the existing pairing. If a Mac is lost or retired, open **Paired Helpers** in your ShiftBox user menu and revoke it. Disabling an account revokes all its paired helpers. The Mac must renew within seven days. If it stays offline past that deadline, choose **Re-pair Helper…** to approve it again.
 
 **Starts automatically at login** means the signed-in user’s background service is running the menu. If the About dialog says **Running manually — check Login Items**, open **Login Items Settings…** to check approval. A separate update line says **Helper is up to date** when the controller offers the current build.
 
