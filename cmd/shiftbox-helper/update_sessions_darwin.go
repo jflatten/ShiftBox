@@ -172,6 +172,7 @@ func (h *macHelper) performMacUpdate(ctx context.Context, intent macUpdateIntent
 	if err := os.Remove(image); err != nil {
 		return err
 	}
+	h.updateProgress("Preparing to restart helper…", true, false)
 	for {
 		decision, err := h.tryMacUpdate(ctx, intent, destination, bundle, relocating)
 		if err != nil {
