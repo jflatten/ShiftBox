@@ -70,8 +70,12 @@ func InterruptibleDeployment(ctx context.Context, tx *sql.Tx, id string) (string
 // ReadSSHStart applies the same competing-work check as AdmitPower and
 // reads a bound wait's terminal status in the same snapshot as joinability.
 func ReadSSHStart(ctx context.Context, tx *sql.Tx, id string, generation int64, waitingStartID string, now time.Time) (SSHStart, error) {
+	// Older controllers recorded idle stops in the journal without setting the wake block.
 	var start SSHStart
-	err := tx.QueryRowContext(ctx, `SELECT w.version,(w.automatic_start_blocked=1 AND w.desired_state='stopped'),
+	err := tx.QueryRowContext(ctx, `SELECT w.version,(w.desired_state='stopped' AND
+		(w.automatic_start_blocked=1 OR COALESCE((SELECT o.originating_action FROM operations o
+			WHERE o.workspace_id=w.id AND o.generation=w.generation AND o.type IN ('stop','start','provision')
+			ORDER BY RTRIM(o.created_at,'Z') DESC,o.id DESC LIMIT 1),'')='workspace.inactivity_stop')),
 		(w.provider_instance_id IS NOT NULL AND w.desired_state='stopped' AND w.observed_state='stopped' AND NOT (`+activePowerWork+`)),
 		COALESCE((SELECT o.id FROM operations o WHERE o.workspace_id=w.id AND o.generation=w.generation
 			AND ((o.type='start' AND o.originating_action='workspace.start') OR

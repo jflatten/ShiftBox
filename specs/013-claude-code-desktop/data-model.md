@@ -19,7 +19,7 @@ A launch progresses from requested to waiting for the existing start operation (
 
 ## Durable stop intent
 
-Migration 00048 records `automatic_start_blocked` and `last_manual_stop_version` on the workspace in SQLite and PostgreSQL. Accepting a manual stop sets the block and records the new workspace version in the same transaction as the operation. An authorized deliberate start clears the block. The recorded stop version stays in place so a connection already waiting before that stop can be rejected even after a subsequent restart. An inactivity stop preserves normal start-on-connect. During upgrade, a stopped workspace inherits a block if its latest recorded power operation for the current generation unambiguously identifies a manual stop.
+Migration 00048 records `automatic_start_blocked` and `last_manual_stop_version` on the workspace in SQLite and PostgreSQL. Accepting a manual or inactivity stop sets the block and records the new workspace version in the same transaction as the operation. An authorized deliberate start clears the block. The recorded stop version stays in place so a connection already waiting before that stop can be rejected even after a subsequent restart. For older inactivity stops, SSH admission reads the latest recorded power operation for this generation. During upgrade, a stopped workspace inherits a block if its latest recorded power operation for the current generation unambiguously identifies a manual stop.
 
 ## Task activity
 

@@ -623,10 +623,18 @@ func TestClaudeDesktopRemoteTransport(t *testing.T) {
 func TestClaudeBridgeActivity(t *testing.T) {
 	const binary = "/home/dev/.claude/remote/srv/v1/server"
 	const socket = "/home/dev/.claude/remote/run/mac/rpc.sock"
+	// Desktop pins PATH before opening its idle RPC stream on a fresh workspace.
+	const pinned = `export _ccd_p="$PATH"; eval export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin:/run/current-system/profile/bin || unset _ccd_p; sh -c 'PATH="${_ccd_p:-$PATH}"; export PATH; unset _ccd_p; exec "$@"' sh `
+	const guard = `test "$HOME" = '/home/dev' || exec sh -c 'case x$HOME in x"$1") exit 95;; x) exit 94;; x"$1"/) exit 96;; esac; case x$HOME/ in x"$1") exit 96;; esac; exit 93' sh '/home/dev' || exit 93; `
+	guarded := strings.Replace(pinned, "sh -c", guard+"sh -c", 1)
 	for _, tc := range []struct {
 		command string
 		bridge  bool
 	}{
+		{guarded + "'" + binary + "' '--bridge' '--socket' '" + socket + "'", true},
+		{strings.Replace(guarded, "exit 95", "date", 1) + binary + " --bridge --socket " + socket, false},
+		{pinned + "'" + binary + "' '--bridge' '--socket' '" + socket + "'", true},
+		{pinned + binary + " --bridge --socket " + socket + "; date", false},
 		{binary + " --bridge --socket " + socket, true},
 		{"'" + binary + "' '--bridge' '--socket' '" + socket + "'", true},
 		{"exec '" + binary + "' --bridge --socket '" + socket + "'", true},
@@ -641,6 +649,36 @@ func TestClaudeBridgeActivity(t *testing.T) {
 	} {
 		if got := isClaudeBridgeExec(tc.command); got != tc.bridge {
 			t.Errorf("isClaudeBridgeExec(%q)=%t, want %t", tc.command, got, tc.bridge)
+		}
+	}
+}
+
+// TestClaudeReconnectProbeActivity replays a native SSH command captured on
+// reconnect. The fixture stays on the qualification Mac, outside the repository.
+func TestClaudeReconnectProbeActivity(t *testing.T) {
+	file := os.Getenv("SHIFTBOX_CLAUDE_RECONNECT_FIXTURE")
+	if file == "" {
+		t.Skip("requires a captured Claude Desktop reconnect command (JSON string)")
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command string
+	if err := json.Unmarshal(data, &command); err != nil {
+		t.Fatal(err)
+	}
+	if !isClaudeBridgeExec(command) {
+		t.Fatal("isClaudeBridgeExec(native reconnect) = false, want true")
+	}
+	for _, altered := range []string{
+		strings.Replace(command, "eval ", "date; eval ", 1),
+		strings.Replace(command, "echo __PRBG__", "id; echo __PRBG__", 1),
+		strings.Replace(command, "--bridge --socket", "--help --socket", 1),
+		command + "; date",
+	} {
+		if isClaudeBridgeExec(altered) {
+			t.Error("isClaudeBridgeExec(modified reconnect) = true, want false")
 		}
 	}
 }

@@ -426,8 +426,7 @@ func TestManualStopDuringSSHUpgrade(t *testing.T) {
 
 // TestManualStopFencesSSH verifies that an accepted stop defeats an in-flight
 // start and subsequent saved-alias retries across controller reconstruction.
-// A fresh ShiftBox Claude launch can admit a start, and an idle stop leaves
-// ordinary SSH start-on-connect available again.
+// A fresh ShiftBox Claude launch can admit a start after either stop reason.
 func TestManualStopFencesSSH(t *testing.T) {
 	db, now, journal := stoppedSSHWorkspace(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -508,15 +507,31 @@ func TestManualStopFencesSSH(t *testing.T) {
 	// a stop, and then simulate its provider confirmation.
 	executeLifecycleFixture(t, db, `UPDATE operations SET status='succeeded' WHERE status='pending';
 		UPDATE workspaces SET observed_state='running',keep_alive_minutes=5`)
-	idle, err := workspace.NewStore(db).CommitInactivityStop(ctx, journal, lifecycleWorkspaceID, now.Add(time.Hour))
+	idleTime := now.Add(time.Hour)
+	idleJournal := operation.NewJournal(db, func() time.Time { return idleTime }, uuid.NewString)
+	idle, err := workspace.NewStore(db).CommitInactivityStop(ctx, idleJournal, lifecycleWorkspaceID, idleTime)
 	if err != nil {
 		t.Fatal(err)
 	}
 	executeLifecycleFixture(t, db, `UPDATE operations SET status='succeeded' WHERE id=$1;
 		UPDATE workspaces SET observed_state='stopped';
 		UPDATE reservations SET cpu_memory_state='released',cpu_memory_released_at='now'`, idle.ID)
-	expectSSHControl(t, ctx, dial(server), workspacessh.Progress)
-	assertSSHStartCount(t, db, 3)
+	server, api = serve()
+	for range 2 {
+		guidance(dial(server))
+	}
+	assertSSHStartCount(t, db, 2)
+	// An idle stop recorded by an older controller has no persisted block.
+	executeLifecycleFixture(t, db, "UPDATE workspaces SET automatic_start_blocked=0")
+	guidance(dial(server))
+	assertSSHStartCount(t, db, 2)
+	// Opening Claude deliberately through ShiftBox admits exactly one new start.
+	reopenCtx, cancelReopen := context.WithCancel(ctx)
+	defer cancelReopen()
+	reopen := startClaudeRequest(reopenCtx, api, token)
+	awaitClaudeStart(t, ctx, db, reopen, 3)
+	cancelReopen()
+	<-reopen
 }
 
 func stoppedSSHWorkspace(t *testing.T) (*sql.DB, time.Time, *operation.Journal) {

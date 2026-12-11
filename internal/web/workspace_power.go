@@ -107,7 +107,7 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 func powerAdmissionProblem(err error) error {
 	switch {
 	case errors.Is(err, workspace.ErrManualStop):
-		return Problem{Status: 409, Code: "workspace.manually_stopped", Title: "Workspace was manually stopped. Open Workspaces in ShiftBox and select Start or a service to reconnect."}
+		return Problem{Status: 409, Code: "workspace.manually_stopped", Title: "Workspace is stopped. Open Workspaces in ShiftBox and select Start or a service to reconnect."}
 	case errors.Is(err, workspace.ErrPowerConflict):
 		return Problem{Status: 409, Code: "workspace.action_conflict", Title: "This request identifier is already in use"}
 	case errors.Is(err, workspace.ErrVersionMismatch):
