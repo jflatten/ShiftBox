@@ -70,7 +70,8 @@ func (s *Store) CommitInactivityStop(ctx context.Context, journal *operation.Jou
 			return sql.ErrNoRows
 		}
 		stamp := now.UTC().Format(time.RFC3339Nano)
-		result, err := tx.ExecContext(ctx, `UPDATE workspaces SET desired_state='stopped',updated_at=$1,version=version+1
+		result, err := tx.ExecContext(ctx, `UPDATE workspaces SET desired_state='stopped',automatic_start_blocked=1,
+			last_manual_stop_version=version+1,updated_at=$1,version=version+1
 			WHERE id=$2 AND generation=$3 AND version=$4 AND desired_state='running'
 			AND COALESCE(last_activity_at,created_at)=$5 AND deletion_commit_at IS NULL`,
 			stamp, id, item.generation, item.version, item.baseline)

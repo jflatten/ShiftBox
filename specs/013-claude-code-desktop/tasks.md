@@ -102,3 +102,15 @@ Deliver US1 first as the administrator settings increment. **US1 + US2 is the sm
 - [X] T041 Display the workspace name in Claude Desktop and launch through its full workspace UUID. Verify that deletion and recreation under the same name produce distinct targets.
 - [X] T042 Deploy the controller and signed Mac helper build 13 to the test stack and verify its update offer.
 - [ ] T043 Verify the friendly workspace name and UUID target in Claude Desktop after the local helper upgrade.
+
+## Idle Desktop SSH bridge on the test deployment
+
+- [X] T044 Recognize the system-PATH wrapper and optional home-directory check on Claude Desktop’s direct bridge. Cover the captured command shape and verify modified shell commands still count as SSH activity.
+- [X] T045 Publish the corrected guest to the dotfiles AMI family on the test deployment and verify the validated release after reload. The validated release is `dev-20261211201141-989356193923` (Ohio AMI `ami-02ddbd7a93016ca5b`).
+
+- [X] T046 Block background reconnects after an inactivity stop and allow a deliberate ShiftBox open. Cover controller restart and previously recorded idle stops.
+- [X] T047 Deploy the updated controller to test, verify the running image digest and check signed-in workspace access. ECS revision `test-controller:24` serves `sha256:a2a9f96a66416d1c46d9ed3ec91bcc03c89bdae90663769649d7390aef5a3e2e`.
+- [X] T048 Verify a full idle interval with Claude Desktop open and a deliberate ShiftBox reopen. On December 11, 2026, CloudTrail recorded the idle stop at 22:19:49 UTC and a single start at 22:24:28 UTC. Desktop reconnect attempts were refused, the user confirmed the deliberate start, and ShiftBox returned to Ready.
+
+- [X] T049 Recognize the observed Desktop 19.9903.1 combined reconnect probe and bridge. Replay the captured command and verify modified shell programs still count as activity.
+- [X] T050 Publish the corrected guest image to the dotfiles family on test and verify the five-minute idle window. On `ami-010fe329f24afa578`, last activity was 22:14:40 UTC and EC2 accepted the idle stop at 22:19:49 UTC. Claude Desktop background retries were refused while stopped.

@@ -54,12 +54,28 @@ const claudePathArgument = `('[^'\x00-\x1f]+'|/[a-zA-Z0-9._/@%+~-]+)`
 var claudeBridgeExec = regexp.MustCompile(`^(?:exec )?` + claudePathArgument +
 	` (?:--bridge|'--bridge') (?:--socket|'--socket') ` + claudePathArgument + `$`)
 
+// Desktop restores the login PATH when it starts the persistent RPC bridge.
+const claudeBridgePinPath = `export _ccd_p="$PATH"; eval export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin:/run/current-system/profile/bin || unset _ccd_p; `
+const claudeBridgeRestorePath = `sh -c 'PATH="${_ccd_p:-$PATH}"; export PATH; unset _ccd_p; exec "$@"' sh `
+const claudeHomeGuard = `test "$HOME" = '%[1]s' || exec sh -c 'case x$HOME in x"$1") exit 95;; x) exit 94;; x"$1"/) exit 96;; esac; case x$HOME/ in x"$1") exit 96;; esac; exit 93' sh '%[1]s' || exit 93; `
+
 func isClaudeBridgeExec(command string) bool {
 	if !strings.Contains(command, "--bridge") {
 		return false
 	}
+	if strings.HasPrefix(command, "echo __PRBP") {
+		return qualifiedClaudeReconnect(command)
+	}
 	if strings.HasPrefix(command, "echo __PRBG__; ") {
 		return qualifiedClaudeProbe(command)
+	}
+	var guard string
+	if rest, pinned := strings.CutPrefix(command, claudeBridgePinPath); pinned {
+		var found bool
+		guard, command, found = strings.Cut(rest, claudeBridgeRestorePath)
+		if !found {
+			return false
+		}
 	}
 	args := claudeBridgeExec.FindStringSubmatch(command)
 	if args == nil {
@@ -71,6 +87,9 @@ func isClaudeBridgeExec(command string) bool {
 	}
 	home, installed, ok := strings.Cut(binary, "/.claude/remote/srv/")
 	if !ok || home == "" || path.Base(installed) != "server" || strings.Count(installed, "/") != 1 {
+		return false
+	}
+	if guard != "" && guard != fmt.Sprintf(claudeHomeGuard, home) {
 		return false
 	}
 	perComputer, ok := strings.CutPrefix(socket, home+"/.claude/remote/run/")
@@ -88,6 +107,34 @@ var (
 	claudeProbeNonce = regexp.MustCompile(`__PRBEND__[0-9a-f]{16}`)
 	claudeTreeNonce  = regexp.MustCompile(`tree\.own\.[0-9a-f]{16}`)
 )
+
+// Desktop 19.9903.1 can prepend a PATH compatibility probe when reconnecting.
+// Its random markers change per connection. Verify the entire preamble before
+// passing the remaining shell program to the existing probe qualification.
+var claudeReconnectMarker = regexp.MustCompile(`^echo __PRBP([0-9a-f]{32})__; `)
+
+func qualifiedClaudeReconnect(command string) bool {
+	if len(command) > 16384 {
+		return false
+	}
+	const probe = "echo __PRBG__; "
+	preamble, body, found := strings.Cut(command, probe)
+	marker := claudeReconnectMarker.FindStringSubmatch(preamble)
+	if !found || marker == nil {
+		return false
+	}
+	nonce := marker[1]
+	normalized := strings.ReplaceAll(preamble, nonce, "NONCE")
+	normalized = strings.ReplaceAll(normalized, nonce[:8], "SHORT")
+	const fingerprint = "7d8e9f6f5a282e5064da7b51cf8ca63decb9d234804f011880c6d621955391ec"
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(normalized))) != fingerprint {
+		return false
+	}
+	// This version restores PATH immediately before exec of the bridge.
+	const server = `"$HOME/.claude/remote/srv/`
+	body = strings.Replace(body, "exec "+claudeBridgeRestorePath+server, "exec "+server, 1)
+	return qualifiedClaudeProbe(probe + body)
+}
 
 func qualifiedClaudeProbe(command string) bool {
 	if len(command) > 8192 {
@@ -113,6 +160,8 @@ func qualifiedClaudeProbe(command string) bool {
 // source. The combinations cover tree checks, full/minimal environment probes,
 // and absent/existence/version checks for the enrolled remote CLI.
 var claudeProbeDigests = map[string]struct{}{
+	// Desktop 19.9903.1 reconnect with the installed remote CLI and tree check.
+	"a1a3060d15550ad16b91151a79daa5a8830b51954da33b56ce48ed44eb4ae180": {},
 	"f5978c745ca0191b1df50daddcf19b7c0c35008cd133c3b0286ed658e7a8d0b7": {},
 	"614caa2ac41a07fd3b498882e63a1def9b91c1f193ff90411dec73699ba4fa4f": {},
 	"4657fc96dbda5e4b6fdd3e8158ed5659f692992fe563f9014fa012a93f8de62d": {},

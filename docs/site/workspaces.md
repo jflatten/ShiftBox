@@ -119,7 +119,7 @@ Reconnecting, starting and rebuilding preserve your home directory, checkout and
 
 **To keep a workspace stopped**, select **Actions → Stop**. As soon as ShiftBox accepts the stop, it blocks automatic starts, including connection retries already in progress. You can leave Claude Desktop or your SSH client open. The block survives a controller restart. To resume, select **Start** in ShiftBox or select an available SSH, VS Code or Claude Code icon in that workspace’s row.
 
-**After an inactivity shutdown**, an authorized saved SSH connection can still wake the workspace, including a connection from Claude Desktop. An idle Desktop window alone does not extend the workspace timer.
+**After an inactivity shutdown**, Claude Desktop and saved SSH connections leave the workspace stopped. To wake it, open **Workspaces** in ShiftBox and select **Start** or the service you want to open.
 
 Stopping and starting preserves project files, your home directory and named application volumes. **Rebuild** also preserves those locations and replaces the container’s writable layer.
 
