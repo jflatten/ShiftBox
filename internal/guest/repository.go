@@ -69,16 +69,18 @@ func (r repositoryPreparation) prepare(ctx context.Context, source repositorySou
 		}
 	}
 	clone := []string{"clone", "--no-checkout", "--no-recurse-submodules"}
+	credential := "credential.https://github.com."
 	remote := source.URL
 	if canonical, ok := template.BitbucketRepository(source.URL); ok {
 		remote = canonical
-		// Git reads checkout-local settings in the VM and in the mounted IDE
-		// project. Reset inherited helpers so they cannot cache the owner token.
-		clone = append(clone, "--config", "credential.https://bitbucket.org.helper=",
-			"--config", "credential.https://bitbucket.org.helper=!shiftbox git credential",
-			"--config", "credential.https://bitbucket.org.useHttpPath=true")
+		credential = "credential.https://bitbucket.org."
 	}
-	clone = append(clone, "--", remote, ".")
+	// Git uses these checkout-local settings after bootstrap authentication
+	// ends. Reset inherited helpers and pass the repo path to the broker.
+	clone = append(clone, "--config", credential+"helper=",
+		"--config", credential+"helper=!shiftbox git credential",
+		"--config", credential+"useHttpPath=true",
+		"--", remote, ".")
 	if _, err := r.git(ctx, staging, token, clone...); err != nil {
 		return repositoryEvidence{}, err
 	}
