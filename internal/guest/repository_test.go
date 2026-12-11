@@ -278,11 +278,20 @@ func TestBitbucketBootstrapHeader(t *testing.T) {
 	check("https://github.com/team/tool.git", "x-access-token", repo)
 }
 
-// TestBitbucketInstalledGitHelper uses an actual checkout and Git credential
+// TestInstalledGitHelper uses an actual checkout and Git credential
 // lookup to verify IDE and terminal clients inherit the repo path and helper.
-func TestBitbucketInstalledGitHelper(t *testing.T) {
-	const repo = "https://bitbucket.org/team/tool.git"
-	const projectURL = "https://BITBUCKET.org/Team/Tool/"
+func TestInstalledGitHelper(t *testing.T) {
+	t.Run("GitHub", func(t *testing.T) {
+		const repo = "https://github.com/team/tool.git"
+		testInstalledGitHelper(t, repo, repo, "github.com", "x-access-token")
+	})
+	t.Run("Bitbucket", func(t *testing.T) {
+		testInstalledGitHelper(t, "https://bitbucket.org/team/tool.git", "https://BITBUCKET.org/Team/Tool/", "bitbucket.org", "x-token-auth")
+	})
+}
+
+func testInstalledGitHelper(t *testing.T, repo, projectURL, host, username string) {
+	t.Helper()
 	source := t.TempDir()
 	git := func(dir string, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(t.Context(), "git", args...)
@@ -304,7 +313,7 @@ func TestBitbucketInstalledGitHelper(t *testing.T) {
 			switch args[0] {
 			case "clone":
 				if args[len(args)-2] != repo {
-					t.Fatalf("checkout URL = %q, want canonical Bitbucket source %q", args[len(args)-2], repo)
+					t.Fatalf("checkout URL = %q, want %q", args[len(args)-2], repo)
 				}
 				for i, arg := range args {
 					if arg == repo {
@@ -326,7 +335,7 @@ func TestBitbucketInstalledGitHelper(t *testing.T) {
 	}
 	config, err := os.ReadFile(filepath.Join(evidence.Path, ".git", "config"))
 	if err != nil || strings.Contains(string(config), "bootstrap-fixture") || strings.Contains(strings.ToLower(string(config)), "extraheader") {
-		t.Fatalf("Bitbucket .git/config: read error %v, expected no stored bootstrap credential", err)
+		t.Fatalf("%s .git/config: read error %v, expected no stored bootstrap credential", host, err)
 	}
 
 	bin := t.TempDir()
@@ -337,7 +346,7 @@ if [ -z "$CURRENT_CREDENTIAL" ]; then
 	printf 'quit=true\n\n'
 	exit 4
 fi
-printf 'username=x-token-auth\npassword=%s\n\n' "$CURRENT_CREDENTIAL"
+printf 'username=%s\npassword=%s\n\n' "$CREDENTIAL_USER" "$CURRENT_CREDENTIAL"
 `
 	if err := os.WriteFile(filepath.Join(bin, "shiftbox"), []byte(launcher), 0700); err != nil {
 		t.Fatal(err)
@@ -346,12 +355,13 @@ printf 'username=x-token-auth\npassword=%s\n\n' "$CURRENT_CREDENTIAL"
 	fill := func(token string) ([]byte, error) {
 		cmd := git(evidence.Path, "credential", "fill")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GIT_TERMINAL_PROMPT=0",
-			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_REQUEST="+request, "CURRENT_CREDENTIAL="+token)
+			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_REQUEST="+request,
+			"CREDENTIAL_USER="+username, "CURRENT_CREDENTIAL="+token)
 		cmd.Stdin = strings.NewReader("url=" + repo + "\n\n")
 		return cmd.CombinedOutput()
 	}
 	result, err := fill("helper-fixture")
-	if err != nil || !strings.Contains(string(result), "password=helper-fixture") {
+	if err != nil || !strings.Contains(string(result), "username="+username+"\npassword=helper-fixture\n") {
 		t.Fatalf("git credential fill in new checkout = %q, %v, want installed helper to return the current credential", result, err)
 	}
 	edit := filepath.Join(evidence.Path, "unpublished.txt")
@@ -371,7 +381,7 @@ printf 'username=x-token-auth\npassword=%s\n\n' "$CURRENT_CREDENTIAL"
 		t.Errorf("unpublished edit after reconnect = %q, %v, want original contents", got, err)
 	}
 	raw, err := os.ReadFile(request)
-	if err != nil || !strings.Contains(string(raw), "path=team/tool.git\n") || !strings.Contains(string(raw), "host=bitbucket.org\n") {
-		t.Errorf("helper request = %q, %v, want repository path and Bitbucket host", raw, err)
+	if err != nil || !strings.Contains(string(raw), "path=team/tool.git\n") || !strings.Contains(string(raw), "host="+host+"\n") {
+		t.Errorf("helper request = %q, %v, want repository path and host %s", raw, err, host)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"time"
 )
 
@@ -97,6 +98,7 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 	case localPending:
 		rebuild := dispatch.Command == rebuildDevelopmentCommand
 		repairRetry := dispatch.Command == retryAfterRepairCommand
+		var injectedConfig bool
 		if runtime.repository != nil {
 			source := repositorySource{URL: dispatch.Repository, Ref: dispatch.Ref, Config: dispatch.Config}
 			started := time.Now()
@@ -114,6 +116,12 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 				next.Phase, next.Problem = localFailed, problemRepository
 				break
 			}
+			injectedConfig, err = runtime.prepareWorkspaceConfig(dispatch.Config)
+			if err != nil {
+				runtime.setupLog("Could not resolve the workspace Dev Container configuration.")
+				next.Phase, next.Problem = localFailed, problemRequired
+				break
+			}
 		}
 		next.IndependentStartup = runtime.earlyReceipt && dispatch.Command == ensureDevelopmentCommand
 		runtime.earlyReceipt = next.IndependentStartup
@@ -126,8 +134,12 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 		if err := j.saveOperation(next); err != nil {
 			return OperationReport{}, err
 		}
-		if runtime.builtTransport != nil {
-			runtime.builtImage = runtime.builtTransport.forDispatch(dispatch)
+		if runtime.builtTransport != nil && !injectedConfig {
+			// Shared images are authorized against the repository file at the
+			// captured path. Auto-discovered and managed configs use normal pulls.
+			if config, err := runtime.configPath(); err == nil && config == filepath.Join(runtime.workspace, dispatch.Config) {
+				runtime.builtImage = runtime.builtTransport.forDispatch(dispatch)
+			}
 		}
 		var personal *dotfilesWorker
 		if dispatch.DotfilesRepository != "" {

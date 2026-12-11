@@ -12,7 +12,7 @@ Each launch gives you a workspace with its own files and editor. If a teammate h
 
 * Sign in at the ShiftBox address your administrator provided (the stack’s **ManagementOrigin**). If local MFA is required, enter your password and follow the authenticator prompt. Scan the QR code on first enrollment and use the same app for subsequent six-digit codes. **Projects** is the home page.
 * For a shared project, you need launch access in ShiftBox and read access to its repository on the source provider.
-* To create a project, you need project creation permission and a repository with a Dev Container configuration compatible with the workspace image (x86-64 for the official release). The configuration usually lives at `.devcontainer/devcontainer.json` and tells ShiftBox which tools to install.
+* To create a project, you need project creation permission and read access to its repository. If the repository supplies a Dev Container configuration, use one compatible with your workspace image (x86-64 for the official release).
 
 ## Choose a workspace size
 
@@ -67,7 +67,7 @@ If the project already appears in **Projects**, skip to [launching a workspace](
 
 Bitbucket’s **Clone** dialog can include your username in its HTTPS URL. Remove the username and the following `@` before pasting the URL into ShiftBox. For example, use `https://bitbucket.org/acme/payments.git`. Each developer’s personal Bitbucket connection supplies their Git credentials.
 
-1. Go to **Projects → New project**. Enter a name and the HTTPS **Repository URL** from GitHub or Bitbucket Cloud, such as `https://bitbucket.org/acme/payments.git`. Use **Repository ref** to choose a specific branch or tag, or leave it blank to use the repository’s default branch. Keep **Dev Container configuration** at `.devcontainer/devcontainer.json` if that is where the file lives, or enter its path from the repository root.
+1. Go to **Projects → New project**. Enter a name and the HTTPS **Repository URL** from GitHub or Bitbucket Cloud, such as `https://bitbucket.org/acme/payments.git`. Use **Repository ref** to choose a specific branch or tag, or leave it blank to use the repository’s default branch. With the default **Dev Container configuration** path, ShiftBox checks `.devcontainer/devcontainer.json` and then `.devcontainer.json`. If neither exists, ShiftBox adds an uncommitted `.devcontainer/devcontainer.json` to the checkout and launches the workspace with the Ubuntu 24.04 template. You can edit or commit the generated file from the workspace. For a configuration elsewhere in the repository, enter its path from the repository root.
 2. Choose a **Resource profile**. For a first project, leave **Network policy ID** and **Secret names** blank. The workspace uses the default shared network. If your administrator supplied a compatible network policy, enter its ID here. If the project references credentials, enter their names separated by commas and store the values in the appropriate scope. [Manage secrets]({{ '/configure/' | relative_url }}#secrets-and-browser-certificates)
 3. Select **Create project**. The project now appears under **Projects**.
 
