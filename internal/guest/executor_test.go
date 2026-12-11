@@ -998,3 +998,81 @@ func TestNegotiatedGateVerifiesRetainedPrimary(t *testing.T) {
 		})
 	}
 }
+
+// A reboot may receive a newer version of the same provision or a newer
+// generation without the old operation. In both cases reconcile the original
+// primary and absolute deadline before releasing service or discarding the
+// operation. A completed first-launch claim must survive journal replacement.
+func TestDotfilesClaimSurvivesOperationReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		expired, replace bool
+	}{
+		{name: "provision redelivery"},
+		{name: "reboot before deadline", replace: true},
+		{name: "reboot after deadline", expired: true, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime, dispatch, journal := startupDotfilesFixture(t, func() error { return nil })
+			dispatch.DotfilesRepository = "https://github.com/ada/dotfiles.git"
+			id := strings.Repeat("4", 64)
+			deadline := time.Now().Add(time.Minute).UTC()
+			if tc.expired {
+				deadline = time.Now().Add(-time.Minute).UTC()
+			}
+			if err := journal.accept(dispatch); err != nil {
+				t.Fatal(err)
+			}
+			op := *journal.state.Operation
+			op.IndependentStartup, op.Phase, op.Connection = true, localDotfilesWait, containerConnection{ID: id, WaitFor: "postCreateCommand"}
+			if err := journal.saveOperation(op); err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.savePersonalClaim(dotfilesClaim{Operation: dispatch.ID, Version: dispatch.Version, Generation: dispatch.Generation, Primary: id, Deadline: deadline}); err != nil {
+				t.Fatal(err)
+			}
+			resumed, err := loadLocalJournal(journal.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime.installDotfiles = func(context.Context, string, string, time.Time) string {
+				t.Error("resumed an installer that had already been claimed")
+				return "installed"
+			}
+			stops := 0
+			runtime.reconcileDotfiles = func(_ context.Context, primary string, until time.Time) error {
+				stops++
+				if primary != id || !deadline.Equal(until) {
+					t.Errorf("reconciliation target %q %s, want original %q %s", primary, until, id, deadline)
+				}
+				return nil
+			}
+			if tc.replace {
+				if err := applyGuestPoll(t.Context(), resumed, runtime, dispatch.Generation+1, "stopped", nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				dispatch.Version++
+				report, err := resumed.ensureDevelopment(t.Context(), dispatch, runtime)
+				if err != nil || !report.Evidence.WaitForReached || report.DotfilesOutcome != "interrupted" {
+					t.Fatalf("resume = %+v, %v", report, err)
+				}
+			}
+			claim, err := resumed.readPersonalClaim()
+			want := "interrupted"
+			if tc.expired {
+				want = "timed_out"
+			}
+			if err != nil || claim.Outcome != want || !claim.Deadline.Equal(deadline) || stops != 1 {
+				t.Fatalf("recovered claim %+v stops=%d err=%v, want original deadline and %s", claim, stops, err, want)
+			}
+			if err := applyGuestPoll(t.Context(), resumed, runtime, dispatch.Generation+2, "running", nil); err != nil {
+				t.Fatal(err)
+			}
+			after, err := resumed.readPersonalClaim()
+			if err != nil || after != claim || stops != 1 {
+				t.Errorf("subsequent generation changed terminal claim %+v into %+v (stops=%d err=%v)", claim, after, stops, err)
+			}
+		})
+	}
+}

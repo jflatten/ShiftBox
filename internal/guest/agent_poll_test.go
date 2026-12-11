@@ -95,6 +95,9 @@ func TestAgentPollUsesClientIdentity(t *testing.T) {
 		}
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
+		if r.Header.Get("ShiftBox-Dotfiles") != "1" {
+			t.Error("first authenticated poll omitted the dotfiles capability")
+		}
 		if r.Header.Get("ShiftBox-Service-Startup") != "1" {
 			t.Error("first authenticated poll omitted the service startup capability")
 		}

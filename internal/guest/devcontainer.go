@@ -27,6 +27,9 @@ const (
 var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type devContainer struct {
+	startDotfiles           func(string) error
+	installDotfiles         func(context.Context, string, string, time.Time) string
+	reconcileDotfiles       func(context.Context, string, time.Time) error
 	earlyReceipt            bool
 	captureEditorSettings   func([]vsCodeCustomization)
 	workspace               string
@@ -138,6 +141,11 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 			return containerConnection{}, err
 		}
 	}
+	if d.startDotfiles != nil {
+		if err := d.startDotfiles(connection.ID); err != nil {
+			return containerConnection{}, err
+		}
+	}
 	if d.repository != nil || previous.id != "" {
 		started := time.Now()
 		_, err := d.invoke(ctx, "run-user-commands", "--container-id", connection.ID, "--skip-non-blocking-commands", "--skip-post-attach")
@@ -219,6 +227,10 @@ func (d devContainer) invoke(ctx context.Context, stage string, options ...strin
 }
 
 func (d devContainer) command(ctx context.Context, stage string, options ...string) ([]byte, error) {
+	return d.commandWithLogFormat(ctx, stage, "json", options...)
+}
+
+func (d devContainer) commandWithLogFormat(ctx context.Context, stage, format string, options ...string) ([]byte, error) {
 	if !filepath.IsAbs(d.workspace) {
 		return nil, errors.New("invalid Dev Container workspace path")
 	}
@@ -233,7 +245,7 @@ func (d devContainer) command(ctx context.Context, stage string, options ...stri
 		}
 		defer os.Remove(dockerPath)
 	}
-	args := d.commandBase(stage, dockerPath, "json")
+	args := d.commandBase(stage, dockerPath, format)
 	if stage == "up" && d.ide {
 		args = append(args, "--mount", "type=bind,source="+ideDirectory+",target="+ideDirectory)
 	}

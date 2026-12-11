@@ -96,6 +96,25 @@ An active task can continue while your computer is offline if the workspace stay
 
 ShiftBox checks Claude task status every 30 seconds while the workspace is running. Observed work renews the timer even if your computer disconnects. When a check sees that all previously working tasks have finished or are waiting for you, the full idle interval begins. **A short turn can start and finish between checks and leave the timer unchanged.** A task starting close to the deadline may also reach its first check too late. The observer requires no Claude hooks or project configuration changes.
 
+## Managing your dotfiles
+
+ShiftBox sets up the repository you selected in Personal settings once, on first launch. Inside the primary devcontainer it clones into `~/dotfiles` and runs the first matching file from the repository root, in this order.
+
+1. `install.sh`
+2. `install`
+3. `bootstrap.sh`
+4. `bootstrap`
+5. `setup.sh`
+6. `setup`
+
+Make the chosen file executable and give it a valid interpreter line, such as `#!/bin/sh`. It runs as your configured developer with the checkout as its working directory and no interactive input. With no matching file, you get a clone-only checkout. If `~/dotfiles` already exists, ShiftBox preserves it and skips the install.
+
+Open the workspace’s **Logs** to see the result. The clone and installer have five minutes together. A personal setup failure or timeout lets you connect once required project setup and the service checks succeed.
+
+To recover, inspect any files the script created. For an access failure, reconnect the repository’s provider in **Personal settings** and check that your account can read the repository. If cloning failed, clone the saved HTTPS URL into an available directory. For a completed checkout, use `git -C ~/dotfiles status` to review local edits, then `git -C ~/dotfiles pull --ff-only` when ready. Run the installer yourself from `~/dotfiles` after reviewing it.
+
+Reconnecting, starting and rebuilding preserve your home directory, checkout and edits. Changing your saved URL affects future workspaces. Rebuilding replaces tools installed outside retained mounts along with the container’s writable layer. Rerun your installer manually to restore those tools.
+
 ## Keeping files between sessions
 
 **To keep a workspace stopped**, select **Actions → Stop**. As soon as ShiftBox accepts the stop, it blocks automatic starts, including connection retries already in progress. You can leave Claude Desktop or your SSH client open. The block survives a controller restart. To resume, select **Start** in ShiftBox or select an available SSH, VS Code or Claude Code icon in that workspace’s row.

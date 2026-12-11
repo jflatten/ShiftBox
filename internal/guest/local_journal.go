@@ -20,19 +20,23 @@ const rebuildDevelopmentCommand = "rebuild-development-container"
 const retryAfterRepairCommand = "retry-development-after-repair"
 
 type guestDispatch struct {
-	ID             string `json:"id"`
-	Generation     int64  `json:"generation"`
-	Version        int64  `json:"version"`
-	Command        string `json:"command"`
-	Config         string `json:"config,omitempty"`
-	Repository     string `json:"repository,omitempty"`
-	Ref            string `json:"ref,omitempty"`
-	ProductRelease string `json:"productRelease,omitempty"`
+	ID                 string `json:"id"`
+	Generation         int64  `json:"generation"`
+	Version            int64  `json:"version"`
+	Command            string `json:"command"`
+	Config             string `json:"config,omitempty"`
+	Repository         string `json:"repository,omitempty"`
+	DotfilesRepository string `json:"dotfilesRepository,omitempty"`
+	Ref                string `json:"ref,omitempty"`
+	ProductRelease     string `json:"productRelease,omitempty"`
 }
 
 func (d guestDispatch) valid() bool {
 	id, err := uuid.Parse(d.ID)
 	if err != nil || id == uuid.Nil || id.String() != d.ID || d.Generation < 1 || d.Version < 1 {
+		return false
+	}
+	if d.DotfilesRepository != "" && (d.Command != ensureDevelopmentCommand || !ValidGitRepository(d.DotfilesRepository)) {
 		return false
 	}
 	if d.Command == stageGuestUpdateCommand || d.Command == activateGuestUpdateCommand {
@@ -56,6 +60,7 @@ type localPhase string
 const (
 	localPending       localPhase = "pending"
 	localRequired      localPhase = "required-running"
+	localDotfilesWait  localPhase = "waiting-for-dotfiles"
 	localWaitReached   localPhase = "wait-for-reached"
 	localRemaining     localPhase = "remaining-running"
 	localSucceeded     localPhase = "succeeded"
@@ -69,17 +74,19 @@ const (
 
 type localOperation struct {
 	guestDispatch
-	Attempt            int                   `json:"attempt"`
-	Phase              localPhase            `json:"phase"`
-	Connection         containerConnection   `json:"connection"`
-	Problem            string                `json:"problem,omitempty"`
-	UpdateDigest       string                `json:"updateDigest,omitempty"`
-	IndependentStartup bool                  `json:"independentStartup,omitempty"`
-	BrowserPrepared    bool                  `json:"browserPrepared,omitempty"`
-	HooksFinished      bool                  `json:"hooksFinished,omitempty"`
-	ExtensionState     string                `json:"extensionState,omitempty"`
-	BrowserProblem     string                `json:"browserProblem,omitempty"`
-	EditorSettings     []vsCodeCustomization `json:"editorSettings,omitempty"`
+	Attempt             int                   `json:"attempt"`
+	Phase               localPhase            `json:"phase"`
+	Connection          containerConnection   `json:"connection"`
+	Problem             string                `json:"problem,omitempty"`
+	UpdateDigest        string                `json:"updateDigest,omitempty"`
+	IndependentStartup  bool                  `json:"independentStartup,omitempty"`
+	DotfilesOutcome     string                `json:"dotfilesOutcome,omitempty"`
+	DotfilesContainerID string                `json:"dotfilesContainerId,omitempty"`
+	BrowserPrepared     bool                  `json:"browserPrepared,omitempty"`
+	HooksFinished       bool                  `json:"hooksFinished,omitempty"`
+	ExtensionState      string                `json:"extensionState,omitempty"`
+	BrowserProblem      string                `json:"browserProblem,omitempty"`
+	EditorSettings      []vsCodeCustomization `json:"editorSettings,omitempty"`
 }
 
 type localJournalState struct {
@@ -178,7 +185,7 @@ func (j *localJournal) saveOperation(op localOperation) error {
 		primary = "blocked"
 		if op.BrowserPrepared {
 			primary = op.Connection.ID
-		} else if !op.IndependentStartup && op.Connection.ID != "" {
+		} else if op.Phase != localDotfilesWait && !op.IndependentStartup && op.Connection.ID != "" {
 			primary = ""
 		}
 	case "shutdown-for-stop", enterRepairCommand:
@@ -281,6 +288,8 @@ func (s localJournalState) valid() bool {
 	switch op.Phase {
 	case localPending, localRequired:
 		return noConnection && op.Problem == ""
+	case localDotfilesWait:
+		return hasConnection && op.DotfilesRepository != "" && op.DotfilesOutcome == "" && op.Problem == ""
 	case localWaitReached, localRemaining, localSucceeded:
 		return hasConnection && op.Problem == ""
 	case localFailed:

@@ -46,6 +46,11 @@ func workspaceCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		return 0
 	}
 	switch args[0] {
+	case "dotfiles-install", "dotfiles-stop":
+		if err := guest.RunWorkspaceDotfiles(ctx, args, stdout); err != nil {
+			return 1
+		}
+		return 0
 	case "claude-activity":
 		if len(args) != 1 {
 			break

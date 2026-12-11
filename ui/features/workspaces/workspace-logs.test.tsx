@@ -29,18 +29,23 @@ test('follows log updates across reconnects and closes on unmount', () => {
     act(() => {
       stream.dispatchEvent(new Event('open'));
       stream.output('1', 'Building image\n');
+      // SSE reconnects replay the persisted result independently of console cursors.
+      stream.dispatchEvent(new MessageEvent('workspace.dotfiles', { data: JSON.stringify({ text: 'Dotfiles installed.' }) }));
     });
     expect(screen.getByText('Live')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Pause auto-scroll' }));
     act(() => {
       stream.dispatchEvent(new Event('error'));
       stream.output('1', 'Building image\n');
+      // SSE reconnects replay the persisted result independently of console cursors.
+      stream.dispatchEvent(new MessageEvent('workspace.dotfiles', { data: JSON.stringify({ text: 'Dotfiles installed.' }) }));
       stream.output('2', '<img src=x onerror=alert(1)>\n');
     });
     expect(screen.getByText('Reconnecting…')).toBeVisible();
     const output = screen.getByRole('region', { name: 'Dev Container output' });
     expect(output.textContent).toBe('Building image\n<img src=x onerror=alert(1)>\n');
     expect(output.querySelector('img')).toBeNull();
+    expect(screen.getAllByText('Dotfiles installed.')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Resume auto-scroll' }));
     unmount();
     expect(stream.close).toHaveBeenCalledTimes(1);

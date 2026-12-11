@@ -61,8 +61,24 @@ done
 for output in BrowserCaSecretArn SetupClaimSecretArn ManagementOrigin; do
     grep -Fq "$output" "$install"
 done
+
+# The first-workspace guide links to the dotfiles installer list, where setup.sh
+# is a supported filename. Deployment instructions still belong on the setup helper page.
+workspaces="$scratch/rendered/workspaces/index.html"
+grep -Fq 'href="/workspaces/#managing-your-dotfiles"' "$scratch/rendered/first-workspace/index.html"
+dotfiles_installers=$(sed -n '/<h2 id="managing-your-dotfiles">/,/<\/ol>/p' "$workspaces")
+grep -Eq '^[[:space:]]*<li><code[^>]*>setup\.sh</code></li>[[:space:]]*$' <<<"$dotfiles_installers"
+
 for guide in index.html install/index.html configure/index.html private-access/index.html first-workspace/index.html workspaces/index.html troubleshooting/index.html upgrade-recovery/index.html; do
-    if grep -Eq '/(blob|tree)/main|<code[^>]*>main</code>|git (clone|switch|checkout)|one-pass development|SetupOperatorPolicyArn|PostgresCaPem|dns-zones|setup\.sh' "$scratch/rendered/$guide"; then
+    rendered="$scratch/rendered/$guide"
+    if [[ "$rendered" == "$workspaces" ]]; then
+        rendered="$scratch/workspaces-publishing-check.html"
+        sed -E '/<h2 id="managing-your-dotfiles">/,/<\/ol>/ {
+            /^[[:space:]]*<li><code[^>]*>setup\.sh<\/code><\/li>[[:space:]]*$/d
+        }' "$workspaces" >"$rendered"
+    fi
+    if grep -Eq '/(blob|tree)/main|<code[^>]*>main</code>|git (clone|switch|checkout)|one-pass development|SetupOperatorPolicyArn|PostgresCaPem|dns-zones|setup\.sh' "$rendered"; then
+        printf 'Unexpected deployment setup content in %s\n' "$guide" >&2
         exit 1
     fi
 done

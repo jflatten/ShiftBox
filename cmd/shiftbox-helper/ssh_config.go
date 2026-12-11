@@ -189,7 +189,7 @@ func (paths sshConfigPaths) sshStanza(alias, origin, account, workspace, hostKey
 		"    GlobalKnownHostsFile none\n    KnownHostsCommand none\n    StrictHostKeyChecking yes\n" +
 		"    UpdateHostKeys no\n    VerifyHostKeyDNS no\n    CheckHostIP no\n    HostKeyAlgorithms ssh-ed25519\n" +
 		"    ProxyUseFdpass no\n    ControlMaster no\n    ControlPath none\n" +
-		"    CanonicalizeHostname no\n    ConnectTimeout 270\n"
+		fmt.Sprintf("    CanonicalizeHostname no\n    ConnectTimeout %d\n", int((sshDialTimeout+sshWaitTimeout).Seconds()))
 }
 
 func withoutSSHManagedBlock(config []byte) ([]byte, error) {

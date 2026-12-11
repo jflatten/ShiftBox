@@ -76,6 +76,8 @@ func ManagementRoutes() []ManagementRoute {
 		{Method: "GET", Path: "/admin/settings/bitbucket", OperationID: "getBitbucketSettings", Action: "infrastructure.manage"},
 		{Method: "PUT", Path: "/admin/settings/bitbucket", OperationID: "saveBitbucketSettings", Action: "infrastructure.manage"},
 		{Method: "DELETE", Path: "/admin/settings/bitbucket", OperationID: "disableBitbucketSettings", Action: "infrastructure.manage"},
+		{Method: "GET", Path: "/account/dotfiles", OperationID: "getDotfilesPreference", Action: "git.manage"},
+		{Method: "PUT", Path: "/account/dotfiles", OperationID: "updateDotfilesPreference", Action: "git.manage"},
 		{Method: "GET", Path: "/git/authorization", OperationID: "getGitAuthorization", Action: "git.manage"},
 		{Method: "POST", Path: "/git/authorization", OperationID: "beginGitAuthorization", Action: "git.manage"},
 		{Method: "DELETE", Path: "/git/authorization", OperationID: "revokeGitAuthorization", Action: "git.manage"},

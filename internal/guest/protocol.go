@@ -24,6 +24,13 @@ const ServiceStartupHeader = "ShiftBox-Service-Startup"
 const BrowserVerifiedHeader = "ShiftBox-Browser-Verified"
 const BrowserFailureHeader = "ShiftBox-Browser-Preparation-Failed"
 
+// DotfilesHeader advertises the guest's first-launch personal installer.
+const DotfilesHeader = "ShiftBox-Dotfiles"
+
+// DotfilesOutcomeHeader carries final-container-id/result with a bound operation
+// report. Previous controllers can still decode the identical JSON receipt.
+const DotfilesOutcomeHeader = "ShiftBox-Dotfiles-Outcome"
+
 // BrowserVerification identifies one dispatched primary in poll headers.
 func BrowserVerification(operation string, version, generation int64, container string) string {
 	if operation == "" || version < 1 || generation < 1 || !dockerContainerID.MatchString(container) {
@@ -44,6 +51,8 @@ type Contact struct {
 	WorkspaceID            string
 	OwnerID                string
 	Repository             string
+	DotfilesRepository     string
+	dotfilesOutcome        string
 	Generation             int64
 	DesiredState           string
 	RenewAfter             time.Time
@@ -83,9 +92,11 @@ func (e *Enrollment) authenticate(ctx context.Context, db pollQueryer, leaf *x50
 		        AND o.status IN ('running','waiting') AND o.current_step='shutdown'))))
 		RETURNING (SELECT desired_state FROM workspaces WHERE id=$2),
 		          (SELECT owner_user_id FROM workspaces WHERE id=$2),
-		          (SELECT repository_url FROM workspaces WHERE id=$2)`,
+		          (SELECT repository_url FROM workspaces WHERE id=$2),
+		          (SELECT COALESCE(dotfiles_repository_url,'') FROM workspaces WHERE id=$2),
+		          (SELECT COALESCE(dotfiles_outcome,'') FROM workspaces WHERE id=$2)`,
 		stamp, ref.WorkspaceID, ref.Generation, leaf.SerialNumber.Text(16), hex.EncodeToString(fingerprint[:]), expiry, ref.InstallationID, allowRetentionShutdown).
-		Scan(&contact.DesiredState, &contact.OwnerID, &contact.Repository)
+		Scan(&contact.DesiredState, &contact.OwnerID, &contact.Repository, &contact.DotfilesRepository, &contact.dotfilesOutcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Contact{}, ErrGuestUnauthorized
 	}

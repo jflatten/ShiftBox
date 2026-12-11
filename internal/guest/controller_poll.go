@@ -19,6 +19,7 @@ var ErrGuestReportConflict = errors.New("guest report conflicts with dispatched 
 // PollReport carries the last acknowledged dispatch and typed operation evidence.
 // The workspace and generation authority comes from the verified TLS leaf.
 type PollReport struct {
+	Dotfiles         bool
 	EarlyReceipt     bool
 	BrowserFailure   string
 	GuestRelease     string
@@ -42,11 +43,12 @@ type PollOperation struct {
 }
 
 type pollArguments struct {
-	RepositoryURL  string   `json:"repositoryUrl"`
-	RepositoryRef  string   `json:"repositoryRef"`
-	Devcontainer   string   `json:"devcontainerPath"`
-	RetainedMounts []string `json:"retainedMounts"`
-	ProductRelease string   `json:"productRelease,omitempty"`
+	RepositoryURL      string   `json:"repositoryUrl"`
+	DotfilesRepository string   `json:"dotfilesRepository,omitempty"`
+	RepositoryRef      string   `json:"repositoryRef"`
+	Devcontainer       string   `json:"devcontainerPath"`
+	RetainedMounts     []string `json:"retainedMounts"`
+	ProductRelease     string   `json:"productRelease,omitempty"`
 }
 
 // AuthenticatePoll verifies the TLS identity for the reusable polling
@@ -101,7 +103,7 @@ func (e *Enrollment) Exchange(ctx context.Context, leaf *x509.Certificate, now t
 		if err := workspace.RecordGuestActivity(ctx, tx, contact.WorkspaceID, contact.Generation, now, report.ClaudeActivityAt); err != nil {
 			return err
 		}
-		dispatch, err = nextGuestOperation(ctx, tx, contact, now)
+		dispatch, err = nextGuestOperation(ctx, tx, contact, now, report.Dotfiles)
 		if err != nil || dispatch != nil || report.Operation != nil || contact.DesiredState != "running" {
 			return err
 		}
@@ -128,7 +130,7 @@ func (e *Enrollment) Exchange(ctx context.Context, leaf *x509.Certificate, now t
 	return contact, dispatch, nil
 }
 
-func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now time.Time) (*PollOperation, error) {
+func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now time.Time, dotfiles bool) (*PollOperation, error) {
 	if update, err := nextGuestUpdateStage(ctx, tx, contact); err != nil || update != nil {
 		return update, err
 	}
@@ -203,6 +205,17 @@ func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now ti
 	if dispatchStep != "configure" {
 		dispatch.Arguments = pollArguments{RetainedMounts: []string{}}
 	}
+	if dispatch.Type == "provision" && contact.DotfilesRepository != "" && contact.dotfilesOutcome != "unsupported" {
+		if dotfiles {
+			dispatch.Arguments.DotfilesRepository = contact.DotfilesRepository
+		} else if contact.dotfilesOutcome == "" {
+			// Classify the missing capability in the same transaction as dispatch.
+			if _, err := tx.ExecContext(ctx, `UPDATE workspaces SET dotfiles_outcome='unsupported'
+				WHERE id=$1 AND generation=$2 AND dotfiles_outcome IS NULL`, contact.WorkspaceID, contact.Generation); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// Freeze the dispatched version across worker journal and lease updates.
 	inserted, err := tx.ExecContext(ctx, `INSERT INTO guest_dispatches(operation_id,dispatch_version,status)
 		VALUES($1,$2,'pending') ON CONFLICT(operation_id) DO NOTHING`, dispatch.ID, dispatch.Version)
@@ -235,6 +248,13 @@ func acceptGuestReport(ctx context.Context, tx *sql.Tx, contact Contact, input P
 	}
 	shutdown := report.Step == "workload.shutdown"
 	repair := report.Step == "repair.enter"
+	hasOutcome := report.DotfilesOutcome != "" || report.DotfilesContainerID != ""
+	if hasOutcome && (!input.Dotfiles || contact.DotfilesRepository == "" ||
+		!dockerContainerID.MatchString(report.DotfilesContainerID) || !validDotfilesOutcome(report.DotfilesOutcome) ||
+		(report.Step != "devcontainer.wait_for" && report.Step != "devcontainer.lifecycle") ||
+		(report.Evidence.ContainerID != "" && report.DotfilesContainerID != report.Evidence.ContainerID)) {
+		return ErrGuestReportConflict
+	}
 	if report.Step == "update.stage" {
 		return acceptGuestUpdateStage(ctx, tx, contact, input)
 	}
@@ -249,11 +269,11 @@ func acceptGuestReport(ctx context.Context, tx *sql.Tx, contact Contact, input P
 		repair && !validRepairReport(*report) || !shutdown && !repair && !validConfigurationReport(*report) {
 		return ErrGuestReportConflict
 	}
-	var status, container, problem, workflow, step, kind string
-	err := tx.QueryRowContext(ctx, `SELECT g.status,g.container_id,g.problem,o.status,COALESCE(o.current_step,''),o.type
+	var status, container, problem, workflow, step, kind, dotfilesContainer string
+	err := tx.QueryRowContext(ctx, `SELECT g.status,g.container_id,g.problem,o.status,COALESCE(o.current_step,''),o.type,COALESCE(g.dotfiles_container_id,'')
 		FROM guest_dispatches g JOIN operations o ON o.id=g.operation_id
 		WHERE o.id=$1 AND o.workspace_id=$2 AND o.generation=$3 AND g.dispatch_version=$4`,
-		report.ID, contact.WorkspaceID, contact.Generation, input.Version).Scan(&status, &container, &problem, &workflow, &step, &kind)
+		report.ID, contact.WorkspaceID, contact.Generation, input.Version).Scan(&status, &container, &problem, &workflow, &step, &kind, &dotfilesContainer)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrGuestReportConflict
 	}
@@ -264,7 +284,16 @@ func acceptGuestReport(ctx context.Context, tx *sql.Tx, contact Contact, input P
 		(!shutdown && !repair && kind != "provision" && kind != "start" && kind != "rebuild") {
 		return ErrGuestReportConflict
 	}
-	if status == report.Status && container == report.Evidence.ContainerID && problem == report.Problem {
+	if hasOutcome && (kind != "provision" || contact.dotfilesOutcome != "" &&
+		(contact.dotfilesOutcome != report.DotfilesOutcome || dotfilesContainer != report.DotfilesContainerID)) {
+		return ErrGuestReportConflict
+	}
+	if kind == "provision" && contact.DotfilesRepository != "" && !hasOutcome &&
+		((report.Evidence.WaitForReached && contact.dotfilesOutcome != "unsupported") || dotfilesContainer != "") {
+		return ErrGuestReportConflict
+	}
+	newOutcome := hasOutcome && contact.dotfilesOutcome == ""
+	if !newOutcome && status == report.Status && container == report.Evidence.ContainerID && problem == report.Problem {
 		return nil
 	}
 	expectedStep, expectedDesired := "configure", "running"
@@ -286,6 +315,22 @@ func acceptGuestReport(ctx context.Context, tx *sql.Tx, contact Contact, input P
 	}
 	if report.Status != "running" && report.Evidence.WaitForReached && status != "running" {
 		return ErrGuestReportConflict
+	}
+	if newOutcome {
+		result, err := tx.ExecContext(ctx, `UPDATE workspaces SET dotfiles_outcome=$1
+			WHERE id=$2 AND generation=$3 AND dotfiles_outcome IS NULL`, report.DotfilesOutcome, contact.WorkspaceID, contact.Generation)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil {
+			return err
+		} else if count != 1 {
+			return ErrGuestReportConflict
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE guest_dispatches SET dotfiles_container_id=$1 WHERE operation_id=$2",
+			report.DotfilesContainerID, report.ID); err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE guest_dispatches SET status=$1,container_id=$2,problem=$3 WHERE operation_id=$4`,
 		report.Status, report.Evidence.ContainerID, report.Problem, report.ID)
@@ -325,6 +370,17 @@ func validConfigurationReport(report OperationReport) bool {
 		}
 		return report.Step == "devcontainer.wait_for" &&
 			(report.Problem == problemRequired || report.Problem == problemInterrupted || report.Problem == problemRepository || report.Problem == problemIDE)
+	default:
+		return false
+	}
+}
+
+// Only known guest results may reach owner Logs. The controller itself assigns
+// the "unsupported" outcome for a previous guest that lacks the capability.
+func validDotfilesOutcome(code string) bool {
+	switch code {
+	case "installed", "cloned", "skipped", "access_failed", "clone_failed", "install_failed", "timed_out", "interrupted":
+		return true
 	default:
 		return false
 	}

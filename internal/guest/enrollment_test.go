@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -861,6 +862,65 @@ func TestEnrollmentGrantReplay(t *testing.T) {
 	if code := poll(runningReport); code != 409 {
 		t.Errorf("regressing terminal report = %d, want 409", code)
 	}
+	// A replacement controller opens its own database pool. It must recognize the
+	// first terminal result when an already authenticated guest retries its receipt.
+	t.Run("dotfiles receipt survives controller restart", func(t *testing.T) {
+		const testOp = "99999999-0000-4000-8000-000000000023"
+		const repo = "https://bitbucket.org/team/personal.git"
+		if _, err := db.Exec("UPDATE workspaces SET dotfiles_repository_url=$1 WHERE id='work'", repo); err != nil {
+			t.Fatal(err)
+		}
+		for _, query := range []string{
+			`INSERT INTO operations(id,workspace_id,type,generation,requested_by,request_key,status,current_step,created_at,version,originating_action)
+			VALUES($1,'work','provision',1,'owner','dotfiles-restart','waiting','configure','now',7,'workspace.launch')`,
+			`INSERT INTO operation_steps(operation_id,step_index,step_key,label,status) VALUES($1,0,'configure','Configure','active')`,
+		} {
+			if _, err := db.Exec(query, testOp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() {
+			if _, err := db.Exec("UPDATE operations SET status='succeeded' WHERE id=$1", testOp); err != nil {
+				t.Error(err)
+			}
+			if _, err := db.Exec("UPDATE workspaces SET dotfiles_repository_url=NULL,dotfiles_outcome=NULL WHERE id='work'"); err != nil {
+				t.Error(err)
+			}
+		})
+		input := guest.PollReport{Dotfiles: true, GuestRelease: "test", ProtocolVersion: "1"}
+		_, op, err := enrollment.Exchange(ctx, leaf, now, input)
+		if err != nil || op == nil || op.ID != testOp || op.Arguments.DotfilesRepository != repo {
+			t.Fatalf("personalized dispatch = %+v, %v", op, err)
+		}
+		var wire struct {
+			Operation guest.OperationReport `json:"operationReport"`
+		}
+		if err := json.Unmarshal([]byte(strings.ReplaceAll(runningReport, configureID, testOp)), &wire); err != nil {
+			t.Fatal(err)
+		}
+		input.LastOperationID, input.Version, input.Operation = testOp, op.Version, &wire.Operation
+		input.Operation.DotfilesOutcome, input.Operation.DotfilesContainerID = "timed_out", containerID
+		if _, _, err := enrollment.Exchange(ctx, leaf, now, input); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := database.Open(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		restarted := guest.NewEnrollment(reopened, ca)
+		if _, _, err := restarted.Exchange(ctx, leaf, now, input); err != nil {
+			t.Fatalf("lost acknowledgement at restart: %v", err)
+		}
+		input.Operation.DotfilesOutcome = "installed"
+		if _, _, err := restarted.Exchange(ctx, leaf, now, input); !errors.Is(err, guest.ErrGuestReportConflict) {
+			t.Fatalf("conflicting replay at restart = %v", err)
+		}
+		var result string
+		if err := reopened.QueryRow("SELECT dotfiles_outcome FROM workspaces WHERE id='work'").Scan(&result); err != nil || result != "timed_out" {
+			t.Fatalf("outcome after restart = %q, %v", result, err)
+		}
+	})
 	// Rebuild dispatches through the same authenticated, versioned exchange,
 	// but only with a matching running reservation and rebuild intent.
 	t.Run("guest container rebuild", func(t *testing.T) {
@@ -1140,3 +1200,153 @@ func fixtureCSRWithKey(t *testing.T) ([]byte, *ecdsa.PrivateKey) {
 	}
 	return csr, key
 }
+
+// TestEnrolledDotfilesCredentials uses two distinct guest certificates, the
+// registered listener, and each guest's local credential socket. A preference
+// change or clear leaves old workspaces on their admitted source, while the
+// provider's current repository coverage and personal consent apply on every use.
+func TestEnrolledDotfilesCredentials(t *testing.T) {
+	const install = "00000000-0000-4000-8000-000000000001"
+	const origin = "https://management.test"
+	const repoA, repoB = "https://github.com/example/old.git", "https://github.com/example/new.git"
+	ctx := t.Context()
+	db, err := database.Open(ctx, database.Config{Profile: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "dotfiles.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(ctx, db, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`INSERT INTO installations(id,state,organization_name,data_profile,management_origin,ide_host_pattern,preview_host_pattern,active_release,min_guest_release,created_at,updated_at,version)
+ VALUES($1,'active','ShiftBox','sqlite',$2,'ide.test','preview.test','test','test','now','now',1)`, install, origin)
+	write(`INSERT INTO users(id,primary_email,role,membership_state,credential_mode,created_by,created_at,updated_at,version)
+ VALUES('owner','owner@example.test','member','active','local','setup','now','now',1);
+ INSERT INTO platform_artifacts(id,release_id,architecture,platform_version,guest_release,protocol_version,owned_resources_json,digests_json,provenance_json,manifest_json,manifest_sha256,bundle_name,imported_by,imported_at,state)
+ VALUES('artifact','test','amd64','test','test','1','[]','{}','{}','{}','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','test.utm','owner','now','available')`)
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	key, err := cryptostore.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	github, err := identity.NewGitHub(db, key, "fixture", "fixture-secret", 55, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var removed atomic.Bool
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = dotfilesGitHubTransport(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Host + r.URL.Path {
+		case "github.com/login/oauth/access_token":
+			body = `{"access_token":"private-fixture","token_type":"bearer"}`
+		case "api.github.com/user":
+			body = `{"id":42}`
+		case "api.github.com/user/installations/55/repositories":
+			if r.Header.Get("Authorization") != "Bearer private-fixture" {
+				return nil, errors.New("wrong provider authorization")
+			}
+			body = `{"total_count":2,"repositories":[{"full_name":"example/old"},{"full_name":"example/new"}]}`
+			if removed.Load() {
+				body = `{"total_count":1,"repositories":[{"full_name":"example/new"}]}`
+			}
+		default:
+			return nil, errors.New("unexpected provider request")
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	defer func() { http.DefaultTransport = previousTransport }()
+	start, err := github.BeginAuthorization(ctx, "owner", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse(start.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := github.CompleteAuthorization(ctx, target.Query().Get("state"), "fixture", origin); err != nil {
+		t.Fatal(err)
+	}
+	cert, keyPEM, _, _ := authorityFixture(t)
+	ca, err := guest.LoadCA(cert, keyPEM, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration := guest.NewEnrollment(db, ca)
+	listeners, err := app.ListenGuests(app.GuestListenerConfig{EnrollmentAddress: "127.0.0.1:0", PollAddress: "127.0.0.1:0", PublicHost: "127.0.0.1", GitHub: github}, registration, ca, web.GuestCompatibility{Protocol: "1", CurrentRelease: "test"}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- listeners.Serve(run) }()
+	defer func() { cancel(); listeners.Close(); <-done }()
+	// Keep the Unix socket path within the operating system's short pathname limit.
+	dir, err := os.MkdirTemp("", "sb-df-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	enroll := func(id, repository string) string {
+		t.Helper()
+		write("UPDATE users SET dotfiles_repository_url=$1 WHERE id='owner'", repository)
+		write(`INSERT INTO workspaces(id,installation_id,owner_user_id,template_id,template_revision,platform_artifact_id,repository_url,devcontainer_path,cpu_count,memory_mib,disk_mib,network_policy_snapshot_json,desired_state,observed_state,generation,ownership_marker,provider_instance_id,created_at,updated_at,version,dotfiles_repository_url)
+ SELECT $1,$2,id,'template',1,'artifact','https://github.com/example/project','devcontainer.json',2,1024,40,'{}','running','stopped',1,$1,$1,'now','now',1,dotfiles_repository_url FROM users WHERE id='owner'`, id, install)
+		write(`INSERT INTO operations(id,workspace_id,type,generation,requested_by,request_key,status,created_at,version) VALUES($1,$1,'provision',1,'owner',$1,'running','now',1)`, id)
+		write(`INSERT INTO guest_registrations(workspace_id,generation,state) VALUES($1,1,'eligible')`, id)
+		ref := provider.WorkspaceRef{InstallationID: install, WorkspaceID: id, Generation: 1, OwnershipMarker: id, InstanceID: id}
+		token, err := registration.Mint(ctx, id, provider.Inventory{Ref: ref, InstanceID: id, Power: provider.Stopped, ObservedAt: now}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		csr, clientKey := fixtureCSRWithKey(t)
+		leaf, err := registration.Enroll(ctx, token, csr, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: guest.ClientTLS(tls.Certificate{Certificate: [][]byte{leaf}, PrivateKey: clientKey}, ca, "127.0.0.1")}, Timeout: 5 * time.Second}
+		t.Cleanup(client.CloseIdleConnections)
+		socket := filepath.Join(dir, id+".sock")
+		closeSocket, err := guest.ListenTestCredentialSocket(ctx, socket, client, listeners.PollURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(closeSocket)
+		return socket
+	}
+	check := func(socket, repository string, want error) {
+		t.Helper()
+		token, err := guest.ReadLocalGitToken(ctx, socket, repository)
+		if !errors.Is(err, want) || (token == "private-fixture") != (want == nil) || want != nil && token != "" {
+			t.Fatalf("credential for %s: error=%v token present=%t, want %v", repository, err, token != "", want)
+		}
+	}
+	old := enroll("old-workspace", repoA)
+	newer := enroll("new-workspace", repoB)
+	check(old, repoA, nil)
+	check(newer, repoB, nil)
+	check(old, repoB, guest.ErrGuestUnauthorized)
+	check(newer, repoA, guest.ErrGuestUnauthorized)
+	write("UPDATE users SET dotfiles_repository_url=NULL WHERE id='owner'")
+	check(old, repoA, nil)
+	check(newer, repoB, nil)
+	check(old, "https://github.com/example/third.git", guest.ErrGuestUnauthorized)
+	removed.Store(true)
+	check(old, repoA, guest.ErrGuestUnauthorized)
+	check(newer, repoB, nil)
+	if err := github.RevokeAuthorization(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	check(newer, repoB, guest.ErrGitReconnect)
+}
+
+type dotfilesGitHubTransport func(*http.Request) (*http.Response, error)
+
+func (f dotfilesGitHubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

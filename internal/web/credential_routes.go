@@ -54,11 +54,18 @@ func GuestGitTokenHandler(
 			return
 		}
 		expected := r.Header.Values(guest.GitRepositoryHeader)
-		if len(expected) > 1 || len(expected) == 1 && !guest.SameGitRepository(expected[0], authority.Repository) {
+		repository := authority.Repository
+		switch {
+		case len(expected) == 0:
+			// Older guests request only the workspace project.
+		case len(expected) == 1 && guest.SameGitRepository(expected[0], authority.Repository):
+		case len(expected) == 1 && guest.SameGitRepository(expected[0], authority.DotfilesRepository):
+			repository = authority.DotfilesRepository
+		default:
 			WriteProblem(w, requestID, Problem{Status: 403, Code: "git.repository_denied", Title: "Git credential access is denied for this repository"})
 			return
 		}
-		token, err := resolve(ctx, authority.OwnerID, authority.Repository)
+		token, err := resolve(ctx, authority.OwnerID, repository)
 		if errors.Is(err, identity.ErrGitHubRepositoryDenied) {
 			WriteProblem(w, requestID, Problem{Status: 403, Code: "git.repository_denied", Title: "GitHub authorization does not cover this repository"})
 			return
@@ -92,7 +99,7 @@ func gitAuthority(contact guest.Contact) bool {
 
 func sameGitAuthority(before, after guest.Contact) bool {
 	return gitAuthority(after) && before.WorkspaceID == after.WorkspaceID && before.Generation == after.Generation &&
-		before.OwnerID == after.OwnerID && before.Repository == after.Repository
+		before.OwnerID == after.OwnerID && before.Repository == after.Repository && before.DotfilesRepository == after.DotfilesRepository
 }
 
 func emptyCredentialRequest(body io.Reader) bool {
