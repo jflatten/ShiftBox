@@ -186,9 +186,10 @@ func helperPaths(executable string) (sshConfigPaths, string, error) {
 	}
 	dataDir := filepath.Join(configDir, "ShiftBox", "Local Helper")
 	return sshConfigPaths{
-		ConfigFile:       filepath.Join(home, ".ssh", "config"),
-		AliasStateFile:   filepath.Join(dataDir, "aliases.json"),
-		HelperExecutable: executable,
-		PinDir:           filepath.Join(dataDir, "pins"),
+		ConfigFile:         filepath.Join(home, ".ssh", "config"),
+		ClaudeSettingsFile: filepath.Join(home, ".claude", "settings.json"),
+		AliasStateFile:     filepath.Join(dataDir, "aliases.json"),
+		HelperExecutable:   executable,
+		PinDir:             filepath.Join(dataDir, "pins"),
 	}, dataDir, nil
 }

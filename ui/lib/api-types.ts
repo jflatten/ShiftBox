@@ -2783,6 +2783,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @description Publish named Claude SSH connections on discovery when enabled. */
+                        claudeEnabled: boolean;
                         items: {
                             /** Format: uuid */
                             id: string;

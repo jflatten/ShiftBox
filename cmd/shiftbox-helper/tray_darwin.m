@@ -313,15 +313,26 @@ void shiftbox_menu_refresh(uintptr_t handle) {
 }
 
 void shiftbox_menu_stop(uintptr_t handle) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // A panel can be running inside a main-queue callback. Reach its nested
+    // run loop even when that callback cannot return to the dispatch queue.
+    CFRunLoopRef loop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
         if (activeMenu.handle != handle) return;
+        [activeMenu.item.menu cancelTracking];
         if ([NSApp modalWindow]) [NSApp abortModal];
         shiftbox_auth_stop();
-        [NSApp stop:nil];
-        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
-                                      modifierFlags:0 timestamp:0 windowNumber:0 context:nil
-                                            subtype:0 data1:0 data2:0] atStart:NO];
+        // stop: applies to the innermost AppKit loop. Wait for the regular
+        // application loop so closing About also retires the helper process.
+        CFRunLoopPerformBlock(loop, kCFRunLoopDefaultMode, ^{
+            if (activeMenu.handle != handle) return;
+            [NSApp stop:nil];
+            [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+                                          modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+                                                subtype:0 data1:0 data2:0] atStart:NO];
+        });
+        CFRunLoopWakeUp(loop);
     });
+    CFRunLoopWakeUp(loop);
 }
 
 int shiftbox_menu_confirm(uintptr_t request, int move, const char *from, const char *to) {

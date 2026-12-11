@@ -1,9 +1,10 @@
-// Construct menu items and the About alert without displaying either or accessing a real pairing.
+// Exercise the native tray without accessing a real pairing.
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 
-char *shiftboxMenuSnapshot(uintptr_t id) { return NULL; }
+static BOOL runningTray;
+char *shiftboxMenuSnapshot(uintptr_t id) { return runningTray ? strdup("{}") : NULL; }
 static NSUInteger updates;
 void shiftboxMenuAction(uintptr_t id, char *action, char *argument) {
     if (strcmp(action, "update") || *argument) abort();
@@ -19,10 +20,32 @@ static NSModalResponse testModal(id receiver, SEL selector) {
 }
 int shiftboxMenuOriginValid(char *value) { return 0; }
 int shiftboxMenuConfirmAllowed(uintptr_t id) { return 0; }
-void shiftboxMenuReady(uintptr_t id) { abort(); }
+void shiftboxMenuReady(uintptr_t id);
 int shiftbox_auth_active(void) { return 0; }
 void shiftbox_auth_stop(void) {}
 #import "../tray_darwin.m"
+
+static BOOL openAbout;
+void shiftboxMenuReady(uintptr_t handle) {
+    void (^stopRunner)(void) = ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            shiftbox_menu_stop(handle);
+        });
+    };
+    if (openAbout) {
+        // Request shutdown only after About is actually running modally.
+        NSTimer *stop = [NSTimer timerWithTimeInterval:0.01 repeats:NO block:^(NSTimer *timer) {
+            if (![NSApp modalWindow]) abort();
+            stopRunner();
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:stop forMode:NSModalPanelRunLoopMode];
+        [NSTimer scheduledTimerWithTimeInterval:0.01 repeats:NO block:^(NSTimer *timer) {
+            [activeMenu showAbout:nil];
+        }];
+    } else {
+        stopRunner();
+    }
+}
 
 @interface ShiftBoxMenu (PresentationProbe)
 - (NSAlert *)aboutAlert;
@@ -49,8 +72,13 @@ static void checkLight(NSMenu *menu, NSString *title, NSImageName name) {
     require([label.stringValue isEqual:title] && label.enabled && light.enabled, @"status text and light should be fully legible");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 2) {
+            runningTray = YES;
+            openAbout = strcmp(argv[1], "about") == 0;
+            return shiftbox_menu_run(1) ? 0 : 1;
+        }
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         Method modal = class_getInstanceMethod(NSAlert.class, @selector(runModal));

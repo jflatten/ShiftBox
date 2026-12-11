@@ -96,3 +96,9 @@ Deliver US1 first as the administrator settings increment. **US1 + US2 is the sm
 - [X] T038 [P] Project authorized stopped-workspace services and implement versioned, deliberate browser start admission for SSH and VS Code. Preserve service authorization and ready-only entry grants.
 - [X] T039 [P] Keep eligible service icons on stopped workspaces, continue the selected action after start, and show a theme-aware transparent Mantine Loader during unavailable transitions. Verify UI behavior test-first.
 - [X] T040 Reconcile contracts and user guidance and verify the combined durable stop and service changes.
+
+## Workspace identity in Claude Desktop
+
+- [X] T041 Display the workspace name in Claude Desktop and launch through its full workspace UUID. Verify that deletion and recreation under the same name produce distinct targets.
+- [X] T042 Deploy the controller and signed Mac helper build 13 to the test stack and verify its update offer.
+- [ ] T043 Verify the friendly workspace name and UUID target in Claude Desktop after the local helper upgrade.

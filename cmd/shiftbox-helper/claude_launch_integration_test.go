@@ -354,3 +354,69 @@ func claudeControllerDB(t *testing.T, origin string) (*sql.DB, string) {
 	}
 	return db, token
 }
+
+// Exercise controller deletion and launch admission, then consume each real
+// discovery response as the helper would after a workspace is replaced.
+func TestClaudeDiscoveryAfterDeleteAndRecreate(t *testing.T) {
+	const origin = "https://management.test"
+	const installation = "00000000-0000-4000-8000-000000000009"
+	ctx := t.Context()
+	db, token := claudeControllerDB(t, origin)
+	journal := operation.NewJournal(db, time.Now, uuid.NewString)
+	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, nil, time.Now, origin, nil)
+	client := &http.Client{Transport: claudeTestTransport(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.TLS = &tls.ConnectionState{}
+		res := httptest.NewRecorder()
+		api.ServeHTTP(res, r)
+		return res.Result(), nil
+	})}
+	paths := sshConfigFixture(t)
+	session := helperSession{AccountID: "paired-account", Credential: token, ExpiresAt: time.Now().Add(time.Hour)}
+	check := func(id string) {
+		t.Helper()
+		if err := syncHelperAliases(ctx, client, paths, origin, session, time.Now); err != nil {
+			t.Fatal(err)
+		}
+		var settings struct {
+			Connections []claudeConnection `json:"sshConfigs"`
+		}
+		if err := json.Unmarshal([]byte(readSSHConfigFixture(t, paths.ClaudeSettingsFile)), &settings); err != nil {
+			t.Fatal(err)
+		}
+		if id == "" {
+			if len(settings.Connections) != 0 {
+				t.Fatalf("discovery after deletion = %+v, want no connections", settings.Connections)
+			}
+			return
+		}
+		if len(settings.Connections) != 1 || settings.Connections[0].Name != "Payments" || settings.Connections[0].Host != id {
+			t.Fatalf("discovery for %s = %+v, want Payments backed by that UUID", id, settings.Connections)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE workspaces SET name='Payments'; UPDATE capacity_budgets SET disk_mib_limit=80`); err != nil {
+		t.Fatal(err)
+	}
+	check(testClaudeWorkspace)
+	err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		_, err := workspace.AdmitPower(ctx, tx, journal, workspace.PowerIntent{WorkspaceID: testClaudeWorkspace, ActorID: session.AccountID, RequestKey: uuid.NewString(), Action: "delete", Version: 1}, time.Now())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	id := uuid.NewString()
+	err = database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		_, err := workspace.AdmitLaunch(ctx, tx, journal, workspace.LaunchIntent{
+			InstallationID: installation, WorkspaceID: id, OwnerID: session.AccountID, RequestKey: uuid.NewString(), TemplateID: "template", TemplateRevision: 1, ArtifactID: "artifact",
+			Name: "Payments", RepositoryURL: "https://github.com/example/payments.git", DevcontainerPath: "devcontainer.json", NetworkPolicyJSON: `{"mode":"shared"}`,
+			Allocation: workspace.Allocation{CPU: 2, MemoryMiB: 1024, DiskMiB: 40}, OwnershipMarker: uuid.NewString(),
+		}, time.Now())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(id)
+}

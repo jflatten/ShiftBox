@@ -76,7 +76,7 @@ func claudeHelperFixtureForOrigin(t *testing.T, origin string) *claudeHelperFixt
 		openDesktop: func(ctx context.Context, app, link string) error {
 			f.opened.Add(1)
 			u, err := url.Parse(link)
-			if err != nil || app != f.appPath || u.Scheme != "claude" || u.Host != "code" || u.Path != "/new" || len(u.Query()) != 2 || u.Query().Get("ssh_host") != "shiftbox-demo-project" || u.Query().Get("ssh_folder") != testClaudeFolder {
+			if err != nil || app != f.appPath || u.Scheme != "claude" || u.Host != "code" || u.Path != "/new" || len(u.Query()) != 2 || u.Query().Get("ssh_host") != testClaudeWorkspace || u.Query().Get("ssh_folder") != testClaudeFolder {
 				t.Errorf("native arguments app=%q link=%q", app, link)
 			}
 			return f.openError

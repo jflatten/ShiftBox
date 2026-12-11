@@ -189,6 +189,9 @@ func cleanupWindowsHelper(paths sshConfigPaths, removeCredentials func() error) 
 	if err := removeWindowsSSHBlock(paths); err != nil {
 		return fmt.Errorf("could not clean the ShiftBox block in %s; close any editor and retry: %w", paths.ConfigFile, err)
 	}
+	if err := syncClaudeConnections(paths.ClaudeSettingsFile, nil, ""); err != nil {
+		return err
+	}
 	if err := removeCredentials(); err != nil {
 		return err
 	}

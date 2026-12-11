@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -222,11 +221,11 @@ func restoreMacSSHBlock(paths sshConfigPaths, block []byte) error {
 	if err != nil {
 		return err
 	}
-	personal, managed, err := splitSSHManagedBlock(current)
-	if err != nil || bytes.Equal(block, managed) {
+	personal, _, err := splitSSHManagedBlock(current)
+	if err != nil {
 		return err
 	}
-	return writeSSHFile(path, current, append(bytes.Clone(block), personal...), mode, &paths)
+	return paths.publishWorkspaceConfig(path, current, block, personal, mode)
 }
 
 // discardMacCandidate is safe after an uncertain commit or a canceled

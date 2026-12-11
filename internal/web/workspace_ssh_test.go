@@ -87,6 +87,15 @@ func TestWorkspaceSSHDiscoveryUsesConnectionAuthority(t *testing.T) {
 		}
 	}
 	checkList(owner, 1)
+	// A helper can advertise named Claude connections only while the installation permits it.
+	for _, enabled := range []bool{false, true} {
+		executeLifecycleFixture(t, db, "UPDATE installations SET claude_code_enabled=$1", enabled)
+		res := request("/api/v1/ssh/workspaces", owner)
+		var page struct{ ClaudeEnabled *bool }
+		if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil || page.ClaudeEnabled == nil || *page.ClaudeEnabled != enabled {
+			t.Fatalf("discovery with Claude enabled=%v returned %s, want matching flag", enabled, res.Body)
+		}
+	}
 	executeLifecycleFixture(t, db, `INSERT INTO resource_grants(id,subject_user_id,resource_type,resource_id,action,granted_by,granted_at)
 		VALUES('wrong','ssh-admin','workspace','another-workspace','workspace.connect_admin','ssh-admin','2026-11-13T23:00:00Z')`)
 	checkList(admin, 0)
