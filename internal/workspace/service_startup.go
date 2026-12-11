@@ -15,12 +15,14 @@ func ReadServiceStartup(ctx context.Context, db interface {
 }, id string, now time.Time) (ServiceStartup, error) {
 	var s ServiceStartup
 	var admitted, kind, status, action, dispatchStatus, problem, expiry string
-	var running bool
+	var running, personalReady bool
 	err := db.QueryRowContext(ctx, `SELECT w.installation_id,w.id,w.generation,w.last_manual_stop_version,
 		i.claude_code_enabled,(w.observed_state='running' AND w.provider_instance_id IS NOT NULL),
 		COALESCE(r.certificate_not_after,''),COALESCE(o.id,''),COALESCE(o.type,''),COALESCE(o.originating_action,''),
 		COALESCE(o.status,''),COALESCE(o.created_at,''),COALESCE(d.dispatch_version,0),COALESCE(d.status,''),
-		COALESCE(d.container_id,''),COALESCE(d.problem,'')
+		COALESCE(d.container_id,''),COALESCE(d.problem,''),
+		(w.dotfiles_repository_url IS NULL OR w.dotfiles_outcome='unsupported' OR
+		 (w.dotfiles_outcome IS NOT NULL AND d.dotfiles_container_id=d.container_id)) IS TRUE
 		FROM workspaces w JOIN installations i ON i.id=w.installation_id AND i.state='active'
 		JOIN users owner ON owner.id=w.owner_user_id AND owner.membership_state='active'
 		LEFT JOIN guest_registrations r ON r.workspace_id=w.id AND r.generation=w.generation AND r.state='active'
@@ -31,7 +33,7 @@ func ReadServiceStartup(ctx context.Context, db interface {
 		LEFT JOIN guest_dispatches d ON d.operation_id=o.id
 		WHERE w.id=$1 AND w.desired_state='running' AND w.deletion_commit_at IS NULL`, id).
 		Scan(&s.InstallationID, &s.WorkspaceID, &s.Generation, &s.ManualStopVersion, &s.ClaudeEnabled, &running,
-			&expiry, &s.OperationID, &kind, &action, &status, &admitted, &s.DispatchVersion, &dispatchStatus, &s.PrimaryID, &problem)
+			&expiry, &s.OperationID, &kind, &action, &status, &admitted, &s.DispatchVersion, &dispatchStatus, &s.PrimaryID, &problem, &personalReady)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ServiceStartup{}, nil
 	}
@@ -47,7 +49,7 @@ func ReadServiceStartup(ctx context.Context, db interface {
 	s.Starting = status == "pending" || status == "running" || status == "waiting"
 	certExpiry, err := time.Parse(time.RFC3339Nano, expiry)
 	s.Probeable = s.PrimaryID != "" && (dispatchStatus == "running" || dispatchStatus == "succeeded" || dispatchStatus == "failed") &&
-		running && err == nil && now.Before(certExpiry)
+		(kind != "provision" || personalReady) && running && err == nil && now.Before(certExpiry)
 	if (dispatchStatus == "failed" || status == "failed") && s.PrimaryID == "" {
 		switch problem {
 		case "guest.repository_preparation_failed":

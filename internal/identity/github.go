@@ -98,6 +98,10 @@ type GitHubAuthorizationView struct {
 
 // AuthorizationViewInTx reads connection metadata without loading protected values.
 func (g *GitHub) AuthorizationViewInTx(ctx context.Context, tx *sql.Tx, owner string) (GitHubAuthorizationView, error) {
+	g = g.Active()
+	if g == nil {
+		return GitHubAuthorizationView{}, ErrGitHubReconnect
+	}
 	return g.authorizationView(ctx, tx, owner)
 }
 

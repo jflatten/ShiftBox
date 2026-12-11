@@ -115,8 +115,8 @@ func TestMigrationProfiles(t *testing.T) {
 				t.Fatalf("helper credential migration (%s) = %v, want installed table", profile, err)
 			}
 			version, err := database.Version(ctx, db, profile)
-			if err != nil || version < 1 {
-				t.Fatalf("Version(%s) = %d, %v; want installed foundation", profile, version, err)
+			if err != nil || version < 50 {
+				t.Fatalf("Version(%s) = %d, %v; want workspace dotfiles migration (50) or later", profile, version, err)
 			}
 			// Execute the diagnostics upserts on both dialects, rolling back the disposable launch.
 			tx, err := db.BeginTx(ctx, nil)

@@ -150,7 +150,7 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 		if err != nil {
 			return 0, err
 		}
-		if err := journal.advanceGeneration(result.Generation); err != nil {
+		if err := journal.advanceWithDotfiles(ctx, runtime, result.Generation); err != nil {
 			return 0, err
 		}
 		tunnel.update(ctx, offer)
@@ -226,6 +226,10 @@ func sendGuestPoll(ctx context.Context, client *http.Client, endpoint string, in
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(ServiceStartupHeader, "1")
+	request.Header.Set(DotfilesHeader, "1")
+	if input.Report != nil && input.Report.DotfilesOutcome != "" {
+		request.Header.Set(DotfilesOutcomeHeader, input.Report.DotfilesContainerID+"/"+input.Report.DotfilesOutcome)
+	}
 	if input.BrowserFailure != "" {
 		request.Header.Set(BrowserFailureHeader, input.BrowserFailure)
 	}
@@ -247,7 +251,7 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 		}
 		return nil
 	}
-	if err := journal.advanceGeneration(generation); err != nil {
+	if err := journal.advanceWithDotfiles(ctx, runtime, generation); err != nil {
 		return err
 	}
 	if !hasOperation {
@@ -259,15 +263,20 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 		Type      string `json:"type"`
 		Command   string `json:"command"`
 		Arguments struct {
-			RepositoryURL  string            `json:"repositoryUrl"`
-			RepositoryRef  string            `json:"repositoryRef"`
-			Devcontainer   string            `json:"devcontainerPath"`
-			RetainedMounts []json.RawMessage `json:"retainedMounts"`
-			ProductRelease string            `json:"productRelease"`
+			RepositoryURL      string            `json:"repositoryUrl"`
+			DotfilesRepository string            `json:"dotfilesRepository,omitempty"`
+			RepositoryRef      string            `json:"repositoryRef"`
+			Devcontainer       string            `json:"devcontainerPath"`
+			RetainedMounts     []json.RawMessage `json:"retainedMounts"`
+			ProductRelease     string            `json:"productRelease"`
 		} `json:"arguments"`
 	}
 	if err := decodeAgentJSON(bytes.NewReader(raw), &dispatch); err != nil {
 		return errors.New("invalid guest operation dispatch")
+	}
+	if repo := dispatch.Arguments.DotfilesRepository; repo != "" &&
+		(dispatch.Command != ensureDevelopmentCommand || dispatch.Type != "provision" || !ValidGitRepository(repo)) {
+		return errors.New("invalid personal dotfiles dispatch")
 	}
 	if dispatch.Command == stageGuestUpdateCommand || dispatch.Command == activateGuestUpdateCommand {
 		if dispatch.Type != "update" || desiredState != "running" && desiredState != "stopped" ||
@@ -321,7 +330,7 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 	runtime.config = dispatch.Arguments.Devcontainer
 	_, err := journal.ensureDevelopment(ctx, guestDispatch{
 		ID: dispatch.ID, Version: dispatch.Version, Generation: generation, Command: dispatch.Command, Config: runtime.config,
-		Repository: dispatch.Arguments.RepositoryURL, Ref: dispatch.Arguments.RepositoryRef,
+		Repository: dispatch.Arguments.RepositoryURL, Ref: dispatch.Arguments.RepositoryRef, DotfilesRepository: dispatch.Arguments.DotfilesRepository,
 	}, runtime)
 	return err
 }

@@ -52,6 +52,14 @@ To stop credential delivery to every developer, select **Disable Bitbucket** and
 
 If ShiftBox asks you to reconnect, select **Reconnect Bitbucket** in Personal settings, authorize again, then retry Git in the same checkout. If it cannot read the repository, check the project URL and your Bitbucket access with the repository owner. To stop new credential delivery to your workspaces, select **Disconnect Bitbucket**. A previously copied token may remain usable until Bitbucket expires or revokes it.
 
+## Add personal dotfiles
+
+To bring your shell configuration into new workspaces, open **User menu → Personal settings → Workspace dotfiles**. Connect the GitHub or Bitbucket account that can read your dotfiles repository, including for a public repository. If your project and dotfiles use different providers, connect both accounts.
+
+Enter the repository’s HTTPS clone URL without a username, password or token, then select **Save dotfiles**. ShiftBox checks access before saving. Each new workspace takes a copy of this choice at launch. Select **Clear dotfiles** to turn off personal setup for future launches.
+
+On first launch, ShiftBox clones the default branch into `~/dotfiles` and runs your installer alongside required project setup. IDE and SSH connections can open once required setup is ready, dotfiles have finished, failed or timed out, and the connection’s service check passes. The clone and installer share a five-minute budget. [Installer names and recovery]({{ '/workspaces/' | relative_url }}#managing-your-dotfiles)
+
 ## Create a project
 {: #create-a-project-and-open-the-ide }
 

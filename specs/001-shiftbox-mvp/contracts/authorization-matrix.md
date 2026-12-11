@@ -83,6 +83,7 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `listSecretMetadata`, `setSecret`, `deleteSecretOverride` | `secret.manage_user`, `secret.manage_template`, or `secret.manage_organization` from the requested scope |
 | `getBitbucketSettings`, `saveBitbucketSettings`, `disableBitbucketSettings` | `infrastructure.manage` |
 | `getBitbucketAuthorization`, `beginBitbucketAuthorization`, `completeBitbucketAuthorization`, `revokeBitbucketAuthorization` | `git.manage` for the state-bound current user |
+| `getDotfilesPreference`, `updateDotfilesPreference` | `git.manage` for the signed-in developer’s personal repository |
 | `getGitAuthorization`, `beginGitAuthorization`, `completeGitAuthorization`, `revokeGitAuthorization` | `git.manage` for the state-bound current user |
 | `getGitHubAppSetup`, `beginGitHubAppSetup`, `completeGitHubAppRegistration`, `verifyGitHubAppInstallation`, `revokeGitHubAppInstallation` | `infrastructure.manage` |
 | `returnGitHubAppRegistration` | Same-origin browser redirect to Administration → Integrations. Credential exchange uses the administrator session and its one-use state on the protected POST. |

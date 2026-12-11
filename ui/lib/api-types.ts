@@ -665,6 +665,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/account/dotfiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current developer's dotfiles preference */
+        get: operations["getDotfilesPreference"];
+        /** Save or clear the current developer's dotfiles repository */
+        put: operations["updateDotfilesPreference"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/git/authorization": {
         parameters: {
             query?: never;
@@ -1925,6 +1943,10 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
         };
+        DotfilesPreference: {
+            /** Format: uri */
+            repositoryUrl: string | null;
+        };
         GitAuthorizationView: {
             /** @constant */
             provider: "github.com";
@@ -3033,7 +3055,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Owner-only stream of recent and live Dev Container output. Each workspace.log event carries a JSON object with the output text. */
+            /** @description Owner-only stream of recent and live Dev Container output. A workspace.log event carries console text and a numeric SSE cursor. A workspace.dotfiles event carries the persisted terminal diagnosis as text, independently of that cursor. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3629,6 +3651,54 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getDotfilesPreference: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved repository for future workspaces */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DotfilesPreference"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateDotfilesPreference: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DotfilesPreference"];
+            };
+        };
+        responses: {
+            /** @description Updated preference */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DotfilesPreference"];
+                };
             };
             default: components["responses"]["Error"];
         };

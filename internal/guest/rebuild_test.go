@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestGuestRebuild checks that only a container with retained data can be
@@ -52,6 +53,7 @@ func TestGuestRebuild(t *testing.T) {
 			oldID, newID := strings.Repeat("a", 64), strings.Repeat("b", 64)
 			up, later := 0, 0
 			path := filepath.Join(state, "operation.json")
+			checkDotfiles := retainDotfilesFixture(t, path, home)
 			d := devContainer{workspace: project, retainHome: true, run: func(_ context.Context, executable string, args ...string) ([]byte, error) {
 				switch {
 				case executable == "/usr/bin/docker" && args[1] == "ls":
@@ -129,6 +131,7 @@ func TestGuestRebuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkDotfiles(journal)
 			report := journal.report()
 			if up != test.wantUp || report.Status != test.wantStatus {
 				t.Errorf("rebuild %q = %+v after %d replacements, want %s after %d", test.name, report, up, test.wantStatus, test.wantUp)
@@ -307,5 +310,87 @@ func TestInterruptedGuestRebuild(t *testing.T) {
 	report, err := journal.ensureDevelopment(t.Context(), dispatch, runtime)
 	if err != nil || report.Status != "failed" || report.Problem != problemInterrupted || report.Evidence.WaitForReached {
 		t.Errorf("interrupted rebuild = %+v, %v, want a durable failure without readiness", report, err)
+	}
+}
+
+// A retained workspace may be stopped, started, rebuilt or repaired after a
+// successful first install. Those operations and their replays must leave
+// personal setup and its original completion evidence untouched.
+func TestDotfilesRetainedAcrossLifecycle(t *testing.T) {
+	runtime, provision, journal := startupDotfilesFixture(t, func() error { return nil })
+	provision.DotfilesRepository = "https://github.com/ada/dotfiles.git"
+	installs := 0
+	runtime.installDotfiles = func(context.Context, string, string, time.Time) string { installs++; return "installed" }
+	if _, err := journal.ensureDevelopment(t.Context(), provision, runtime); err != nil {
+		t.Fatal(err)
+	}
+	original, err := journal.readPersonalClaim()
+	if err != nil || original.Outcome != "installed" {
+		t.Fatalf("initial claim %+v, %v", original, err)
+	}
+	run := runtime.run
+	runtime.run = func(ctx context.Context, program string, args ...string) ([]byte, error) {
+		if program == "/usr/bin/docker" && args[1] == "ls" {
+			return nil, nil
+		}
+		return run(ctx, program, args...)
+	}
+	for i, step := range []struct{ kind, command, state string }{
+		{"stop", "shutdown-for-stop", "stopped"}, {"start", ensureDevelopmentCommand, "running"}, {"rebuild", rebuildDevelopmentCommand, "running"},
+		{"repair", enterRepairCommand, "running"}, {"repair", exitRepairCommand, "running"}, {"rebuild", retryAfterRepairCommand, "running"},
+	} {
+		args := map[string]string{}
+		if step.kind == "start" || step.kind == "rebuild" {
+			args["devcontainerPath"] = provision.Config
+			args["repositoryUrl"] = provision.Repository
+		}
+		raw, err := json.Marshal(map[string]any{"id": fmt.Sprintf("11111111-0000-4000-8000-%012d", i+1), "type": step.kind, "command": step.command, "version": 1, "arguments": args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			reopened, err := loadLocalJournal(journal.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyGuestPoll(t.Context(), reopened, runtime, provision.Generation+int64(i)+1, step.state, raw); err != nil {
+				t.Fatalf("%s dispatch: %v", step.command, err)
+			}
+			reopened.stopPostGateWork()
+			current, err := reopened.readPersonalClaim()
+			if err != nil || current != original || installs != 1 {
+				t.Fatalf("%s changed first-launch claim %+v, installs=%d, err=%v", step.command, current, installs, err)
+			}
+		}
+	}
+}
+
+// retainDotfilesFixture models a first-launch installer which has already run
+// once. Replacing a working or failed primary must preserve both its home changes
+// and the first-launch record even when the current operation journal is replaced.
+func retainDotfilesFixture(t *testing.T, path, home string) func(*localJournal) {
+	t.Helper()
+	marker := filepath.Join(home, "personal-setup-count")
+	if err := os.WriteFile(marker, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	j, err := loadLocalJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := dotfilesClaim{Operation: "77777777-0000-4000-8000-000000000001", Generation: 1, Version: 1, Primary: strings.Repeat("1", 64), Deadline: time.Now().UTC(), Outcome: "installed"}
+	if err := j.savePersonalClaim(original); err != nil {
+		t.Fatal(err)
+	}
+	return func(j *localJournal) {
+		t.Helper()
+		current, err := j.readPersonalClaim()
+		if err != nil || current != original {
+			t.Fatalf("first-launch claim changed to %+v, %v", current, err)
+		}
+		b, err := os.ReadFile(marker)
+		if err != nil || string(b) != "1" {
+			t.Fatalf("personal setup marker = %q, %v, want 1", b, err)
+		}
 	}
 }

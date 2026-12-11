@@ -82,8 +82,9 @@ func AdmitLaunch(ctx context.Context, tx *sql.Tx, journal *operation.Journal, la
 	result, err = tx.ExecContext(ctx, `INSERT INTO workspaces
 		(id,installation_id,owner_user_id,template_id,template_revision,platform_artifact_id,
 		repository_url,repository_ref,devcontainer_path,cpu_count,memory_mib,disk_mib,network_policy_snapshot_json,
-		secret_names_json,retention_seconds,launch_retention_seconds,desired_state,observed_state,generation,ownership_marker,created_at,updated_at,version,retention_deadline,name,instance_type)
-		SELECT $1,$2,$3,$4,$5,id,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,'running','unknown',1,$16,$17,$17,1,$18,$19,$21
+		secret_names_json,retention_seconds,launch_retention_seconds,desired_state,observed_state,generation,ownership_marker,created_at,updated_at,version,retention_deadline,name,instance_type,dotfiles_repository_url)
+		SELECT $1,$2,$3,$4,$5,id,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,'running','unknown',1,$16,$17,$17,1,$18,$19,$21,
+		(SELECT dotfiles_repository_url FROM users WHERE id=$3)
 		FROM platform_artifacts WHERE id=$6 AND state='available' AND provider_kind=$20 AND ec2_retired=0`,
 		launch.WorkspaceID, launch.InstallationID, launch.OwnerID, launch.TemplateID, launch.TemplateRevision, launch.ArtifactID,
 		launch.RepositoryURL, launch.RepositoryRef, launch.DevcontainerPath, launch.CPU, launch.MemoryMiB, launch.DiskMiB,

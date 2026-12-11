@@ -76,6 +76,7 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	getClaudeCode, updateClaudeCode := web.ClaudeCodeSettingsHandlers(db, origin, now)
 	getSessionTimeout, updateSessionTimeout := web.SessionTimeoutHandlers(db, origin, now)
 	handlers := web.GitAuthorizationHandlers(db, origin, now, github)
+	handlers["getDotfilesPreference"], handlers["updateDotfilesPreference"] = web.DotfilesPreferenceHandlers(db, origin, now, github, bitbucket)
 	for id, handler := range web.BitbucketHandlers(db, origin, now, bitbucket) {
 		switch id {
 		case "revokeBitbucketAuthorization", "saveBitbucketSettings", "disableBitbucketSettings":

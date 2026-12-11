@@ -3,6 +3,7 @@ package web_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -61,6 +62,39 @@ func TestWorkspaceLogStreamOwnerAndResume(t *testing.T) {
 		}
 		return response
 	}
+	// Each diagnostic consists solely of classified guidance. In particular a
+	// private repository name cannot appear even when a clone or installer fails.
+	for code, phrase := range map[string]string{
+		"installed": "Dotfiles installed.", "cloned": "No installer was found", "skipped": "already exists",
+		"access_failed": "repository access failed", "clone_failed": "clone failed", "install_failed": "installer failed",
+		"timed_out": "timed out after five minutes", "interrupted": "was interrupted", "unsupported": "does not support automatic dotfiles",
+	} {
+		t.Run(code, func(t *testing.T) {
+			executeLifecycleFixture(t, db, `UPDATE workspaces SET dotfiles_repository_url='https://github.com/owner/private-name-fixture',dotfiles_outcome=$1 WHERE id=$2`, code, lifecycleWorkspaceID)
+			resp := request(ownerToken)
+			defer resp.Body.Close()
+			lines := bufio.NewScanner(resp.Body)
+			for lines.Scan() {
+				if lines.Text() != "event: workspace.dotfiles" {
+					continue
+				}
+				if !lines.Scan() {
+					t.Fatal("dotfiles event missing its payload")
+				}
+				line := lines.Text()
+				wire, ok := strings.CutPrefix(line, "data: ")
+				var data map[string]string
+				if !ok || json.Unmarshal([]byte(wire), &data) != nil || len(data) != 1 || !strings.Contains(data["text"], phrase) || strings.Contains(line, "private-name-fixture") {
+					t.Fatalf("classified %s payload = %q", code, line)
+				}
+				return
+			}
+			t.Fatalf("stream ended before %s result: %v", code, lines.Err())
+		})
+	}
+	// The setup result survives a controller restart even when its console buffer
+	// no longer contains that attempt. Only the owner can read the diagnosis.
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET dotfiles_outcome='timed_out' WHERE id=$1`, lifecycleWorkspaceID)
 	denied := request(adminToken)
 	denied.Body.Close()
 	if denied.StatusCode != http.StatusNotFound {
@@ -76,9 +110,17 @@ func TestWorkspaceLogStreamOwnerAndResume(t *testing.T) {
 	time.Sleep(5500 * time.Millisecond)
 	store.Append(lifecycleWorkspaceID, "second", "image ready")
 	lines := bufio.NewScanner(owner.Body)
+	receivedDotfiles := false
 	for lines.Scan() {
 		if line := lines.Text(); strings.HasPrefix(line, "data: ") {
-			if line != `data: {"text":"image ready"}` {
+			if strings.Contains(line, "Dotfiles installation timed out") {
+				if receivedDotfiles {
+					t.Fatal("workspace Logs replayed the same terminal outcome twice")
+				}
+				receivedDotfiles = true
+				continue
+			}
+			if !receivedDotfiles || line != `data: {"text":"image ready"}` {
 				t.Fatalf("resumed stream received %q", line)
 			}
 			return

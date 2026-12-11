@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jflatten/ShiftBox/internal/guest"
@@ -186,6 +187,20 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		report := guest.PollReport{GuestRelease: input.GuestRelease, ProtocolVersion: input.ProtocolVersion,
 			Version: input.LastOperationVersion, Operation: input.OperationReport, Probes: input.Probes,
 			WatchedProcesses: input.WatchedProcesses, SSHActivityAt: input.SSHActivityAt, ClaudeActivityAt: input.ClaudeActivityAt}
+		dotfiles := r.Header.Values(guest.DotfilesHeader)
+		report.Dotfiles = len(dotfiles) == 1 && dotfiles[0] == "1"
+		if values := r.Header.Values(guest.DotfilesOutcomeHeader); len(values) != 0 {
+			if !report.Dotfiles || len(values) != 1 || len(values[0]) > 96 || input.OperationReport == nil {
+				WriteProblem(w, requestID, Problem{Status: 400, Code: "request.invalid_body", Title: "Invalid dotfiles outcome"})
+				return
+			}
+			container, code, ok := strings.Cut(values[0], "/")
+			if !ok || container == "" || code == "" {
+				WriteProblem(w, requestID, Problem{Status: 400, Code: "request.invalid_body", Title: "Invalid dotfiles outcome"})
+				return
+			}
+			input.OperationReport.DotfilesContainerID, input.OperationReport.DotfilesOutcome = container, code
+		}
 		offers := r.Header.Values(guest.ServiceStartupHeader)
 		report.EarlyReceipt = len(offers) == 1 && offers[0] == "1"
 		if report.EarlyReceipt {
@@ -211,6 +226,9 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set(guest.ProbeReportsHeader, "1")
+		if report.Dotfiles {
+			w.Header().Set(guest.DotfilesHeader, "1")
+		}
 		if report.EarlyReceipt {
 			w.Header().Set(guest.ServiceStartupHeader, "1")
 			if contact.BrowserVerified != "" {

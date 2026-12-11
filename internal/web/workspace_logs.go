@@ -68,14 +68,18 @@ func WorkspaceLogsHandler(db *sql.DB, origin string, now func() time.Time, regis
 		DB: db, Origin: origin, Now: now,
 		Route:   ManagementRoute{Method: http.MethodGet, Path: "/workspaces/{workspaceId}/logs", OperationID: "streamWorkspaceLogs", Action: "workspace.view"},
 		Resolve: resolveWorkspaceLogs,
-		Apply: func(_ context.Context, _ *sql.Tx, r *http.Request, principal auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
+		Apply: func(ctx context.Context, tx *sql.Tx, r *http.Request, principal auth.Principal, target AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
 			cursor, err := eventCursor(r)
 			if err != nil {
 				return nil, err
 			}
+			var configured bool
+			if err := tx.QueryRowContext(ctx, "SELECT dotfiles_repository_url IS NOT NULL OR dotfiles_outcome IS NOT NULL FROM workspaces WHERE id=$1", target.Resource.ID).Scan(&configured); err != nil {
+				return nil, err
+			}
 			scope := proxy.Scope{UserID: principal.User.ID, SessionID: principal.Session.ID, WorkspaceID: target.Resource.ID}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				streamWorkspaceLogs(w, r, registry, logs, scope, cursor, func(r *http.Request) (proxy.Scope, error) {
+				streamWorkspaceLogs(w, r, registry, logs, db, configured, scope, cursor, func(r *http.Request) (proxy.Scope, error) {
 					return authorizeManagementStream(r, db, now(), resolveWorkspaceLogs)
 				})
 			}), nil
@@ -100,7 +104,7 @@ func resolveWorkspaceLogs(ctx context.Context, tx *sql.Tx, r *http.Request, prin
 }
 
 func streamWorkspaceLogs(w http.ResponseWriter, r *http.Request, registry *proxy.Registry, logs *workspacelog.Store,
-	scope proxy.Scope, cursor int64, authorize func(*http.Request) (proxy.Scope, error),
+	db *sql.DB, checkDotfiles bool, scope proxy.Scope, cursor int64, authorize func(*http.Request) (proxy.Scope, error),
 ) {
 	control := http.NewResponseController(w)
 	ctx, release, err := registerEventStream(r.Context(), control, registry, scope, func() (proxy.Scope, error) {
@@ -119,14 +123,36 @@ func streamWorkspaceLogs(w http.ResponseWriter, r *http.Request, registry *proxy
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
 	lastWrite := time.Now()
+	var nextResultCheck time.Time
 	for {
+		var result string
+		if checkDotfiles && !time.Now().Before(nextResultCheck) {
+			// Ordinary output is ephemeral. The first-launch diagnosis belongs to
+			// the workspace and remains available after a controller restart.
+			var code sql.NullString
+			err := db.QueryRowContext(ctx, "SELECT dotfiles_outcome FROM workspaces WHERE id=$1 AND owner_user_id=$2", scope.WorkspaceID, scope.UserID).Scan(&code)
+			if err != nil {
+				return
+			}
+			if code.Valid {
+				result = dotfilesLogMessages[code.String]
+				checkDotfiles = false
+			}
+			nextResultCheck = time.Now().Add(2 * time.Second)
+		}
 		batches := logs.After(scope.WorkspaceID, cursor)
-		if len(batches) > 0 || time.Since(lastWrite) >= 15*time.Second {
+		if result != "" || len(batches) > 0 || time.Since(lastWrite) >= 15*time.Second {
 			current, err := authorize(r)
 			if err != nil || scope != current {
 				return
 			}
-			if len(batches) == 0 && writeEventChunk(ctx, control, w, ": heartbeat\n\n") != nil {
+			if result != "" {
+				payload, err := json.Marshal(map[string]string{"text": result})
+				if err != nil || writeEventChunk(ctx, control, w, fmt.Sprintf("event: workspace.dotfiles\ndata: %s\n\n", payload)) != nil {
+					return
+				}
+			}
+			if result == "" && len(batches) == 0 && writeEventChunk(ctx, control, w, ": heartbeat\n\n") != nil {
 				return
 			}
 			for _, batch := range batches {
@@ -144,4 +170,18 @@ func streamWorkspaceLogs(w http.ResponseWriter, r *http.Request, registry *proxy
 		case <-ticker.C:
 		}
 	}
+}
+
+// Only classified messages enter the durable diagnosis. Installer output can
+// contain credentials or other private data supplied by the developer.
+var dotfilesLogMessages = map[string]string{
+	"installed":      "Dotfiles installed.",
+	"cloned":         "Dotfiles cloned to ~/dotfiles. No installer was found.",
+	"skipped":        "Dotfiles setup skipped because ~/dotfiles already exists.",
+	"access_failed":  "Dotfiles repository access failed. Check the repository and your Git connection in Personal settings.",
+	"clone_failed":   "Dotfiles clone failed. Check Git and repository connectivity in the workspace.",
+	"install_failed": "Dotfiles installer failed. Inspect ~/dotfiles and rerun the installer manually.",
+	"timed_out":      "Dotfiles installation timed out after five minutes. Inspect the workspace before retrying manually.",
+	"interrupted":    "Dotfiles installation was interrupted. Inspect the workspace before retrying manually.",
+	"unsupported":    "This workspace guest does not support automatic dotfiles. Clone the repository manually.",
 }

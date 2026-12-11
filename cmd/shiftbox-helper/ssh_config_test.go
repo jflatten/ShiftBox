@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -168,4 +169,23 @@ func readSSHConfigFixture(t *testing.T, file string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// TestSSHConfigRefreshesDotfilesTimeout upgrades saved aliases on ordinary
+// reconciliation while leaving the user's own SSH timeouts untouched.
+func TestSSHConfigRefreshesDotfilesTimeout(t *testing.T) {
+	paths := sshConfigFixture(t)
+	const personal = "Host personal-host\n    ConnectTimeout 8\n"
+	old := sshConfigStart + "\nHost shiftbox-project\n    ConnectTimeout 270\n" + sshConfigEnd + "\n" + personal
+	if err := os.WriteFile(paths.ConfigFile, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileSSHConfig(paths, "https://controller.test", "account", []sshAliasWorkspace{{ID: "workspace-one", Name: "Project"}}); err != nil {
+		t.Fatal(err)
+	}
+	updated := readSSHConfigFixture(t, paths.ConfigFile)
+	allowance := "    ConnectTimeout " + strconv.Itoa(int((sshWaitTimeout + sshDialTimeout).Seconds())) + "\n"
+	if !strings.Contains(updated, allowance) || !strings.HasSuffix(updated, personal) || !strings.Contains(updated, "Host shiftbox-project\n") {
+		t.Errorf("refreshed SSH config = %q, want the saved alias with %q and unchanged user stanza", updated, allowance)
+	}
 }

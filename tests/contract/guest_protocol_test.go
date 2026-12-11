@@ -120,6 +120,24 @@ func TestGuestEnrollmentHTTP(t *testing.T) {
 // listeners to verify pinned compatibility, durable retries, generation
 // fencing, cache-offer compatibility, and independent controller-side IDE readiness.
 func TestGuestPollContract(t *testing.T) {
+	runGuestPollContract(t, "", false, false)
+}
+
+// TestDotfilesPollContract exercises authenticated provision with both capable
+// and legacy guests, including replay and conflicting terminal reports.
+func TestDotfilesPollContract(t *testing.T) {
+	const repository = "https://bitbucket.org/owner/personal.git"
+	t.Run("negotiated", func(t *testing.T) { runGuestPollContract(t, repository, true, false) })
+	t.Run("project setup failed", func(t *testing.T) { runGuestPollContract(t, repository, true, true) })
+	t.Run("legacy", func(t *testing.T) { runGuestPollContract(t, repository, false, false) })
+	t.Run("no preference", func(t *testing.T) { runGuestPollContract(t, "", true, false) })
+}
+
+type guestPollTransport func(*http.Request) (*http.Response, error)
+
+func (f guestPollTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func runGuestPollContract(t *testing.T, dotfilesRepository string, capable, projectFailed bool) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 	var clockOffset atomic.Int64
@@ -137,6 +155,11 @@ func TestGuestPollContract(t *testing.T) {
 	const workspaceID = "00000000-0000-4000-8000-000000000004"
 	const template = "00000000-0000-4000-8000-000000000003"
 	seedWorkspaceLaunch(t, db, template, strings.Repeat("A", 43), now)
+	if dotfilesRepository != "" {
+		if _, err := db.ExecContext(ctx, "UPDATE users SET dotfiles_repository_url=$1 WHERE id='owner'", dotfilesRepository); err != nil {
+			t.Fatal(err)
+		}
+	}
 	journal := operation.NewJournal(db, clock, uuid.NewString)
 	var op operation.Operation
 	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
@@ -244,6 +267,18 @@ func TestGuestPollContract(t *testing.T) {
 		t.Fatalf("poll without a client certificate reached HTTP status %d, want TLS refusal", unauthenticated.StatusCode)
 	}
 	registered := client(tls.Certificate{Certificate: [][]byte{leaf}, PrivateKey: key})
+	transport := registered.Transport
+	outcomeHeader := ""
+	registered.Transport = guestPollTransport(func(r *http.Request) (*http.Response, error) {
+		request := r.Clone(r.Context())
+		if capable {
+			request.Header.Set("ShiftBox-Dotfiles", "1")
+		}
+		if outcomeHeader != "" {
+			request.Header.Set("ShiftBox-Dotfiles-Outcome", outcomeHeader)
+		}
+		return transport.RoundTrip(request)
+	})
 	poll := func(release string, want int, code string) []byte {
 		t.Helper()
 		return postGuestContract(t, registered, pollURL, map[string]any{"protocolVersion": "1", "guestRelease": release}, want, code)
@@ -362,6 +397,13 @@ func TestGuestPollContract(t *testing.T) {
 		first.Operation == nil || first.Operation.ID != op.ID || first.Operation.Command != "ensure-development-container" {
 		t.Fatalf("registered poll returned %s (%v), want generation 1 and the workspace launch dispatch", response, err)
 	}
+	wantPersonal := capable && dotfilesRepository != ""
+	if got := bytes.Contains(response, []byte(`"dotfilesRepository"`)); got != wantPersonal {
+		t.Fatalf("guest poll personal repository argument present = %t, want %t", got, wantPersonal)
+	}
+	if wantPersonal && !bytes.Contains(response, []byte(dotfilesRepository)) {
+		t.Fatal("dispatch omitted the owner's captured repository")
+	}
 	var retried pollView
 	clockOffset.Store(int64(3 * time.Second))
 	if err := json.Unmarshal(poll("current", http.StatusOK, ""), &retried); err != nil {
@@ -429,8 +471,66 @@ func TestGuestPollContract(t *testing.T) {
 	postGuestContract(t, registered, pollURL, input, http.StatusRequestEntityTooLarge, "request.too_large")
 	evidence["containerId"] = strings.Repeat("a", 64)
 	clockOffset.Store(int64(11 * time.Second))
+	const primary = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if wantPersonal {
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		outcomeHeader = primary + "/not-a-result"
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		outcomeHeader = strings.Repeat("b", 64) + "/installed"
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		outcomeHeader = primary + "/installed"
+		input["lastOperationVersion"] = first.Operation.Version + 1
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		input["lastOperationVersion"] = first.Operation.Version
+	} else if capable {
+		outcomeHeader = primary + "/installed"
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		outcomeHeader = ""
+	}
+	// A terminal personal result can arrive alongside a required project failure.
+	// Its container must remain bound across retries without admitting connections.
+	if projectFailed {
+		report["status"], report["problem"] = "failed", "guest.required_setup_failed"
+		evidence["containerId"], evidence["waitForReached"] = "", false
+		for range 2 {
+			postGuestContract(t, registered, pollURL, input, http.StatusOK, "")
+		}
+		var code, admitted, personal string
+		if err := db.QueryRowContext(ctx, `SELECT w.dotfiles_outcome,g.container_id,g.dotfiles_container_id
+			FROM guest_dispatches g JOIN operations o ON o.id=g.operation_id
+			JOIN workspaces w ON w.id=o.workspace_id WHERE g.operation_id=$1`, op.ID).Scan(&code, &admitted, &personal); err != nil {
+			t.Fatal(err)
+		}
+		if code != "installed" || admitted != "" || personal != primary {
+			t.Fatalf("failed project's receipt = %q/%q/%q", code, admitted, personal)
+		}
+		outcomeHeader = ""
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		outcomeHeader = strings.Repeat("b", 64) + "/installed"
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		return
+	}
 	for range 2 {
 		postGuestContract(t, registered, pollURL, input, http.StatusOK, "")
+	}
+	if wantPersonal {
+		outcomeHeader = primary + "/install_failed"
+		postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
+		outcomeHeader = primary + "/installed"
+	}
+	var outcome sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT dotfiles_outcome FROM workspaces WHERE id=$1", workspaceID).Scan(&outcome); err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome := sql.NullString{}
+	if dotfilesRepository != "" {
+		wantOutcome = sql.NullString{String: "unsupported", Valid: true}
+		if capable {
+			wantOutcome.String = "installed"
+		}
+	}
+	if outcome != wantOutcome {
+		t.Fatalf("stored dotfiles outcome = %+v, want %+v", outcome, wantOutcome)
 	}
 	// Only the first authenticated acceptance persists the configuration receipt.
 	performance, err = launchlog.Read(ctx, db, op.ID, clock())
@@ -471,6 +571,7 @@ func TestGuestPollContract(t *testing.T) {
 	report["status"], report["step"] = "running", "devcontainer.wait_for"
 	postGuestContract(t, registered, pollURL, input, http.StatusConflict, "operation.conflict")
 
+	outcomeHeader = ""
 	if _, err := db.ExecContext(ctx, `UPDATE workspaces SET generation=2 WHERE id=$1`, workspaceID); err != nil {
 		t.Fatal(err)
 	}

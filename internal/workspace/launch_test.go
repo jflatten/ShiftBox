@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/provider"
@@ -126,5 +128,75 @@ func TestLaunchSnapshotRejectsUnverifiedInput(t *testing.T) {
 	_, err := AdmitLaunch(context.Background(), nil, nil, LaunchIntent{}, time.Now())
 	if !errors.Is(err, provider.ErrInvalidState) {
 		t.Errorf("empty launch = %v, want invalid state", err)
+	}
+}
+
+// TestLaunchSnapshotsOwnerDotfiles checks that concurrent users of one template
+// get their own launch-time choices and request retries retain the original choice.
+func TestLaunchSnapshotsOwnerDotfiles(t *testing.T) {
+	for _, profile := range []string{"sqlite", "postgres"} {
+		t.Run(profile, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			db := openWorkspaceDatabase(t, profile)
+			seedReservationWorkspaces(t, db)
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback() })
+			if _, err := tx.ExecContext(ctx, `INSERT INTO capacity_budgets
+				(installation_id,cpu_limit,memory_mib_limit,disk_mib_limit,updated_by,updated_at,version)
+				VALUES($1,16,8192,1024,'reservation-owner',$2,1)`, testInstallation, testStamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO users
+				(id,primary_email,role,membership_state,credential_mode,created_by,created_at,updated_at,version)
+				VALUES('dotfiles-member','dotfiles@example.test','member','active','local','setup',$1,$1,1)`, testStamp); err != nil {
+				t.Fatal(err)
+			}
+
+			const first = "https://github.com/dev/dotfiles.git"
+			const second = "https://bitbucket.org/team/settings.git"
+			setPreference := func(owner string, url any) {
+				t.Helper()
+				if _, err := tx.ExecContext(ctx, "UPDATE users SET dotfiles_repository_url=$1 WHERE id=$2", url, owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			journal := operation.NewJournal(db, func() time.Time { return now }, uuid.NewString)
+			admit := func(owner, id string, want sql.NullString) {
+				t.Helper()
+				launch := LaunchIntent{
+					InstallationID: testInstallation, WorkspaceID: id, OwnerID: owner,
+					RequestKey: "dotfiles-request-" + id, TemplateID: "template", TemplateRevision: 1, ArtifactID: "reservation-artifact",
+					RepositoryURL: "https://github.com/example/project", DevcontainerPath: ".devcontainer/devcontainer.json",
+					Allocation: Allocation{CPU: 2, MemoryMiB: 1024, DiskMiB: 40}, NetworkPolicyJSON: `{"mode":"shared"}`, OwnershipMarker: "owned-" + id,
+				}
+				op, err := AdmitLaunch(ctx, tx, journal, launch, now)
+				if err != nil || op.WorkspaceID == nil || *op.WorkspaceID != id {
+					t.Fatalf("AdmitLaunch(%s, %s) = %+v, %v, want operation for %s", owner, id, op, err, id)
+				}
+				var got sql.NullString
+				if err := tx.QueryRowContext(ctx, "SELECT dotfiles_repository_url FROM workspaces WHERE id=$1", id).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if got != want {
+					t.Errorf("AdmitLaunch(%s, %s) dotfiles = %v, want %v", owner, id, got, want)
+				}
+			}
+
+			a, b := sql.NullString{String: first, Valid: true}, sql.NullString{String: second, Valid: true}
+			setPreference("reservation-owner", first)
+			setPreference("dotfiles-member", second)
+			admit("reservation-owner", "first", a)
+			admit("dotfiles-member", "second", b)
+			setPreference("reservation-owner", second)
+			admit("reservation-owner", "first", a)
+			admit("reservation-owner", "changed", b)
+			setPreference("reservation-owner", nil)
+			admit("reservation-owner", "first", a)
+			admit("reservation-owner", "cleared", sql.NullString{})
+		})
 	}
 }

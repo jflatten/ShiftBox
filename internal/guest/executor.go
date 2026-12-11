@@ -17,13 +17,15 @@ type localEvidence struct {
 
 // OperationReport contains bounded evidence for an approved guest command.
 type OperationReport struct {
-	ID         string        `json:"operationId"`
-	Generation int64         `json:"workspaceGeneration"`
-	Status     string        `json:"status"`
-	Step       string        `json:"step"`
-	Attempt    int           `json:"attempt"`
-	Evidence   localEvidence `json:"evidence"`
-	Problem    string        `json:"problem,omitempty"`
+	DotfilesOutcome     string        `json:"-"`
+	DotfilesContainerID string        `json:"-"`
+	ID                  string        `json:"operationId"`
+	Generation          int64         `json:"workspaceGeneration"`
+	Status              string        `json:"status"`
+	Step                string        `json:"step"`
+	Attempt             int           `json:"attempt"`
+	Evidence            localEvidence `json:"evidence"`
+	Problem             string        `json:"problem,omitempty"`
 }
 
 func (j *localJournal) report() OperationReport {
@@ -32,11 +34,15 @@ func (j *localJournal) report() OperationReport {
 		return OperationReport{}
 	}
 	report := OperationReport{
+		DotfilesOutcome: op.DotfilesOutcome, DotfilesContainerID: op.DotfilesContainerID,
 		ID: op.ID, Generation: op.Generation, Status: "running", Attempt: op.Attempt, Problem: op.Problem,
 		Step: "devcontainer.wait_for",
 		Evidence: localEvidence{
 			ContainerID: op.Connection.ID, WaitForReached: op.Connection.ID != "",
 		},
+	}
+	if op.Phase == localDotfilesWait {
+		report.Evidence = localEvidence{}
 	}
 	if op.Phase == localRemaining && !op.IndependentStartup || op.Phase == localSucceeded || op.Phase == localFailed && report.Evidence.WaitForReached {
 		report.Step = "devcontainer.lifecycle"
@@ -123,12 +129,42 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 		if runtime.builtTransport != nil {
 			runtime.builtImage = runtime.builtTransport.forDispatch(dispatch)
 		}
+		var personal *dotfilesWorker
+		if dispatch.DotfilesRepository != "" {
+			runtime.startDotfiles = func(primary string) error {
+				var err error
+				personal, err = j.startPersonalSetup(ctx, runtime, dispatch, primary)
+				return err
+			}
+		}
 		if repairRetry {
 			next.Connection, effectErr = runtime.retryAfterRepair(ctx)
 		} else if rebuild {
 			next.Connection, effectErr = runtime.rebuild(ctx)
 		} else {
 			next.Connection, effectErr = runtime.ensure(ctx)
+		}
+		if personal != nil {
+			if effectErr == nil {
+				// Preserve the project's own milestone across an agent restart, but
+				// withhold its public receipt until the personal attempt has ended.
+				next.Phase = localDotfilesWait
+				if err := j.saveOperation(next); err != nil {
+					personal.cancel()
+					<-personal.done
+					return OperationReport{}, err
+				}
+			} else {
+				personal.cancel()
+			}
+			err := <-personal.done
+			personal.cancel()
+			if err != nil {
+				return OperationReport{}, err
+			}
+			if err := j.finishPersonalSetup(ctx, runtime, &next); err != nil {
+				return OperationReport{}, err
+			}
 		}
 		next.Phase = localWaitReached
 		if effectErr != nil {
@@ -137,6 +173,11 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 				next.Problem = problemIDE
 			}
 		}
+	case localDotfilesWait:
+		if err := j.finishPersonalSetup(ctx, runtime, &next); err != nil {
+			return OperationReport{}, err
+		}
+		next.Phase = localWaitReached
 	case localWaitReached:
 		next.Phase = localRemaining
 		if err := j.saveOperation(next); err != nil {
@@ -165,6 +206,11 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 		}
 		// The CLI records hook markers before executing hooks. Replaying after
 		// interruption could skip a partial hook and certify incorrect readiness.
+		if next.DotfilesRepository != "" && next.Phase == localRequired {
+			if err := j.finishPersonalSetup(ctx, runtime, &next); err != nil {
+				return OperationReport{}, err
+			}
+		}
 		next.Phase, next.Problem = localFailed, problemInterrupted
 	case localSucceeded, localFailed:
 		return j.report(), nil

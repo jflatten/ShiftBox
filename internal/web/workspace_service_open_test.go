@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jflatten/ShiftBox/internal/auth"
+	"github.com/jflatten/ShiftBox/internal/config"
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
 	"github.com/jflatten/ShiftBox/internal/workspace"
@@ -226,4 +227,150 @@ func submitSSHBrowserClick(ctx context.Context, open http.Handler, token, key st
 	w := httptest.NewRecorder()
 	open.ServeHTTP(w, r)
 	return w
+}
+
+// TestDotfilesServiceEntry follows one saved SSH connection and one browser SSH
+// click from first launch through a five-minute dotfiles timeout. IDE and SSH
+// still need independent current route proofs before either may open.
+func TestDotfilesServiceEntry(t *testing.T) {
+	for _, pending := range []string{"dotfiles", "project"} {
+		t.Run(pending, func(t *testing.T) { testDotfilesServiceEntry(t, pending) })
+	}
+}
+
+func testDotfilesServiceEntry(t *testing.T, pending string) {
+	t.Helper()
+	const origin = "https://management.test"
+	db, now, journal := stoppedSSHWorkspace(t)
+	var elapsed atomic.Int64
+	clock := func() time.Time { return now.Add(time.Duration(elapsed.Load())) }
+	owner := issueWorkspaceSSHFixtureCredential(t, db, now, "user", "owner")
+	session := connectionGrantSession(t, db, now, "user", "browser")
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET desired_state='running',dotfiles_repository_url='https://github.com/example/personal';
+ INSERT INTO operations(id,workspace_id,type,generation,requested_by,request_key,status,created_at,version,originating_action)
+ VALUES('initial',$1,'provision',1,'user','first-launch','running',$2,1,'workspace.launch')`, lifecycleWorkspaceID, now.Format(time.RFC3339Nano))
+	setSSHFixtureGate(t, db, lifecycleWorkspaceID, now)
+	// Hold route checks independently so one service cannot admit the other.
+	sshReady, ideReady := make(chan struct{}), make(chan struct{})
+	monitor, refresh := sshMonitorFixture(t, db, nil, now, func(ctx context.Context, _ workspace.ServiceBinding, service string) workspace.ServiceProof {
+		ready := sshReady
+		if service == workspace.ProbeCodeServer {
+			ready = ideReady
+		}
+		select {
+		case <-ready:
+			return workspace.ServiceProof{Available: true}
+		case <-ctx.Done():
+			return workspace.ServiceProof{}
+		}
+	})
+	entered := make(chan struct{}, 4)
+	journal.WorkspaceChanged = func(ctx context.Context, id string) error {
+		err := refresh(ctx, id)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		return err
+	}
+	current := func(want bool) {
+		t.Helper()
+		s, err := workspace.ReadServiceStartup(t.Context(), db, lifecycleWorkspaceID, clock())
+		if err != nil || s.Probeable != want {
+			t.Fatalf("project/dotfiles prerequisite = %+v, %v, want probeable=%t", s, err, want)
+		}
+		if err := refresh(t.Context(), lifecycleWorkspaceID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current(false)
+	hosts, err := config.NewServiceHosts(origin, "{workspace}.ide.test", "{service}--{workspace}.preview.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ide := web.WorkspaceEntryGrantHandler(db, origin, clock, hosts, monitor)
+	checkIDE := func(want int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", origin+"/api/v1/workspaces/"+lifecycleWorkspaceID+"/entry-grants", strings.NewReader(`{"service":"ide"}`))
+		r.SetPathValue("workspaceId", lifecycleWorkspaceID)
+		r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: session})
+		r.Header.Set("Origin", origin)
+		r.Header.Set("X-CSRF-Token", auth.CSRFToken(session))
+		w := httptest.NewRecorder()
+		ide.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("IDE grant = %d %s, want %d", w.Code, w.Body, want)
+		}
+	}
+	checkIDE(403)
+	// A completed personal attempt alone or bound to a replaced primary
+	// cannot open the workspace even with a healthy developer route.
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET dotfiles_outcome='installed'; UPDATE guest_dispatches SET dotfiles_container_id=container_id,container_id=''`)
+	current(false)
+	checkIDE(403)
+	executeLifecycleFixture(t, db, `UPDATE guest_dispatches SET container_id=$1`, strings.Repeat("a", 64))
+	current(false)
+	checkIDE(403)
+	executeLifecycleFixture(t, db, `UPDATE workspaces SET dotfiles_outcome=NULL; UPDATE guest_dispatches SET container_id=dotfiles_container_id,dotfiles_container_id=NULL`)
+	current(false)
+
+	if pending == "project" {
+		executeLifecycleFixture(t, db, `UPDATE workspaces SET dotfiles_outcome='installed'; UPDATE guest_dispatches SET dotfiles_container_id=container_id,container_id=''`)
+		current(false)
+	}
+
+	relay, peer := net.Pipe()
+	defer relay.Close()
+	defer peer.Close()
+	api := web.NewWorkspaceSSHAPI(db, &proxy.Registry{}, journal, func(context.Context, string, int64, string) (net.Conn, string, error) {
+		return relay, "fixture-key", nil
+	}, clock, origin, nil, monitor)
+	server := httptest.NewTLSServer(api)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	socket, _, err := dialWorkspaceSSHFixture(ctx, server, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.CloseNow()
+	expectSSHControl(t, ctx, socket, workspacessh.Progress)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	browser := web.WorkspaceServiceOpenHandler(db, origin, clock, journal, &proxy.Registry{}, hosts, monitor)
+	clicked := make(chan *httptest.ResponseRecorder, 1)
+	go func() { clicked <- submitSSHBrowserClick(ctx, &browser, session, "first-personalized-click") }()
+	select {
+	case <-entered:
+	case w := <-clicked:
+		t.Fatalf("browser returned early: %d %s", w.Code, w.Body)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	elapsed.Store(int64(5 * time.Minute))
+	if pending == "project" {
+		executeLifecycleFixture(t, db, `UPDATE guest_dispatches SET container_id=dotfiles_container_id`)
+	} else {
+		executeLifecycleFixture(t, db, `UPDATE workspaces SET dotfiles_outcome='timed_out'; UPDATE guest_dispatches SET dotfiles_container_id=container_id`)
+	}
+	current(true)
+	checkIDE(403)
+	close(sshReady)
+	expectSSHControl(t, ctx, socket, workspacessh.Ready)
+	select {
+	case w := <-clicked:
+		if w.Code != 204 {
+			t.Fatalf("browser SSH = %d %s", w.Code, w.Body)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	checkIDE(403)
+	close(ideReady)
+	awaitFixtureService(t, monitor, lifecycleWorkspaceID, workspace.ProbeCodeServer)
+	checkIDE(201)
+	assertSSHStartCount(t, db, 0)
 }

@@ -57,3 +57,14 @@ func TestSSHRouteProof(t *testing.T) {
 		})
 	}
 }
+
+// TestDotfilesSSHReadinessRejectsStaleGeneration ensures an old personal
+// setup attempt cannot prove the SSH route for a different workspace generation.
+func TestDotfilesSSHReadinessRejectsStaleGeneration(t *testing.T) {
+	guest := claudessh.New(t, "workspace", "/work/demo")
+	guest.Readiness = true
+	proof := ProbeSSHRoute(t.Context(), guest.Open, "workspace", 2, strings.Repeat("a", 64), "ssh", false)
+	if proof.Available {
+		t.Fatal("SSH proof accepted the previous generation's registration")
+	}
+}

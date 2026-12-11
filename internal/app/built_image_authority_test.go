@@ -113,6 +113,45 @@ func TestBuiltImageAuthority(t *testing.T) {
 		})
 	}
 
+	// The live cache receives a runtime client. Recheck the owner's grant against
+	// the currently installed app even when it changes after cache construction.
+	t.Run("runtime GitHub registration", func(t *testing.T) {
+		tx := begin(t)
+		current := load(t, tx)
+		runtime, install := identity.NewGitHubRuntime(github)
+		cache := &builtImageService{source: runtime}
+		recheck := func() error { return cache.recheck(ctx, tx, contact, current, 4, true) }
+		if err := recheck(); err != nil {
+			t.Errorf("recheck(connected GitHub registration) = %v, want success", err)
+		}
+		install(nil)
+		if err := recheck(); err == nil {
+			t.Error("recheck(removed GitHub registration) succeeded, want denial")
+		}
+		replacement, err := identity.NewGitHub(db, cipher, "replacement-app", "replacement-secret", 2, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		install(replacement)
+		if err := recheck(); err == nil {
+			t.Error("recheck(replacement GitHub app without owner authorization) succeeded, want denial")
+		}
+		install(github)
+		if err := github.RevokeAuthorizationInTx(ctx, tx, current.ownerID); err != nil {
+			t.Fatal(err)
+		}
+		if err := recheck(); err == nil {
+			t.Error("recheck(disconnected GitHub owner) succeeded, want denial")
+		}
+		// Reconnecting the owner to a reinstalled app gives it a new grant.
+		// The earlier cache operation still carries the previous version.
+		builtAuthorityExec(t, ctx, tx, `UPDATE github_authorizations SET state='connected', version=version+1
+			WHERE user_id=$1 AND app_id=$2`, current.ownerID, builtAuthorityApp)
+		if err := recheck(); err == nil {
+			t.Error("recheck(reconnected GitHub owner, previous grant version) succeeded, want denial")
+		}
+	})
+
 	// Disconnecting through the GitHub service revokes the stored source
 	// authorization and leaves the original grant unusable.
 	t.Run("source access revoked", func(t *testing.T) {

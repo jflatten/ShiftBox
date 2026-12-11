@@ -17,6 +17,10 @@ func TestCheckSchemaRejectsIncompleteFoundation(t *testing.T) {
 		sql  string
 	}{
 		{"missing operation authority", "ALTER TABLE operations DROP COLUMN originating_action"},
+		{"missing personal dotfiles preference", "ALTER TABLE users RENAME COLUMN dotfiles_repository_url TO old_dotfiles_url"},
+		{"missing workspace dotfiles snapshot", "ALTER TABLE workspaces RENAME COLUMN dotfiles_repository_url TO old_dotfiles_url"},
+		{"missing dotfiles container binding", "ALTER TABLE guest_dispatches RENAME COLUMN dotfiles_container_id TO old_dotfiles_container_id"},
+		{"missing dotfiles outcome", "ALTER TABLE workspaces RENAME COLUMN dotfiles_outcome TO old_dotfiles_outcome"},
 		{"missing audit table", "DROP TABLE audit_events"},
 		{"missing effective grant view", "DROP VIEW effective_template_launch_grants"},
 		{"missing bootstrap journal link", "ALTER TABLE bootstrap_administrator RENAME COLUMN operation_id TO old_operation_id"},

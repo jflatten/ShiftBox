@@ -84,6 +84,7 @@ func testGuestRepair(t *testing.T, resumed bool) {
 			}
 		},
 	}
+	checkDotfiles := retainDotfilesFixture(t, filepath.Join(state, "operation.json"), state)
 	for _, step := range []struct{ id, command, report string }{
 		{"99999999-0000-4000-8000-000000000001", "enter-repair", "repair.enter"},
 		{"99999999-0000-4000-8000-000000000002", "exit-repair", "repair.exit"},
@@ -120,6 +121,7 @@ func testGuestRepair(t *testing.T, resumed bool) {
 			if err := applyGuestPoll(t.Context(), journal, d, dispatch.Generation, "running", raw); err != nil {
 				t.Fatalf("repair dispatch %q = %v", step.command, err)
 			}
+			checkDotfiles(journal)
 			report := journal.report()
 			if report.Status != "succeeded" || report.Step != step.report || report.Evidence.WaitForReached ||
 				(report.Evidence.ContainerID != "") != (step.command == "enter-repair") {

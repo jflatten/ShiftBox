@@ -204,3 +204,62 @@ func TestGuestCredentialContext(t *testing.T) {
 		checkList(http.StatusForbidden, nil)
 	}
 }
+
+// TestDotfilesCredentialSources restricts the guest to the two recorded URLs,
+// including when the project and the personal clone use different providers.
+func TestDotfilesCredentialSources(t *testing.T) {
+	const github = "https://github.com/owner/tools.git"
+	const bitbucket = "https://bitbucket.org/team/private.git"
+	for _, tc := range []struct {
+		name, project, dotfiles string
+		expected                []string
+		want                    string
+		changeDuringLookup      string
+		status                  int
+	}{
+		{"legacy request", github, bitbucket, nil, github, "", 200},
+		{"explicit project", github, bitbucket, []string{github}, github, "", 200},
+		{"Bitbucket dotfiles", github, bitbucket, []string{"https://bitbucket.org/team/private"}, bitbucket, "", 200},
+		{"GitHub dotfiles", bitbucket, github, []string{"https://github.com/owner/tools"}, github, "", 200},
+		{"unknown repo", github, bitbucket, []string{"https://github.com/owner/other"}, "", "", 403},
+		{"no saved choice", github, "", []string{bitbucket}, "", "", 403},
+		{"extra header", github, bitbucket, []string{github, bitbucket}, "", "", 403},
+		{"empty header", github, bitbucket, []string{""}, "", "", 403},
+		{"new generation", github, bitbucket, []string{bitbucket}, bitbucket, "generation", 403},
+		{"revoked registration", github, bitbucket, []string{bitbucket}, bitbucket, "revoked", 403},
+		{"changed authority", github, bitbucket, []string{bitbucket}, bitbucket, "dotfiles", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contact := guest.Contact{WorkspaceID: "workspace", Generation: 1, DesiredState: "running", OwnerID: "owner", Repository: tc.project, DotfilesRepository: tc.dotfiles}
+			lookup := ""
+			handler := web.GuestGitTokenHandler(func(context.Context, *x509.Certificate, time.Time) (guest.Contact, error) {
+				if tc.changeDuringLookup == "revoked" && lookup != "" {
+					return guest.Contact{}, guest.ErrGuestUnauthorized
+				}
+				return contact, nil
+			}, func(_ context.Context, owner, repo string) (string, error) {
+				if owner != contact.OwnerID {
+					t.Errorf("credential owner = %s, want %s", owner, contact.OwnerID)
+				}
+				lookup = repo
+				switch tc.changeDuringLookup {
+				case "generation":
+					contact.Generation++
+				case "dotfiles":
+					contact.DotfilesRepository = ""
+				}
+				return "fixture-test-token", nil
+			}, time.Now)
+			r := httptest.NewRequest(http.MethodPost, guest.GitAccessTokenPath, nil)
+			r.TLS = &tls.ConnectionState{Version: tls.VersionTLS13, VerifiedChains: [][]*x509.Certificate{{{}}}}
+			for _, repo := range tc.expected {
+				r.Header.Add(guest.GitRepositoryHeader, repo)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status || lookup != tc.want || strings.Contains(w.Body.String(), "fixture-test-token") != (tc.status == 200) {
+				t.Errorf("Git credential response = %d via %q, want %d via %q (token only on success)", w.Code, lookup, tc.status, tc.want)
+			}
+		})
+	}
+}

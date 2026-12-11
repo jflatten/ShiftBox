@@ -15,6 +15,7 @@ const scrollbackLimit = 512 * 1024;
 
 export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
   const [output, setOutput] = useState('');
+  const [dotfiles, setDotfiles] = useState<{ workspaceId: string; text: string }>();
   const [connection, setConnection] = useState<Connection>('connecting');
   const [following, setFollowing] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -26,6 +27,14 @@ export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
     source.addEventListener('open', () => setConnection('live'));
     source.addEventListener('error', () => {
       setConnection(source.readyState === EventSource.CLOSED ? 'disconnected' : 'reconnecting');
+    });
+    source.addEventListener('workspace.dotfiles', (event: MessageEvent<string>) => {
+      try {
+        const result: LogBatch = JSON.parse(event.data);
+        if (typeof result?.text === 'string') setDotfiles({ workspaceId, text: result.text });
+      } catch {
+        // Continue displaying ordinary output if a terminal result is malformed.
+      }
     });
     source.addEventListener('workspace.log', (event: MessageEvent<string>) => {
       try {
@@ -67,6 +76,7 @@ export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
             </Button>
           </Group>
         </Group>
+        {dotfiles?.workspaceId === workspaceId && <Text size="sm" role="status">{dotfiles.text}</Text>}
         <ScrollArea h={420} type="auto" offsetScrollbars viewportRef={viewport}
           viewportProps={{ tabIndex: 0, role: 'region', 'aria-label': 'Dev Container output' }}
           onScrollPositionChange={({ y }) => {

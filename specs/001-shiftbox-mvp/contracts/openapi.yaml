@@ -655,7 +655,7 @@ paths:
           schema: { type: string, pattern: '^[0-9]+$' }
       responses:
         '200':
-          description: Owner-only stream of recent and live Dev Container output. Each workspace.log event carries a JSON object with the output text.
+          description: Owner-only stream of recent and live Dev Container output. A workspace.log event carries console text and a numeric SSE cursor. A workspace.dotfiles event carries the persisted terminal diagnosis as text, independently of that cursor.
           content:
             text/event-stream:
               schema:
@@ -1086,6 +1086,37 @@ paths:
           schema: { const: acknowledged }
       responses:
         '204': { description: Override removed after fallback warning acknowledgment }
+        default: { $ref: '#/components/responses/Error' }
+
+  /account/dotfiles:
+    get:
+      tags: [Git]
+      operationId: getDotfilesPreference
+      summary: Read the current developer's dotfiles preference
+      responses:
+        '200':
+          description: Saved repository for future workspaces
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DotfilesPreference' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Git]
+      operationId: updateDotfilesPreference
+      summary: Save or clear the current developer's dotfiles repository
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DotfilesPreference' }
+      responses:
+        '200':
+          description: Updated preference
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DotfilesPreference' }
         default: { $ref: '#/components/responses/Error' }
 
   /git/authorization:
@@ -2900,6 +2931,13 @@ components:
         explicitEmpty: { type: boolean }
         fallbackScope: { type: [string, 'null'], enum: [user, template, organization, null] }
         updatedAt: { type: string, format: date-time }
+
+    DotfilesPreference:
+      type: object
+      additionalProperties: false
+      required: [repositoryUrl]
+      properties:
+        repositoryUrl: { type: [string, 'null'], format: uri }
 
     GitAuthorizationView:
       type: object
