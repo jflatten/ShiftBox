@@ -70,6 +70,7 @@ func loadWorkspaceSSHKey(path string) (ssh.Signer, error) {
 type workspaceSSHTarget struct {
 	runtime    devContainer
 	id         string
+	configPath string
 	forwarding bool
 }
 
@@ -88,12 +89,11 @@ func (d devContainer) workspaceSSHTarget(ctx context.Context) (workspaceSSHTarge
 	if err != nil {
 		return workspaceSSHTarget{}, errors.New("could not inspect the primary container network")
 	}
-	config, err := d.workspaceSSHConfig()
+	configPath, err := d.workspaceSSHConfig()
 	if err != nil {
 		return workspaceSSHTarget{}, err
 	}
-	d.config = config
-	return workspaceSSHTarget{runtime: d, id: id, forwarding: workspaceSSHForwarding(strings.TrimSpace(string(out)))}, nil
+	return workspaceSSHTarget{runtime: d, id: id, configPath: configPath, forwarding: workspaceSSHForwarding(strings.TrimSpace(string(out)))}, nil
 }
 
 func (d devContainer) workspaceSSHConfig() (string, error) {
@@ -117,10 +117,8 @@ func (d devContainer) workspaceSSHConfig() (string, error) {
 		}
 		config = evidence.Config
 	}
-	if config != "" && !validDevContainerPath(config) {
-		return "", errors.New("invalid workspace SSH checkout configuration")
-	}
-	return config, nil
+	d.config = config
+	return d.configPath()
 }
 
 func workspaceSSHForwarding(mode string) bool {
@@ -131,8 +129,8 @@ func (t workspaceSSHTarget) command(ctx context.Context, terminal string, comman
 	// JSON log format forces terminal mode in the Dev Container CLI even
 	// for piped commands. Text mode keeps the SFTP and forwarding bytes raw.
 	args := t.runtime.commandBase("exec", "/usr/bin/docker", "text")
-	if t.runtime.config != "" {
-		args = append(args, "--config", filepath.Join(t.runtime.workspace, t.runtime.config))
+	if t.configPath != "" {
+		args = append(args, "--config", t.configPath)
 	}
 	args = append(args, "--container-id", t.id)
 	if terminal != "" {

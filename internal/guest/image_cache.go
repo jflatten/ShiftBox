@@ -106,7 +106,15 @@ func (d devContainer) resolveImage(ctx context.Context) (string, error) {
 // literalImage recognizes an explicit image in ordinary JSON. The reference CLI
 // owns discovery, JSONC, substitutions, and all other configuration formats.
 func (d devContainer) literalImage() string {
-	if !filepath.IsAbs(d.workspace) || !validDevContainerPath(d.config) {
+	if !filepath.IsAbs(d.workspace) {
+		return ""
+	}
+	config, err := d.configPath()
+	if err != nil || config == "" {
+		return ""
+	}
+	relative, err := filepath.Rel(d.workspace, config)
+	if err != nil || !validDevContainerPath(relative) {
 		return ""
 	}
 	root, err := os.OpenRoot(d.workspace)
@@ -114,7 +122,7 @@ func (d devContainer) literalImage() string {
 		return ""
 	}
 	defer root.Close()
-	file, err := root.OpenFile(d.config, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(relative, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
 	}

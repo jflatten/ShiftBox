@@ -265,11 +265,12 @@ func (d devContainer) commandWithLogFormat(ctx context.Context, stage, format st
 			"--mount", "type=bind,source="+credentialDirectory+",target="+credentialDirectory,
 			"--mount", "type=bind,source="+credentialDirectory+"/shiftbox-launcher,target=/usr/local/bin/shiftbox")
 	}
-	if d.config != "" {
-		if !validDevContainerPath(d.config) {
-			return nil, errors.New("invalid Dev Container configuration path")
-		}
-		args = append(args, "--config", filepath.Join(d.workspace, d.config))
+	config, err := d.configPath()
+	if err != nil {
+		return nil, err
+	}
+	if config != "" {
+		args = append(args, "--config", config)
 	}
 	output, err := d.runner()(ctx, devContainerCLI, append(args, options...)...)
 	if err != nil {
