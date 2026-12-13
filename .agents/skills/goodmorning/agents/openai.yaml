@@ -1,0 +1,3 @@
+interface:
+  display_name: "Goodmorning"
+  short_description: "Start ShiftBox testing deployments and verify each site"

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Goodnight"
+  short_description: "Pause all ShiftBox testing deployments and keep Tailscale up"
