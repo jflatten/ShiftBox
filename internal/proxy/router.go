@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ func tunnelProxy(open openTunnelStream, workspace string, generation int64, serv
 					return err
 				}
 				if workbench {
-					return instrumentWorkbench(response)
+					return instrumentWorkbench(response, service == "ide" && projectFolderLaunch(r.URL))
 				}
 				return nil
 			},
@@ -92,6 +93,17 @@ func tunnelProxy(open openTunnelStream, workspace string, generation int64, serv
 		}
 		forward.ServeHTTP(w, r)
 	})
+}
+
+// code-server redirects to ?folder=... before serving the workbench. VS Code
+// also accepts workspace files and empty windows, so reject ambiguous targets.
+func projectFolderLaunch(u *url.URL) bool {
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(query["folder"]) != 1 || query.Has("workspace") || query.Has("ew") {
+		return false
+	}
+	folder := query.Get("folder")
+	return folder == "/workspace/project" || folder == "/workspaces/project"
 }
 
 // cancelableUpgrade closes the browser socket when authority for a hijacked

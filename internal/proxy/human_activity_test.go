@@ -31,7 +31,7 @@ func TestInstrumentWorkbench(t *testing.T) {
 		if compressed {
 			response.Header.Set("Content-Encoding", "gzip")
 		}
-		if err := instrumentWorkbench(response); err != nil {
+		if err := instrumentWorkbench(response, false); err != nil {
 			t.Fatal(err)
 		}
 		got, err := io.ReadAll(response.Body)
@@ -47,7 +47,7 @@ func TestInstrumentWorkbench(t *testing.T) {
 func TestInstrumentWorkbenchLeavesOtherResponsesAlone(t *testing.T) {
 	for _, status := range []int{101, 302, 404} {
 		response := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("unchanged"))}
-		if err := instrumentWorkbench(response); err != nil {
+		if err := instrumentWorkbench(response, false); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := io.ReadAll(response.Body)

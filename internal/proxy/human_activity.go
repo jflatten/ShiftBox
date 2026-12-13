@@ -23,7 +23,7 @@ var humanActivityScript string
 // HumanActivityScript returns the input listener without any workspace secrets.
 func HumanActivityScript() string { return humanActivityScript }
 
-func instrumentWorkbench(response *http.Response) error {
+func instrumentWorkbench(response *http.Response, trustProject bool) error {
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(strings.ToLower(response.Header.Get("Content-Type")), "text/html") {
 		return nil
 	}
@@ -48,6 +48,11 @@ func instrumentWorkbench(response *http.Response) error {
 	}
 	if len(body) > maxWorkbenchBytes {
 		return errors.New("workbench document is too large")
+	}
+	// Scope the code-server trust switch to this project window. A server
+	// launch flag would also bypass trust for unrelated folders opened later.
+	if trustProject {
+		body = bytes.Replace(body, []byte(`&quot;enableWorkspaceTrust&quot;:true`), []byte(`&quot;enableWorkspaceTrust&quot;:false`), 1)
 	}
 	// Fold only HTML's ASCII letters. Unicode case folding can change byte
 	// lengths in workspace titles, making an insertion offset corrupt the page.
