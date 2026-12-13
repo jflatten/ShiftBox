@@ -93,7 +93,7 @@ func (h *SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var due *time.Time
-	if principal.User.CredentialMode == "external" && principal.Session.ExternalAuthorizedAt != nil && principal.ExternalAuthInterval > 0 {
+	if principal.Session.AuthMethod == "external" && principal.Session.ExternalAuthorizedAt != nil && principal.ExternalAuthInterval > 0 {
 		value := principal.Session.ExternalAuthorizedAt.Add(principal.ExternalAuthInterval).UTC()
 		due = &value
 	}
@@ -109,6 +109,7 @@ func (h *SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	view := struct {
 		User                       auth.User  `json:"user"`
 		Mode                       string     `json:"mode"`
+		AuthMethod                 string     `json:"authMethod"`
 		CSRFToken                  string     `json:"csrfToken"`
 		Permissions                []string   `json:"permissions"`
 		InstallationState          string     `json:"installationState"`
@@ -116,7 +117,7 @@ func (h *SessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ExternalAuthorizationDueAt *time.Time `json:"externalAuthorizationDueAt"`
 		OrganizationSecretScopeID  string     `json:"organizationSecretScopeId,omitempty"`
 		RecoveryReviewID           string     `json:"recoveryReviewId,omitempty"`
-	}{principal.User, principal.Session.Mode, auth.CSRFToken(token), sessionPermissions(principal, now), principal.InstallationState, principal.Session.ExpiresAt, due, organizationSecretScopeID, reviewID}
+	}{principal.User, principal.Session.Mode, principal.Session.AuthMethod, auth.CSRFToken(token), sessionPermissions(principal, now), principal.InstallationState, principal.Session.ExpiresAt, due, organizationSecretScopeID, reviewID}
 	encoded, err := json.Marshal(view)
 	if err != nil {
 		WriteProblem(w, RequestID(r.Context()), err)

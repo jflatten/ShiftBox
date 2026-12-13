@@ -57,7 +57,7 @@ func TestRecoveryRoutesRequireRecoverySession(t *testing.T) {
 	lookup := func(context.Context, *sql.Tx, string) (auth.Principal, error) {
 		return auth.Principal{
 			User: auth.User{ID: actor, Role: "administrator", MembershipState: "active", CredentialMode: "local"},
-			Session: auth.Session{Mode: mode, UserID: actor, TokenDigest: auth.TokenDigest(token),
+			Session: auth.Session{AuthMethod: "local", Mode: mode, UserID: actor, TokenDigest: auth.TokenDigest(token),
 				CSRFDigest: auth.TokenDigest(auth.CSRFToken(token)), AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)},
 			InstallationState: "recovery", InstallationID: org,
 		}, nil

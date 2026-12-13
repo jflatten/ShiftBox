@@ -31,16 +31,21 @@ func nullableTime(value *time.Time) any {
 // CreateUser normalizes display/login email without using it to link identities.
 func (s *Store) CreateUser(ctx context.Context, tx *sql.Tx, user User, actor string, now time.Time) (User, error) {
 	user.PrimaryEmail = strings.ToLower(strings.TrimSpace(user.PrimaryEmail))
-	address, err := mail.ParseAddress(user.PrimaryEmail)
-	if err != nil || address.Name != "" || address.Address != user.PrimaryEmail {
-		return User{}, errors.New("invalid user email")
+	if user.CredentialMode == "external" && user.IdentityProvider == "" {
+		user.IdentityProvider = "oidc"
+	}
+	if user.PrimaryEmail != "" || user.CredentialMode != "external" || user.IdentityProvider != "microsoft" {
+		address, err := mail.ParseAddress(user.PrimaryEmail)
+		if err != nil || address.Name != "" || address.Address != user.PrimaryEmail {
+			return User{}, errors.New("invalid user email")
+		}
 	}
 	user.Version = 1
 	change := 0
 	if user.MustChangePassword {
 		change = 1
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO users(id,primary_email,display_name,role,membership_state,credential_mode,must_change_password,external_authorized_at,created_by,created_at,updated_at,version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,1)`, user.ID, user.PrimaryEmail, user.DisplayName, user.Role, user.MembershipState, user.CredentialMode, change, nullableTime(user.ExternalAuthorizedAt), actor, authTime(now))
+	_, err := tx.ExecContext(ctx, `INSERT INTO users(id,primary_email,display_name,role,membership_state,credential_mode,must_change_password,external_authorized_at,created_by,created_at,updated_at,version,identity_provider) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,1,$11)`, user.ID, user.PrimaryEmail, user.DisplayName, user.Role, user.MembershipState, user.CredentialMode, change, nullableTime(user.ExternalAuthorizedAt), actor, authTime(now), user.IdentityProvider)
 	return user, err
 }
 
@@ -48,7 +53,7 @@ func (s *Store) CreateUser(ctx context.Context, tx *sql.Tx, user User, actor str
 func (s *Store) User(ctx context.Context, tx *sql.Tx, id string) (User, error) {
 	var user User
 	var external sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT id,primary_email,display_name,role,membership_state,credential_mode,must_change_password,external_authorized_at,version FROM users WHERE id=$1`, id).Scan(&user.ID, &user.PrimaryEmail, &user.DisplayName, &user.Role, &user.MembershipState, &user.CredentialMode, &user.MustChangePassword, &external, &user.Version)
+	err := tx.QueryRowContext(ctx, `SELECT id,primary_email,identity_provider,display_name,role,membership_state,credential_mode,must_change_password,external_authorized_at,version FROM users WHERE id=$1`, id).Scan(&user.ID, &user.PrimaryEmail, &user.IdentityProvider, &user.DisplayName, &user.Role, &user.MembershipState, &user.CredentialMode, &user.MustChangePassword, &external, &user.Version)
 	if err != nil {
 		return User{}, err
 	}
@@ -74,11 +79,20 @@ func (s *Store) BindIdentity(ctx context.Context, tx *sql.Tx, binding IdentityBi
 
 // Identity looks up only the exact upstream tuple, never profile email.
 func (s *Store) Identity(ctx context.Context, tx *sql.Tx, issuer, subject, connector string) (User, error) {
-	var id string
-	if err := tx.QueryRowContext(ctx, `SELECT user_id FROM identity_bindings WHERE issuer=$1 AND subject=$2 AND connector_id=$3`, issuer, subject, connector).Scan(&id); err != nil {
-		return User{}, err
+	user, _, err := s.BoundIdentity(ctx, tx, issuer, subject, connector)
+	return user, err
+}
+
+// BoundIdentity returns the binding that supplies authority to an external session.
+func (s *Store) BoundIdentity(ctx context.Context, tx *sql.Tx, issuer, subject, connector string) (User, string, error) {
+	var userID, bindingID string
+	err := tx.QueryRowContext(ctx, `SELECT user_id,id FROM identity_bindings
+		WHERE issuer=$1 AND subject=$2 AND connector_id=$3`, issuer, subject, connector).Scan(&userID, &bindingID)
+	if err != nil {
+		return User{}, "", err
 	}
-	return s.User(ctx, tx, id)
+	user, err := s.User(ctx, tx, userID)
+	return user, bindingID, err
 }
 
 // SaveSession accepts only digests, keeping replayable credentials out of persistent state.
@@ -89,7 +103,7 @@ func (s *Store) SaveSession(ctx context.Context, tx *sql.Tx, session Session) er
 			return errors.New("session requires SHA-256 credential digests")
 		}
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,token_digest,user_id,mode,csrf_digest,authenticated_at,external_authorized_at,expires_at,revoked_at,revocation_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, session.ID, session.TokenDigest, session.UserID, session.Mode, session.CSRFDigest, authTime(session.AuthenticatedAt), nullableTime(session.ExternalAuthorizedAt), authTime(session.ExpiresAt), nullableTime(session.RevokedAt), session.RevocationReason)
+	_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,token_digest,user_id,mode,csrf_digest,authenticated_at,external_authorized_at,expires_at,revoked_at,revocation_reason,auth_method,binding_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, session.ID, session.TokenDigest, session.UserID, session.Mode, session.CSRFDigest, authTime(session.AuthenticatedAt), nullableTime(session.ExternalAuthorizedAt), authTime(session.ExpiresAt), nullableTime(session.RevokedAt), session.RevocationReason, session.AuthMethod, session.BindingID)
 	return err
 }
 
@@ -98,7 +112,7 @@ func (s *Store) Session(ctx context.Context, tx *sql.Tx, token string) (Session,
 	var session Session
 	var authenticated, expires string
 	var external, revoked, reason sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT id,token_digest,user_id,mode,csrf_digest,authenticated_at,external_authorized_at,expires_at,revoked_at,revocation_reason FROM sessions WHERE token_digest=$1`, TokenDigest(token)).Scan(&session.ID, &session.TokenDigest, &session.UserID, &session.Mode, &session.CSRFDigest, &authenticated, &external, &expires, &revoked, &reason)
+	err := tx.QueryRowContext(ctx, `SELECT id,token_digest,user_id,mode,csrf_digest,authenticated_at,external_authorized_at,expires_at,revoked_at,revocation_reason,auth_method,binding_id FROM sessions WHERE token_digest=$1`, TokenDigest(token)).Scan(&session.ID, &session.TokenDigest, &session.UserID, &session.Mode, &session.CSRFDigest, &authenticated, &external, &expires, &revoked, &reason, &session.AuthMethod, &session.BindingID)
 	if err != nil {
 		return Session{}, err
 	}
@@ -146,24 +160,22 @@ func (s *Store) principal(ctx context.Context, tx *sql.Tx, digest, sessionID str
 	var principal Principal
 	var authenticated, expires string
 	var userExternal, sessionExternal, revoked, reason sql.NullString
-	var interval int64
+	var timeout SessionTimeout
+	var device bool
 	err := tx.QueryRowContext(ctx, `SELECT
- u.id,u.primary_email,u.display_name,u.role,u.membership_state,u.credential_mode,u.must_change_password,u.external_authorized_at,u.version,
- s.id,s.token_digest,s.user_id,s.mode,s.csrf_digest,s.authenticated_at,s.external_authorized_at,s.expires_at,s.revoked_at,s.revocation_reason,
- i.state,i.id,i.external_auth_interval_seconds
+ u.id,u.primary_email,u.identity_provider,u.display_name,u.role,u.membership_state,u.credential_mode,u.must_change_password,u.external_authorized_at,u.version,
+ s.id,s.token_digest,s.user_id,s.mode,s.csrf_digest,s.authenticated_at,s.external_authorized_at,s.expires_at,s.revoked_at,s.revocation_reason,s.auth_method,s.binding_id,
+ i.state,i.id,i.session_timeout_value,i.session_timeout_unit,
+ EXISTS(SELECT 1 FROM helper_devices d WHERE d.session_id=s.id)
  FROM sessions s JOIN users u ON u.id=s.user_id JOIN installations i ON i.singleton=1
  WHERE ($1<>'' AND s.token_digest=$1) OR ($2<>'' AND s.id=$2)`, digest, sessionID).Scan(
-		&principal.User.ID, &principal.User.PrimaryEmail, &principal.User.DisplayName, &principal.User.Role, &principal.User.MembershipState, &principal.User.CredentialMode, &principal.User.MustChangePassword, &userExternal, &principal.User.Version,
-		&principal.Session.ID, &principal.Session.TokenDigest, &principal.Session.UserID, &principal.Session.Mode, &principal.Session.CSRFDigest, &authenticated, &sessionExternal, &expires, &revoked, &reason,
-		&principal.InstallationState, &principal.InstallationID, &interval,
+		&principal.User.ID, &principal.User.PrimaryEmail, &principal.User.IdentityProvider, &principal.User.DisplayName, &principal.User.Role, &principal.User.MembershipState, &principal.User.CredentialMode, &principal.User.MustChangePassword, &userExternal, &principal.User.Version,
+		&principal.Session.ID, &principal.Session.TokenDigest, &principal.Session.UserID, &principal.Session.Mode, &principal.Session.CSRFDigest, &authenticated, &sessionExternal, &expires, &revoked, &reason, &principal.Session.AuthMethod, &principal.Session.BindingID,
+		&principal.InstallationState, &principal.InstallationID, &timeout.Value, &timeout.Unit, &device,
 	)
 	if err != nil {
 		return Principal{}, err
 	}
-	if interval <= 0 || interval > int64((1<<63-1)/time.Second) {
-		return Principal{}, errors.New("invalid external authorization interval")
-	}
-	principal.ExternalAuthInterval = time.Duration(interval) * time.Second
 	principal.Session.AuthenticatedAt, err = time.Parse(time.RFC3339Nano, authenticated)
 	if err != nil {
 		return Principal{}, err
@@ -184,6 +196,19 @@ func (s *Store) principal(ctx context.Context, tx *sql.Tx, digest, sessionID str
 			return Principal{}, err
 		}
 		*field.target = &value
+	}
+	// Browser and derived workspace access end at the expiry fixed at login.
+	// A paired device has its own lifetime, but each upstream proof lasts only
+	// one management session timeout, regardless of device token rotation.
+	if principal.Session.AuthMethod == "external" && principal.Session.ExternalAuthorizedAt != nil {
+		principal.ExternalAuthInterval = principal.Session.ExpiresAt.Sub(*principal.Session.ExternalAuthorizedAt)
+		if device {
+			lifetime, ok := timeout.Duration()
+			if !ok {
+				return Principal{}, errors.New("invalid management session timeout")
+			}
+			principal.ExternalAuthInterval = lifetime
+		}
 	}
 	principal.Session.RevocationReason = reason.String
 	return principal, nil

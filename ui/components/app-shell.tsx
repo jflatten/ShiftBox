@@ -5,11 +5,11 @@ import { usePathname } from 'next/navigation';
 import { ActionIcon, Alert, Anchor, AppShell, Avatar, Burger, Group, Image, Menu, NavLink, Stack, Text, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { APIProblemView } from './api-problem';
-import { ExternalReauthorization } from '../features/session/external-reauthorization';
+import { AutomaticRenewal } from '../features/session/external-reauthorization';
 import { useAuthorizationExpired } from '../lib/use-authorization-expired';
 import { readProblem } from '../lib/api-problem';
 import { NoticeToast } from '../features/notices/notice-toast';
-import { openLogin, returnToLoginOnSessionLoss } from '../lib/login-navigation';
+import { openLogin } from '../lib/login-navigation';
 
 export interface ShellSession {
   user?: { id?: string; displayName?: string | null; primaryEmail?: string };
@@ -18,6 +18,8 @@ export interface ShellSession {
   installationState: string;
   permissions: string[];
   csrfToken?: string;
+  authMethod?: string;
+  expiresAt?: string;
   externalAuthorizationDueAt?: string | null;
 }
 
@@ -38,10 +40,9 @@ export function ShiftBoxShell({ session, alerts, error, children, showNoticeToas
   const pathname = usePathname();
   const at = (href: string) => pathname === href || pathname === href.slice(0, -1) || pathname?.startsWith(href);
   const permitted = (action: string) => session?.permissions.includes(action);
-  const canRenew = permitted('session.external_reauthorize') && !!session?.csrfToken;
-  const deadline = Date.parse(session?.externalAuthorizationDueAt ?? '');
+  const deadline = Date.parse(session?.expiresAt ?? '');
   const expired = useAuthorizationExpired(deadline);
-  const renewalRequired = canRenew && (expired || !Number.isFinite(deadline));
+  const renewalRequired = session?.authMethod === 'external' && expired;
   const normal = !signedOut && session?.mode === 'normal' && session.installationState === 'active' && !renewalRequired;
   const account = normal ||
     (!signedOut && !renewalRequired && session?.installationState === 'active' && permitted('session.change_password'));
@@ -138,9 +139,8 @@ export function ShiftBoxShell({ session, alerts, error, children, showNoticeToas
             {error !== undefined ? <APIProblemView error={error} /> : null}
             {signOutError !== undefined ? <APIProblemView error={signOutError} /> : null}
             {alerts.map(alert => <Alert key={alert.id} title={alert.title} color={alert.color ?? 'red'}>{alert.detail}</Alert>)}
-            {!signedOut && canRenew && session?.csrfToken ? (
-              <ExternalReauthorization key={session.csrfToken} csrfToken={session.csrfToken}
-                dueAt={session.externalAuthorizationDueAt} expired={!!renewalRequired} />
+            {!signedOut && renewalRequired ? (
+              <AutomaticRenewal key={deadline} deadline={deadline} />
             ) : null}
           </Stack>
           {!signedOut && !renewalRequired ? children : null}
@@ -169,7 +169,7 @@ function SignOut({ csrfToken, onSignedOut, onError, pending, setPending }: {
       const cancelling = client.cancelQueries();
       client.removeQueries({ predicate: query => query.queryKey[0] !== 'session' });
       client.setQueryData(['session'], null);
-      if (response.status !== 401 || !returnToLoginOnSessionLoss()) openLogin();
+      openLogin();
       await cancelling;
     } catch (error) {
       onError(error);

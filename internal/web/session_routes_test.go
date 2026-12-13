@@ -16,6 +16,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/testutil/linkedsession"
 	"github.com/jflatten/ShiftBox/internal/web"
 	_ "modernc.org/sqlite"
 )
@@ -315,6 +316,36 @@ func TestSessionCookieRejectsInvalidOutput(t *testing.T) {
 		response := httptest.NewRecorder()
 		if err := web.SetSessionCookie(response, token, time.Now().Add(time.Hour)); err == nil || response.Header().Get("Set-Cookie") != "" {
 			t.Error("SetSessionCookie(invalid token) emitted a credential, want error and no header")
+		}
+	}
+}
+
+// TestLinkedSessionView projects the actual sign-in method, renewal deadline, and corresponding local-only actions.
+func TestLinkedSessionView(t *testing.T) {
+	f := linkedsession.New(t)
+	h := web.NewSessionHandler(f.DB, "https://management.test", &proxy.Registry{}, func() time.Time { return f.Now })
+	for _, tc := range []struct{ token, method string }{{f.LocalToken, "local"}, {f.ExternalToken, "external"}} {
+		req := httptest.NewRequest(http.MethodGet, h.Origin+"/api/v1/session", nil)
+		req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: tc.token})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var view struct {
+			AuthMethod                 string
+			ExternalAuthorizationDueAt *time.Time
+			Permissions                []string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || view.AuthMethod != tc.method || slices.Contains(view.Permissions, "session.change_password") != (tc.method == "local") {
+			t.Errorf("GET session (%s) status/method/change password = %d/%q/%t", tc.method, w.Code, view.AuthMethod, slices.Contains(view.Permissions, "session.change_password"))
+		}
+		if tc.method == "external" {
+			if view.ExternalAuthorizationDueAt == nil || !view.ExternalAuthorizationDueAt.Equal(f.External.ExpiresAt) {
+				t.Errorf("GET external session deadline = %v, want %v", view.ExternalAuthorizationDueAt, f.External.ExpiresAt)
+			}
+		} else if view.ExternalAuthorizationDueAt != nil {
+			t.Errorf("GET local session deadline = %v, want nil", view.ExternalAuthorizationDueAt)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import { APIProblemView } from '../../components/api-problem';
 import { RecipientSelect } from '../../components/recipient-select';
 import { readControllerJSON, readProblem } from '../../lib/api-problem';
 import type { components } from '../../lib/api-types';
+import { accountLabel as identityLabel } from '../../lib/identity-label';
 import { useSession } from '../../lib/use-session';
 import { SignInChoices } from '../session/sign-in';
 import { usePeople, type Person } from './use-people';
@@ -17,7 +18,7 @@ type GroupAction = { type: 'create' } | { type: 'edit' | 'delete'; group: UserGr
 const groupsPath = '/api/v1/admin/groups';
 
 function accountLabel(person: Person) {
-  return person.displayName ? `${person.displayName} (${person.primaryEmail})` : person.primaryEmail;
+  return person.displayName && person.primaryEmail ? `${person.displayName} (${person.primaryEmail})` : identityLabel(person);
 }
 
 export function Groups() {

@@ -98,7 +98,7 @@ func TestReviewRecoveryRequiresOwnershipProof(t *testing.T) {
 	}
 	principal := auth.Principal{
 		User:              auth.User{ID: recoveryActor, Role: "administrator", MembershipState: "active", CredentialMode: "local"},
-		Session:           auth.Session{UserID: recoveryActor, Mode: "recovery_review", ExpiresAt: now.AddDate(0, 0, 1)},
+		Session:           auth.Session{AuthMethod: "local", UserID: recoveryActor, Mode: "recovery_review", ExpiresAt: now.AddDate(0, 0, 1)},
 		InstallationState: "recovery", RecoveryReady: true,
 	}
 	for _, action := range []string{"workspace.start", "workspace.connect_owner", "workspace.delete", "user.create"} {

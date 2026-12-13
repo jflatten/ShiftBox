@@ -45,5 +45,5 @@ func NewSession(id, userID, mode string, now time.Time, lifetime time.Duration) 
 		return Session{}, "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(secret)
-	return Session{ID: id, UserID: userID, Mode: mode, TokenDigest: TokenDigest(token), CSRFDigest: TokenDigest(CSRFToken(token)), AuthenticatedAt: now.UTC(), ExpiresAt: now.Add(lifetime).UTC()}, token, nil
+	return Session{ID: id, UserID: userID, Mode: mode, AuthMethod: "local", TokenDigest: TokenDigest(token), CSRFDigest: TokenDigest(CSRFToken(token)), AuthenticatedAt: now.UTC(), ExpiresAt: now.Add(lifetime).UTC()}, token, nil
 }

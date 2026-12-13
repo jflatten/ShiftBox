@@ -10,7 +10,7 @@ import (
 
 // The caller holds the installation lock through the policy and revocation commit.
 func revokePasswordOnlyLocalSessions(ctx context.Context, tx *sql.Tx, now time.Time) ([]string, error) {
-	const affected = "revoked_at IS NULL AND local_totp_verified=0 AND user_id IN (SELECT id FROM users WHERE credential_mode='local')"
+	const affected = "revoked_at IS NULL AND local_totp_verified=0 AND auth_method='local'"
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, "UPDATE origin_grants SET revoked_at=$1 WHERE revoked_at IS NULL AND session_id IN (SELECT id FROM sessions WHERE "+affected+")", stamp); err != nil {
 		return nil, err

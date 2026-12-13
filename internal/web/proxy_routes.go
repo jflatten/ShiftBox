@@ -213,7 +213,7 @@ func authorizeService(ctx context.Context, tx *sql.Tx, authority proxy.OriginAut
 		return time.Time{}, proxy.ErrOriginGrant
 	}
 	deadline := principal.Session.ExpiresAt
-	if principal.User.CredentialMode == "external" {
+	if principal.Session.AuthMethod == "external" {
 		if external := principal.Session.ExternalAuthorizedAt.Add(principal.ExternalAuthInterval); external.Before(deadline) {
 			deadline = external
 		}

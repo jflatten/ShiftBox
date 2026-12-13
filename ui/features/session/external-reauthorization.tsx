@@ -1,68 +1,42 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Stack, Stepper, Text } from '@mantine/core';
-import { APIProblemView } from '../../components/api-problem';
-import { readProblem } from '../../lib/api-problem';
-import { readAuthorizationLink } from '../../lib/authorization-link';
+import { useEffect } from 'react';
+import { Text } from '@mantine/core';
+import { followRenewal, openLogin } from '../../lib/login-navigation';
 
-import { useAuthorizationExpired } from '../../lib/use-authorization-expired';
+const attemptKey = 'shiftbox.externalRenewal';
 
-export function ExternalReauthorization({ csrfToken, dueAt, expired }: {
-  csrfToken: string;
-  dueAt?: string | null;
-  expired: boolean;
-}) {
-  const [link, setLink] = useState<ReturnType<typeof readAuthorizationLink>>();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<unknown>();
-  const [invalidLink, setInvalidLink] = useState(false);
-  const next = useRef<HTMLAnchorElement>(null);
-  const linkExpired = useAuthorizationExpired(link?.expiresAt ?? NaN);
-  const ready = link !== undefined && !linkExpired;
-  useEffect(() => { if (ready) next.current?.focus(); }, [ready]);
-
-  async function renew() {
-    if (pending) return;
-    setPending(true);
-    setError(undefined);
-    setLink(undefined);
-    setInvalidLink(false);
-    try {
-      const response = await fetch('/api/v1/session/external-reauthorization', {
-        method: 'POST', headers: { 'X-CSRF-Token': csrfToken }, cache: 'no-store',
-      });
-      if (!response.ok) throw await readProblem(response);
-      const result = readAuthorizationLink(await response.json(), window.location.origin, '/dex/auth');
-      if (!result) {
-        setInvalidLink(true);
+// A hidden tab must not overwrite another tab's browser-bound Dex attempt.
+export function AutomaticRenewal({ deadline }: { deadline: number }) {
+  useEffect(() => {
+    let disposed = false;
+    let timer: number | undefined;
+    function start() {
+      if (disposed || document.visibilityState !== 'visible') return;
+      window.clearTimeout(timer);
+      try {
+        const [previous, started] = (localStorage.getItem(attemptKey) ?? '').split(':').map(Number);
+        if (previous === deadline || Date.now() - started < 30000) {
+          // The session query refreshes on successful sign-in in another tab.
+          timer = window.setTimeout(() => openLogin('session-expired'), 30000);
+          return;
+        }
+        localStorage.setItem(attemptKey, deadline + ':' + Date.now());
+      } catch {
+        openLogin('session-expired');
         return;
       }
-      setLink(result);
-    } catch (error) {
-      setError(error);
-    } finally {
-      setPending(false);
+      followRenewal('/auth/external?resume=1&return=' + encodeURIComponent(location.pathname));
     }
-  }
-
-  const due = Date.parse(dueAt ?? '');
-  return (
-    <Alert title={expired ? 'Organizational authorization expired' : 'Organizational authorization'} color={expired ? 'yellow' : 'violet'}>
-      <Stack gap="sm" align="flex-start">
-        {Number.isFinite(due) ? (
-          <Text size="sm">Due <time dateTime={dueAt ?? undefined}>{new Date(due).toLocaleString()}</time></Text>
-        ) : null}
-        <Stepper active={ready ? 1 : 0} size="xs" allowNextStepsSelect={false}>
-          <Stepper.Step label="Request renewal" allowStepSelect={false} loading={pending} />
-          <Stepper.Step label="Authorize with your organization" allowStepSelect={false} />
-        </Stepper>
-        {error !== undefined ? <APIProblemView error={error} /> : null}
-        {invalidLink || linkExpired ? <Text role="alert" size="sm">The authorization link is unavailable. Try again.</Text> : null}
-        {ready ? (
-          <Button component="a" href={link.href} ref={next}>Continue to organization</Button>
-        ) : (
-          <Button onClick={() => void renew()} loading={pending}>Renew authorization</Button>
-        )}
-      </Stack>
-    </Alert>
-  );
+    function check() {
+      if (navigator.locks) void navigator.locks.request(attemptKey, start);
+      else start();
+    }
+    void Promise.resolve().then(check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [deadline]);
+  return <Text role="status">Signing in…</Text>;
 }

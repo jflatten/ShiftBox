@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jflatten/ShiftBox/internal/audit"
@@ -41,29 +42,30 @@ func issueExternalSession(
 		if err := checkVerifiedConnector(ctx, tx, verified); err != nil {
 			return err
 		}
-		var interval int64
-		if err := tx.QueryRowContext(ctx, "SELECT external_auth_interval_seconds FROM installations WHERE id=$1 AND state='active'", installation).Scan(&interval); err != nil {
+		// The broker proof must belong to this short-lived login attempt.
+		// Subsequent access is governed by the issued session expiry.
+		var active bool
+		if err := tx.QueryRowContext(ctx, "SELECT state='active' FROM installations WHERE id=$1", installation).Scan(&active); err != nil {
 			return err
 		}
-		user, err := store.Identity(ctx, tx, verified.Issuer, verified.Subject, verified.ConnectorID)
+		if !active || !now.Before(verified.AuthorizedAt.Add(externalAttemptMaxAge)) {
+			return identity.ErrInvalidIdentity
+		}
+		user, bindingID, err := store.BoundIdentity(ctx, tx, verified.Issuer, verified.Subject, verified.ConnectorID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			pending = true
 			return requestExternalMembership(ctx, tx, store, verified, now, newID)
 		case err != nil:
 			return err
-		case user.CredentialMode != "external":
-			return identity.ErrInvalidIdentity
 		case user.MembershipState == "pending":
 			pending = true
 			return nil
 		case user.MembershipState != "active":
 			return identity.ErrInvalidIdentity
 		}
-		if interval <= 0 || interval > int64((1<<63-1)/time.Second) || !now.Before(verified.AuthorizedAt.Add(time.Duration(interval)*time.Second)) {
-			return identity.ErrInvalidIdentity
-		}
-		session, token, err = saveExternalSession(ctx, tx, store, installation, user.ID, newID(), verified.AuthorizedAt, now)
+
+		session, token, err = saveExternalSession(ctx, tx, store, installation, user.ID, bindingID, newID(), verified.AuthorizedAt, now)
 		return err
 	})
 	if err != nil {
@@ -101,14 +103,16 @@ func reauthorizeExternalSession(
 		if err != nil {
 			return err
 		}
-		if !auth.Authorize(principal, "session.external_reauthorize", auth.Resource{}, nil, now).Allowed ||
+		// Expiry ends the old session. Never grant access from that session:
+		// require fresh upstream proof and recheck membership, revocation and binding.
+		if !canResumeSSO(principal, now) ||
 			verified.AuthorizedAt.IsZero() || verified.AuthorizedAt.After(now) ||
-			!now.Before(verified.AuthorizedAt.Add(principal.ExternalAuthInterval)) ||
+			!now.Before(verified.AuthorizedAt.Add(externalAttemptMaxAge)) ||
 			(principal.Session.ExternalAuthorizedAt != nil && !verified.AuthorizedAt.After(*principal.Session.ExternalAuthorizedAt)) {
 			return identity.ErrInvalidIdentity
 		}
-		user, err := store.Identity(ctx, tx, verified.Issuer, verified.Subject, verified.ConnectorID)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && user.ID != principal.User.ID) {
+		user, bindingID, err := store.BoundIdentity(ctx, tx, verified.Issuer, verified.Subject, verified.ConnectorID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (user.ID != principal.User.ID || bindingID != principal.Session.BindingID)) {
 			return identity.ErrInvalidIdentity
 		}
 		if err != nil {
@@ -121,7 +125,7 @@ func reauthorizeExternalSession(
 			now.UTC().Format(time.RFC3339Nano), sessionID); err != nil {
 			return err
 		}
-		session, token, err = saveExternalSession(ctx, tx, store, principal.InstallationID, user.ID, newID(), verified.AuthorizedAt, now)
+		session, token, err = saveExternalSession(ctx, tx, store, principal.InstallationID, user.ID, bindingID, newID(), verified.AuthorizedAt, now)
 		if err != nil {
 			return err
 		}
@@ -145,11 +149,19 @@ func lockExternalSessionWrite(ctx context.Context, tx *sql.Tx) error {
 
 // checkVerifiedConnector fences a callback that crossed a connector change.
 func checkVerifiedConnector(ctx context.Context, tx *sql.Tx, verified identity.VerifiedIdentity) error {
+	kind := verified.Kind
+	if kind == "" {
+		kind = "oidc"
+	}
+	if verified.Subject == "" || verified.DexConnectorID == "" ||
+		(kind != "microsoft" && (!verified.EmailVerified || strings.TrimSpace(verified.Email) == "")) {
+		return identity.ErrInvalidIdentity
+	}
 	var active bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM external_connector c
 		JOIN installations i ON c.installation_id=i.id WHERE i.singleton=1
-		AND c.issuer=$1 AND c.connector_id=$2 AND c.dex_id=$3)`,
-		verified.Issuer, verified.ConnectorID, verified.DexConnectorID).Scan(&active)
+		AND c.issuer=$1 AND c.connector_id=$2 AND c.dex_id=$3 AND c.kind=$4)`,
+		verified.Issuer, verified.ConnectorID, verified.DexConnectorID, kind).Scan(&active)
 	if err != nil {
 		return err
 	}
@@ -159,7 +171,7 @@ func checkVerifiedConnector(ctx context.Context, tx *sql.Tx, verified identity.V
 	return nil
 }
 
-func saveExternalSession(ctx context.Context, tx *sql.Tx, store *auth.Store, installation, userID, sessionID string, authorizedAt, now time.Time) (auth.Session, string, error) {
+func saveExternalSession(ctx context.Context, tx *sql.Tx, store *auth.Store, installation, userID, bindingID, sessionID string, authorizedAt, now time.Time) (auth.Session, string, error) {
 	lifetime, err := managementSessionLifetime(ctx, tx, installation)
 	if err != nil {
 		return auth.Session{}, "", err
@@ -168,13 +180,19 @@ func saveExternalSession(ctx context.Context, tx *sql.Tx, store *auth.Store, ins
 	if err != nil {
 		return auth.Session{}, "", err
 	}
+	session.AuthMethod = "external"
+	session.BindingID = bindingID
 	session.ExternalAuthorizedAt = &authorizedAt
 	if err := store.SaveSession(ctx, tx, session); err != nil {
 		return auth.Session{}, "", err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE users SET external_authorized_at=$1
-		WHERE id=$2 AND (external_authorized_at IS NULL OR external_authorized_at < $1)`,
-		authorizedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), userID)
+	// A successful upstream login resumes devices approved through that exact identity.
+	// Other browser sessions retain their own independent authorization deadlines.
+	_, err = tx.ExecContext(ctx, `UPDATE sessions SET external_authorized_at=$1
+		WHERE user_id=$2 AND binding_id=$3 AND auth_method='external' AND revoked_at IS NULL
+		AND id IN (SELECT session_id FROM helper_devices)
+		AND (external_authorized_at IS NULL OR external_authorized_at<$1)`,
+		authorizedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), userID, bindingID)
 	return session, token, err
 }
 
@@ -186,11 +204,11 @@ func requestExternalMembership(
 	now time.Time,
 	newID func() string,
 ) error {
-	if !verified.EmailVerified {
+	if verified.Kind != "microsoft" && !verified.EmailVerified {
 		return identity.ErrInvalidIdentity
 	}
 	id := newID()
-	user := auth.User{ID: id, PrimaryEmail: verified.Email, Role: "member", MembershipState: "pending", CredentialMode: "external"}
+	user := auth.User{ID: id, IdentityProvider: verified.Kind, PrimaryEmail: verified.Email, Role: "member", MembershipState: "pending", CredentialMode: "external"}
 	if verified.Name != "" {
 		user.DisplayName = &verified.Name
 	}
@@ -205,4 +223,13 @@ func requestExternalMembership(
 	_, err = audit.Append(ctx, tx, audit.Event{OccurredAt: now, ActorType: "user", ActorID: id,
 		Action: "user.request_membership", ResourceType: "user", ResourceID: id, Outcome: "pending", ReasonCode: "verified_external_identity"})
 	return err
+}
+
+// An expired session identifies the expected account only. It cannot authorize a request.
+func canResumeSSO(p auth.Principal, now time.Time) bool {
+	s := p.Session
+	return s.AuthMethod == "external" && s.Mode == "normal" && s.BindingID != "" && s.RevokedAt == nil &&
+		!s.AuthenticatedAt.After(now) && s.ExternalAuthorizedAt != nil && s.UserID == p.User.ID &&
+		p.User.MembershipState == "active" && !p.User.MustChangePassword &&
+		(p.User.Role == "administrator" || p.User.Role == "member") && p.InstallationState == "active"
 }

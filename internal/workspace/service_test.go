@@ -105,7 +105,7 @@ func TestWorkspaceLaunchKeepsPinnedOwnerAndSettings(t *testing.T) {
 	} {
 		principal := auth.Principal{
 			User:              auth.User{ID: actor.id, Role: actor.role, MembershipState: "active", CredentialMode: "local"},
-			Session:           auth.Session{UserID: actor.id, Mode: "normal", AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)},
+			Session:           auth.Session{AuthMethod: "local", UserID: actor.id, Mode: "normal", AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)},
 			InstallationState: "active",
 		}
 		var grants []auth.ResourceGrant

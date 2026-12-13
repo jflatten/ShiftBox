@@ -565,3 +565,37 @@ func TestDexTOTPClientRequiresOnlyLocalAuthenticator(t *testing.T) {
 		t.Fatal("native TOTP must apply only to the dedicated local client")
 	}
 }
+
+// TestExternalClaimEligibility applies provider eligibility to every signed
+// response, including returning users whose address is no longer verified.
+func TestExternalClaimEligibility(t *testing.T) {
+	provider, key, issuer := oidcFixture(t)
+	start := time.Now().Add(-time.Second).Truncate(time.Second)
+	for _, tc := range []struct {
+		kind, email       string
+		verified, allowed bool
+	}{
+		{"oidc", "user@example.org", true, true},
+		{"oidc", "user@example.org", false, false},
+		{"oidc", "", true, false},
+		{"google", "user@example.org", false, false},
+		{"google", "user@example.org", true, true},
+		{"microsoft", "", false, true},
+		{"", "user@example.org", false, false},
+	} {
+		connector := identity.ConnectorIdentity{Kind: tc.kind, ID: "company", Issuer: "https://company.example"}
+		raw := signedIdentityToken(t, key, issuer, func(c map[string]any) {
+			c["auth_time"], c["email"], c["email_verified"], c["name"] = start.Unix(), tc.email, tc.verified, "Member"
+		})
+		got, err := provider.VerifyExternal(t.Context(), raw, "login-nonce", connector, start)
+		if !tc.allowed {
+			if !errors.Is(err, identity.ErrInvalidIdentity) {
+				t.Errorf("VerifyExternal(%+v) = %v, want denial", tc, err)
+			}
+			continue
+		}
+		if err != nil || got.Kind != tc.kind || got.Email != tc.email || got.EmailVerified != tc.verified || got.Name != "Member" || got.Subject != "stable-upstream-subject" {
+			t.Errorf("VerifyExternal(%+v) = %+v, %v", tc, got, err)
+		}
+	}
+}

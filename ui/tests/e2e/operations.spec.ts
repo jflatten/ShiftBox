@@ -58,6 +58,7 @@ test.describe('operations with a fixture controller', () => {
       return route.fulfill({ status: 404, json: {} });
     });
     await page.goto('/infrastructure/');
+    await page.getByRole('tab', { name: 'Maintenance' }).click();
     await page.getByRole('button', { name: 'View progress' }).click();
     await expect(page.getByText('Waiting for safe workspace updates to finish.')).toBeVisible();
     const waiting = page.getByText('Waiting — Update retained workspaces', { exact: true });
@@ -412,13 +413,13 @@ async function requestLivePreviewEntry(page: Page, entryURL: string, origin: str
 
 async function signInForOperations(page: Page, management: string, account: OperationsAccount, role: string) {
   await page.goto(new URL('/auth/login', management).href);
-  await expect(page.getByRole('heading', { name: 'Log in to ShiftBox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await page.getByLabel('Email', { exact: true }).fill(account.email);
   const password = page.getByLabel('Password', { exact: true });
   await expect(password).toBeEditable();
   await password.focus();
   await page.keyboard.insertText(account.password);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(url => !url.pathname.startsWith('/dex/'));
   const sessionURL = new URL('/api/v1/session', management).href;
   await expect.poll(async () => (await page.request.get(sessionURL)).status()).toBe(200);

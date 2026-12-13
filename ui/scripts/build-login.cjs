@@ -4,13 +4,13 @@ const { copyFileSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { createElement: h } = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { Alert, Anchor, Button, ColorSchemeScript, Container, Group, Image, MantineProvider, PasswordInput, Stack, Text, TextInput, Title, createTheme, mantineHtmlProps } = require('@mantine/core');
+const { Alert, Anchor, Button, ColorSchemeScript, Container, Divider, Group, Image, MantineProvider, PasswordInput, Stack, Text, TextInput, Title, createTheme, mantineHtmlProps } = require('@mantine/core');
 const brandColors = require('../lib/brand-colors.json');
 
 const root = join(__dirname, '../out/dex/frontend');
 const templateDir = join(root, 'templates');
 const themeDir = join(root, 'themes/light');
-const theme = createTheme({ primaryColor: 'violet', defaultRadius: 'sm', fontFamily: 'system-ui, sans-serif' });
+const theme = createTheme({ primaryColor: 'violet', defaultRadius: 'md', fontFamily: 'system-ui, sans-serif' });
 const asset = '/dex/theme/';
 
 function page(children, title = 'Log in to ShiftBox') {
@@ -29,11 +29,12 @@ function page(children, title = 'Log in to ShiftBox') {
       ),
       h('body', null,
         h(MantineProvider, { theme, defaultColorScheme: 'auto' },
-          h('header', null,
-            h(Image, { className: 'brand-light', src: asset + 'shiftbox-logo-light.svg', alt: 'ShiftBox', w: 160, h: 40, fit: 'contain' }),
-            h(Image, { className: 'brand-dark', src: asset + 'shiftbox-logo-dark.svg', alt: 'ShiftBox', w: 160, h: 40, fit: 'contain' }),
-          ),
-          h(Container, { component: 'main', size: 448, className: 'login' }, children),
+          h(Container, { component: 'main', size: 432, className: 'login', style: { '--shiftbox-violet': brandColors.violet } },
+            h('header', null,
+              h(Image, { className: 'brand-light', src: asset + 'shiftbox-logo-light.svg', alt: 'ShiftBox', w: 160, h: 40, fit: 'contain' }),
+              h(Image, { className: 'brand-dark', src: asset + 'shiftbox-logo-dark.svg', alt: 'ShiftBox', w: 160, h: 40, fit: 'contain' }),
+            ),
+            children),
         ),
         h('script', { src: asset + 'login.js', defer: true }),
       ),
@@ -42,16 +43,20 @@ function page(children, title = 'Log in to ShiftBox') {
 }
 
 const login = page(h(Stack, { gap: 24 },
-  h(Title, { order: 1, fw: 400 }, 'Log in to ShiftBox'),
+  h(Title, { order: 1, fw: 700 }, 'Sign in'),
   h(Alert, { id: 'session-expired', className: 'session-notice', color: 'yellow' }, 'Your session expired. Log in again to continue.'),
+  h(Alert, { id: 'organization-login', className: 'session-notice', color: 'blue', title: 'Sign in again' },
+    'Your organization requires you to sign in again to continue using ShiftBox.'),
+  h(Alert, { id: 'organization-denied', className: 'session-notice', color: 'red', title: 'Access denied' },
+    'Your organization could not authorize this account. Try another account or contact your administrator.'),
   h(Alert, { id: 'session-ended', className: 'session-notice', color: 'yellow' }, 'Your session ended. Log in again to continue.'),
   h(Alert, { id: 'sign-in-retry', className: 'session-notice', color: 'yellow' }, 'We couldn’t complete your login. Please try again.'),
   h('form', { method: 'post', action: '/SHIFTBOX_POST_URL' },
     h(Stack, { gap: 16 },
-      h(TextInput, { id: 'login', label: 'Email', name: 'login', type: 'email', autoComplete: 'username', autoCapitalize: 'none', spellCheck: false, required: true, withAsterisk: false, autoFocus: true, defaultValue: 'SHIFTBOX_EMAIL' }),
-      h(PasswordInput, { id: 'password', label: 'Password', name: 'password', autoComplete: 'current-password', required: true, withAsterisk: false, visibilityToggleFocusable: true, visibilityToggleButtonProps: { id: 'password-visibility', 'aria-label': 'Show password', 'aria-controls': 'password', 'aria-pressed': false } }),
+      h(TextInput, { id: 'login', size: 'md', label: 'Email', name: 'login', type: 'email', autoComplete: 'username', autoCapitalize: 'none', spellCheck: false, required: true, withAsterisk: false, autoFocus: true, defaultValue: 'SHIFTBOX_EMAIL' }),
+      h(PasswordInput, { id: 'password', size: 'md', label: 'Password', name: 'password', autoComplete: 'current-password', required: true, withAsterisk: false, visibilityToggleFocusable: true, visibilityToggleButtonProps: { id: 'password-visibility', 'aria-label': 'Show password', 'aria-controls': 'password', 'aria-pressed': false } }),
       'SHIFTBOX_ERROR',
-      h(Group, null, h(Button, { type: 'submit', size: 'md' }, 'Log in')),
+      h(Button, { type: 'submit', fullWidth: true, size: 'md' }, 'Sign in'),
     ),
   ),
   'SHIFTBOX_LOGIN_OPTIONS',
@@ -60,8 +65,14 @@ const error = renderToStaticMarkup(h(MantineProvider, { env: 'test' },
   h(Alert, { color: 'red', variant: 'light', role: 'alert' }, 'Incorrect email or password. Try again.'),
 ));
 const loginOptions = renderToStaticMarkup(h(MantineProvider, { env: 'test' },
-  h(Anchor, { href: '/SHIFTBOX_LOGIN_OPTIONS_URL', size: 'sm' }, 'Other login options'),
-)).replace('/SHIFTBOX_LOGIN_OPTIONS_URL', '{{ extra "loginOptionsURL" }}');
+  h('div', { id: 'provider', hidden: true },
+    h(Stack, { gap: 24 },
+      h(Divider, { label: 'OR', labelPosition: 'center' }),
+      h(Button, { component: 'a', href: '/auth/external', variant: 'default', fullWidth: true, size: 'md' },
+        h('span', null, 'Continue with ', h('span', { id: 'provider-label' }))),
+    ),
+  ),
+));
 
 // Dex supplies its own single-use form target and displays the QR only while
 // enrollment is pending. Keep the code and enrollment secret inside this form.

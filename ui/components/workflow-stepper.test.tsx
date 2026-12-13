@@ -141,3 +141,14 @@ test('shows the timed-out step and reason through late completion', () => {
   expect(screen.getByRole('button', { name: 'Start machine: Completed after timeout' })).toBeVisible();
   expect(screen.getByText(timeout.reason)).toBeVisible();
 });
+
+// A short action needs status and failure details without a progress indicator.
+test('renders two-step operations inline', async () => {
+  const user = userEvent.setup();
+  const { container } = render(view({ ...operation, steps: operation.steps.slice(0, 2) }));
+  expect(container.querySelector('.mantine-Stepper-root')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent('Start machine');
+  expect(screen.getByText('Waiting for the guest.')).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Create machine: Completed' }));
+  expect(await screen.findByText('Machine created.')).toBeVisible();
+});

@@ -317,3 +317,96 @@ func TestListUsersShowsCurrentMembership(t *testing.T) {
 	}
 	read(http.StatusForbidden)
 }
+
+// TestGuestWithoutEmail checks that administrators can review an Entra guest by
+// name and the same identity survives approval and appears in the guest's session.
+func TestGuestWithoutEmail(t *testing.T) {
+	const origin = "https://management.test"
+	ctx := t.Context()
+	now := time.Now().UTC()
+	db, err := database.Open(ctx, database.Config{Profile: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "guest.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.Migrate(ctx, db, "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	adminToken := strings.Repeat("A", 43)
+	id := uuid.NewString()
+	seedWorkspaceLaunch(t, db, uuid.NewString(), adminToken, now)
+	if _, err := db.ExecContext(ctx, `INSERT INTO users(id,primary_email,display_name,role,membership_state,credential_mode,identity_provider,created_by,created_at,updated_at,version)
+		VALUES($1,'','External Guest','member','pending','external','microsoft','setup','now','now',1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE users SET role='administrator' WHERE id='member'"); err != nil {
+		t.Fatal(err)
+	}
+	checkGuest := func(person map[string]any) {
+		t.Helper()
+		if _, exists := person["primaryEmail"]; exists || person["identityProvider"] != "microsoft" || person["displayName"] != "External Guest" {
+			t.Errorf("guest identity = name %v, provider %v, hasEmail %t; want named Microsoft guest without email field", person["displayName"], person["identityProvider"], exists)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, origin+"/api/v1/admin/users", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: adminToken})
+	rec := httptest.NewRecorder()
+	list := web.ListUsersHandler(db, origin, func() time.Time { return now })
+	list.ServeHTTP(rec, req)
+	var people []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &people); err != nil || rec.Code != 200 {
+		t.Fatalf("GET users = %d, %v; want user inventory", rec.Code, err)
+	}
+	var pending map[string]any
+	for _, person := range people {
+		if person["id"] == id {
+			pending = person
+			break
+		}
+	}
+	if pending["membershipState"] != "pending" {
+		t.Fatal("missing pending guest in review")
+	}
+	checkGuest(pending)
+	approval := httptest.NewRequest(http.MethodPatch, origin+"/api/v1/admin/users/"+id, strings.NewReader(`{"membershipState":"active","role":"member"}`))
+	approval.SetPathValue("userId", id)
+	approval.Header.Set("Origin", origin)
+	approval.Header.Set("If-Match", `"1"`)
+	approval.Header.Set("X-CSRF-Token", auth.CSRFToken(adminToken))
+	approval.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: adminToken})
+	rec = httptest.NewRecorder()
+	approve := web.UpdateMembershipHandler(db, origin, func() time.Time { return now }, &proxy.Registry{}, nil)
+	approve.ServeHTTP(rec, approval)
+	if rec.Code != 200 {
+		t.Fatalf("approve named guest = %d %s, want 200", rec.Code, rec.Body)
+	}
+	session, token, err := auth.NewSession(uuid.NewString(), id, "normal", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.AuthMethod, session.BindingID, session.ExternalAuthorizedAt = "external", "guest-binding", &now
+	store := auth.NewStore(db)
+	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+		if _, err := store.CreateUser(ctx, tx, auth.User{ID: "bad-local", Role: "member", PrimaryEmail: "", MembershipState: "active", CredentialMode: "local"}, "setup", now); err == nil {
+			t.Fatal("local account without login email accepted")
+		}
+		if err := store.BindIdentity(ctx, tx, auth.IdentityBinding{ID: "guest-binding", UserID: id, Issuer: "https://tenant.test", ConnectorID: "tenant", Subject: "guest", LinkedBy: "member", LinkedAt: now}); err != nil {
+			return err
+		}
+		return store.SaveSession(ctx, tx, session)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, origin+"/api/v1/session", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
+	rec = httptest.NewRecorder()
+	web.NewSessionHandler(db, origin, &proxy.Registry{}, func() time.Time { return now }).ServeHTTP(rec, req)
+	var view struct {
+		AuthMethod string
+		User       map[string]any
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != 200 || view.AuthMethod != "external" {
+		t.Fatalf("guest session = %d, %v; want external session", rec.Code, err)
+	}
+	checkGuest(view.User)
+}

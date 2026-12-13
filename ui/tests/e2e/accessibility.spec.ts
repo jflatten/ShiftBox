@@ -354,8 +354,6 @@ test('restricted setup keyboard progression', async ({ page }) => {
 for (const configuration of [
   { name: 'GitHub connection', page: '/account/', permission: 'git.manage', endpoint: '/api/v1/git/authorization',
     button: 'Reconnect GitHub', link: 'Continue to GitHub', url: 'https://github.com/login/oauth/authorize?state=fixture', later: 'Authorize on GitHub' },
-  { name: 'external identity renewal', page: '/account/', permission: 'session.external_reauthorize', endpoint: '/api/v1/session/external-reauthorization',
-    button: 'Renew authorization', link: 'Continue to organization', url: '/dex/auth?state=fixture', later: 'Authorize with your organization' },
 ]) {
   // The keyboard can open the handoff and focus moves to the authorized link.
   test(`${configuration.name} keyboard handoff`, async ({ page }) => {
@@ -370,10 +368,10 @@ for (const configuration of [
     });
     await page.goto(configuration.page);
     const future = page.getByRole('button', { name: configuration.later });
-    await expect(future).toBeVisible();
+    await expect(future).toHaveCount(0);
     await activate(page, page.getByRole('button', { name: configuration.button }));
     await expect(page.getByRole('link', { name: configuration.link })).toBeFocused();
-    await expect(future).not.toBeFocused();
+    await expect(future).toHaveCount(0);
   });
 }
 
@@ -1016,7 +1014,7 @@ test('personal settings avatar menu and password dialog', async ({ page }) => {
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('menuitem', { name: 'Sign out' })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Log in to ShiftBox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page.getByText('Your session expired.')).toBeHidden();
   await expect(avatar).toBeHidden();
   await expect(page.getByRole('region', { name: 'Your profile' })).toBeHidden();
@@ -1056,7 +1054,7 @@ test('expired login opens the login form with a banner', async ({ page }) => {
   expired = true;
   await page.clock.setSystemTime(new Date(Date.parse(expiresAt) + 1));
   await activate(page, page.getByRole('button', { name: 'Refresh' }));
-  await expect(page.getByRole('heading', { name: 'Log in to ShiftBox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#4834F5');
   await expect(page.getByRole('alert')).toHaveText('Your session expired. Log in again to continue.');
 });

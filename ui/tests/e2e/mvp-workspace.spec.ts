@@ -420,10 +420,10 @@ async function enter(control: Locator, value: string) {
 }
 
 async function passwordLogin(page: Page, email: string, password: string) {
-  await expect(page.getByRole('heading', { name: 'Log in to ShiftBox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await enter(page.getByLabel('Email', { exact: true }), email);
   await enter(page.getByLabel('Password', { exact: true }), password);
-  await activate(page.getByRole('button', { name: 'Log in', exact: true }));
+  await activate(page.getByRole('button', { name: 'Sign in', exact: true }));
   await page.waitForURL(url => !url.pathname.startsWith('/dex/'));
 }
 

@@ -23,7 +23,7 @@ function workspaceLabel(workspace?: OwnedWorkspace) {
 }
 
 export function Offboarding({ person, csrfToken, onClose, refresh }: {
-  person: { id: string; primaryEmail: string; version: number };
+  person: { id: string; primaryEmail?: string; displayName?: string | null; version: number };
   csrfToken: string;
   onClose: () => void;
   refresh: () => Promise<unknown>;
@@ -82,7 +82,7 @@ export function Offboarding({ person, csrfToken, onClose, refresh }: {
     <Modal opened returnFocus={false} onClose={saving ? () => {} : onClose} closeOnEscape={!saving} closeOnClickOutside={!saving}
       withCloseButton={!saving} title={stops ? 'Account disabled' : 'Disable account'}>
       <Stack>
-        <Text fw={600}>{person.primaryEmail}</Text>
+        <Text fw={600}>{person.primaryEmail || person.displayName || 'User (name unavailable)'}</Text>
         {stops === undefined ? (
           <>
             <Text>ShiftBox will revoke all sign-in sessions and close active connections. It will request a stop for affected workspaces. Workspace files are preserved.</Text>

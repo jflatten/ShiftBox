@@ -46,7 +46,7 @@ func TestRestoreValidationRoute(t *testing.T) {
 	role := "member"
 	h.Lookup = func(context.Context, *sql.Tx, string) (auth.Principal, error) {
 		return auth.Principal{User: auth.User{ID: "actor", Role: role, MembershipState: "active", CredentialMode: "local"},
-			Session: auth.Session{UserID: "actor", Mode: "normal", TokenDigest: auth.TokenDigest(token),
+			Session: auth.Session{AuthMethod: "local", UserID: "actor", Mode: "normal", TokenDigest: auth.TokenDigest(token),
 				CSRFDigest: auth.TokenDigest(auth.CSRFToken(token)), ExpiresAt: time.Now().Add(time.Hour)},
 			InstallationID: org, InstallationState: "active"}, nil
 	}

@@ -99,6 +99,15 @@ func beginAuthenticatorReset(ctx context.Context, db *sql.DB, token, id string, 
 		if user.ID == actor.User.ID || user.CredentialMode != "local" || user.MembershipState != "active" {
 			return web.Problem{Status: 409, Code: "user.reset_unavailable", Title: "Choose another active local account to reset its authenticator"}
 		}
+		if user.Role == "administrator" {
+			other, err := auth.HasLocalAdministrator(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if !other {
+				return web.Problem{Status: 409, Code: "user.last_administrator", Title: "Keep an active local administrator with sign-in access"}
+			}
+		}
 		stamp := now.UTC().Format(time.RFC3339Nano)
 		result, err := tx.ExecContext(ctx, "UPDATE users SET mfa_reset_pending=1,updated_at=$1,version=version+1 WHERE id=$2 AND mfa_reset_pending=0", stamp, id)
 		if err != nil {

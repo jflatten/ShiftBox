@@ -9,6 +9,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/testutil/linkedsession"
 )
 
 // TestMFAActivationRevokesPasswordOnlyAccess checks durable grants, live connections and the guest tunnel during activation.
@@ -58,5 +59,37 @@ func TestMFAActivationRevokesPasswordOnlyAccess(t *testing.T) {
 		if revoked != (user == member) || revoked != grantRevoked {
 			t.Errorf("revoked session/grant for %s = %t/%t, want %t", user, revoked, grantRevoked, user == member)
 		}
+	}
+}
+
+// TestLinkedSelectiveRevocation keeps the same administrator's other sign-in method usable after each policy change.
+func TestLinkedSelectiveRevocation(t *testing.T) {
+	for _, change := range []string{"mfa", "provider"} {
+		t.Run(change, func(t *testing.T) {
+			f := linkedsession.New(t)
+			ctx := t.Context()
+			err := database.Transaction(ctx, f.DB, func(tx *sql.Tx) error {
+				if change == "mfa" {
+					_, err := revokePasswordOnlyLocalSessions(ctx, tx, f.Now)
+					return err
+				}
+				return revokeExternalConfigurationSessions(ctx, tx, f.Now, map[string]bool{})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				s    auth.Session
+				want bool
+			}{{f.Local, change == "mfa"}, {f.External, change == "provider"}} {
+				var revoked bool
+				if err := f.DB.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1", tc.s.ID).Scan(&revoked); err != nil {
+					t.Fatal(err)
+				}
+				if revoked != tc.want {
+					t.Errorf("session %s after %s revoked = %t, want %t", tc.s.ID, change, revoked, tc.want)
+				}
+			}
+		})
 	}
 }

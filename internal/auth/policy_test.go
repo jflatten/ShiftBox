@@ -1,15 +1,18 @@
 package auth_test
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/jflatten/ShiftBox/internal/auth"
+	"github.com/jflatten/ShiftBox/internal/database"
+	"github.com/jflatten/ShiftBox/internal/testutil/linkedsession"
 )
 
 func activePrincipal() auth.Principal {
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-	return auth.Principal{User: auth.User{ID: "alice", Role: "member", MembershipState: "active", CredentialMode: "local"}, Session: auth.Session{UserID: "alice", Mode: "normal", AuthenticatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}, InstallationState: "active", ExternalAuthInterval: 4 * time.Hour}
+	return auth.Principal{User: auth.User{ID: "alice", Role: "member", MembershipState: "active", CredentialMode: "local"}, Session: auth.Session{AuthMethod: "local", UserID: "alice", Mode: "normal", AuthenticatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}, InstallationState: "active", ExternalAuthInterval: 4 * time.Hour}
 }
 
 // TestRoleAndOwnershipMatrix keeps lifecycle administration separate from private workspace entry.
@@ -126,6 +129,7 @@ func TestRecoveryAndReauthorizationGateEveryAction(t *testing.T) {
 	p = activePrincipal()
 	p.User.Role = "administrator"
 	p.User.CredentialMode = "external"
+	p.Session.AuthMethod, p.Session.BindingID = "external", "binding"
 	p.InstallationState = "blocked"
 	past := now.Add(-5 * time.Hour)
 	p.Session.ExternalAuthorizedAt = &past
@@ -177,6 +181,7 @@ func TestAuthorityGates(t *testing.T) {
 		func(p *auth.Principal) { p.InstallationState = "blocked" },
 		func(p *auth.Principal) {
 			p.User.CredentialMode = "external"
+			p.Session.AuthMethod, p.Session.BindingID = "external", "binding"
 			past := now.Add(-4 * time.Hour)
 			p.Session.ExternalAuthorizedAt = &past
 		},
@@ -204,5 +209,39 @@ func TestTemplateGrantDoesNotShareWorkspace(t *testing.T) {
 	workspace := auth.Resource{Type: "workspace", ID: "private", OwnerID: "bob", Eligible: true, LaunchGranted: true}
 	if auth.Authorize(p, "workspace.connect_owner", workspace, nil, now).Allowed {
 		t.Error("template sharing opened another owner's workspace")
+	}
+}
+
+// TestLinkedSessionMethod keeps local credential powers and upstream deadlines on the session that earned them.
+func TestLinkedSessionMethod(t *testing.T) {
+	f := linkedsession.New(t)
+	ctx := t.Context()
+	err := database.Transaction(ctx, f.DB, func(tx *sql.Tx) error {
+		for _, tc := range []struct {
+			token string
+			local bool
+		}{{f.LocalToken, true}, {f.ExternalToken, false}} {
+			p, err := auth.NewStore(f.DB).Principal(ctx, tx, tc.token)
+			if err != nil {
+				return err
+			}
+			for _, check := range []struct {
+				action string
+				at     time.Time
+				want   bool
+			}{
+				{"session.change_password", f.Now, tc.local}, {"session.external_reauthorize", f.Now, !tc.local},
+				{"workspace.list", f.Now, true}, {"workspace.list", f.Now.Add(5 * time.Minute), true}, {"workspace.list", p.Session.ExpiresAt, false},
+			} {
+				got := auth.Authorize(p, check.action, auth.Resource{Type: "workspace", OwnerID: f.User}, nil, check.at).Allowed
+				if got != check.want {
+					t.Errorf("Authorize(%s, local=%t, %s) = %t, want %t", check.action, tc.local, check.at, got, check.want)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

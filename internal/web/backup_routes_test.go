@@ -60,7 +60,7 @@ func TestBackupRoute(t *testing.T) {
 	handler.Lookup = func(context.Context, *sql.Tx, string) (auth.Principal, error) {
 		return auth.Principal{
 			User: auth.User{ID: "operator", Role: role, MembershipState: "active", CredentialMode: "local"},
-			Session: auth.Session{UserID: "operator", Mode: "normal", TokenDigest: auth.TokenDigest(token),
+			Session: auth.Session{AuthMethod: "local", UserID: "operator", Mode: "normal", TokenDigest: auth.TokenDigest(token),
 				CSRFDigest: auth.TokenDigest(auth.CSRFToken(token)), ExpiresAt: time.Now().Add(time.Hour)},
 			InstallationState: "active", InstallationID: org,
 		}, nil

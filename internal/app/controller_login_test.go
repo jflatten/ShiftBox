@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jflatten/ShiftBox/internal/identity"
 	"golang.org/x/oauth2"
 )
@@ -136,5 +138,33 @@ func TestRequiredLoginBindsNativeEnrollment(t *testing.T) {
 	}
 	if login.MFAAccess(factor, "native", "") {
 		t.Fatal("old enrollment form still usable after reset")
+	}
+}
+
+// TestSessionExitOffersActiveProvider keeps the local URL explicit and lets
+// users choose their method again when they have signed out.
+func TestSessionExitOffersActiveProvider(t *testing.T) {
+	db, installation := localMFATestDB(t)
+	login := &SetupLogin{Provider: &identity.OIDC{}, Config: oauth2.Config{RedirectURL: "https://manage.test/auth/callback", Endpoint: oauth2.Endpoint{AuthURL: "https://manage.test/dex/auth"}}}
+	external := &externalLogin{connector: func(ctx context.Context) (identity.ConnectorIdentity, error) {
+		return CurrentExternalConnector(ctx, db)
+	}}
+	h, err := activeLoginHandler(db, installation, login, external, time.Now, uuid.NewString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	location := func(query string) string {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "https://manage.test/auth/login"+query, nil))
+		return w.Header().Get("Location")
+	}
+	if !strings.HasPrefix(location("?choose=1"), "https://manage.test/dex/auth") {
+		t.Fatal("missing local fallback")
+	}
+	if _, err = db.Exec("INSERT INTO external_connector(installation_id,issuer,connector_id,dex_id) VALUES($1,'https://issuer.test','org','broker')", installation); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(location("?choose=1"), "https://manage.test/dex/auth") || !strings.HasPrefix(location(""), "https://manage.test/dex/auth") {
+		t.Fatal("both entry points must open the combined Dex form")
 	}
 }

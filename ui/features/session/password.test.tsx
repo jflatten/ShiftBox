@@ -8,6 +8,9 @@ import { Providers } from '../../app/providers';
 
 jest.mock('next/navigation', () => ({ usePathname: () => '/', useRouter: () => ({ replace: jest.fn() }) }));
 
+const mockLogin = jest.fn();
+jest.mock('../../lib/login-navigation', () => ({ ...jest.requireActual('../../lib/login-navigation'), openLogin: (...args: unknown[]) => mockLogin(...args) }));
+
 const originalFetch = globalThis.fetch;
 const originalTextEncoder = globalThis.TextEncoder;
 beforeAll(() => { globalThis.TextEncoder = TextEncoder; });
@@ -55,7 +58,8 @@ test('requires a password change on first sign-in', async () => {
   await user.click(submit);
   expect(await screen.findByText('Current password is incorrect')).toBeVisible();
   await user.click(submit);
-  expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login');
+  expect(await screen.findByRole('status')).toHaveTextContent('Opening sign-in');
+  expect(mockLogin).toHaveBeenCalledWith(undefined, false);
   expect(screen.queryByLabelText(/^New password/)).toBeNull();
   expect(requests[1]).toMatchObject({
     headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture' }),

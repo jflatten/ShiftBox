@@ -40,13 +40,44 @@ test('shows the controller problem from a failed session read', async () => {
   } finally { globalThis.fetch = original; }
 });
 
-// The sign-in choices let organizational users start the upstream flow.
-test('offers local and organizational sign-in', async () => {
+const mockLogin = jest.fn();
+jest.mock('../lib/login-navigation', () => ({ ...jest.requireActual('../lib/login-navigation'), returnToLoginOnSessionLoss: () => false, openLogin: (...args: unknown[]) => mockLogin(...args) }));
+
+// Only the active upstream is public; both choices preserve an outstanding helper request.
+test('opens Dex directly while preserving session expiry and helper pairing', async () => {
+  const original = globalThis.fetch;
+  window.history.replaceState(null, '', '/#session-expired');
+  sessionStorage.setItem(
+    'shiftbox:pending-helper',
+    JSON.stringify({
+      version: 1,
+      deadline: Date.now() + 60000,
+      request: {
+        state: 'x'.repeat(24),
+        challenge: 'y'.repeat(43),
+        redirectUri: 'http://127.0.0.1:51234/callback',
+      },
+    }),
+  );
+  globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 });
+  try {
+    render(<Providers><Home /></Providers>);
+    await waitFor(() => expect(mockLogin).toHaveBeenCalledWith('session-expired', true));
+    expect(screen.queryByRole('link', {name: /Sign in/})).toBeNull();
+  } finally {
+    globalThis.fetch = original;
+    window.history.replaceState(null, '', '/');
+    sessionStorage.removeItem('shiftbox:pending-helper');
+  }
+});
+
+// The home page should never wait for provider discovery before opening local login.
+test('opens the combined login without a chooser', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 });
   try {
     render(<Providers><Home /></Providers>);
-    expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login');
-    expect(screen.getByRole('link', { name: 'Sign in with your organization' })).toHaveAttribute('href', '/auth/external');
+    await waitFor(() => expect(mockLogin).toHaveBeenCalledWith(undefined, false));
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/auth/options', expect.anything());
   } finally { globalThis.fetch = original; }
 });

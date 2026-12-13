@@ -614,7 +614,7 @@ func seedWorkspaceLaunch(t *testing.T, db *sql.DB, templateID, token string, now
 		}
 		return auth.NewStore(db).SaveSession(ctx, tx, auth.Session{ID: "launch-session", UserID: "member",
 			TokenDigest: auth.TokenDigest(token), CSRFDigest: auth.TokenDigest(auth.CSRFToken(token)),
-			Mode: "normal", AuthenticatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)})
+			AuthMethod: "local", Mode: "normal", AuthenticatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)})
 	})
 	if err != nil {
 		t.Fatal(err)

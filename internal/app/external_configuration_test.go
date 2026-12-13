@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/config"
+	"github.com/jflatten/ShiftBox/internal/cryptostore"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/identity"
 	"github.com/jflatten/ShiftBox/internal/proxy"
@@ -38,8 +39,8 @@ func (f *dexConnectorFixture) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-// TestExternalConfiguration verifies versioned activation and ensures a
-// failed Dex write leaves the live connector and browser session unchanged.
+// TestExternalConfiguration prevents old clients from skipping the real
+// provider test and the administrator verification step.
 func TestExternalConfiguration(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
@@ -75,6 +76,7 @@ func TestExternalConfiguration(t *testing.T) {
 		if err := store.SaveSession(ctx, tx, session); err != nil {
 			return err
 		}
+		outside.AuthMethod, outside.BindingID, outside.ExternalAuthorizedAt = "external", uuid.NewString(), &now
 		if err := store.SaveSession(ctx, tx, outside); err != nil {
 			return err
 		}
@@ -118,46 +120,96 @@ func TestExternalConfiguration(t *testing.T) {
 		}
 	}
 	const enable = `{"enabled":true,"issuer":"https://upstream.test","connectorId":"company","clientId":"fixture","clientSecret":"private-fixture-secret","authorizationIntervalSeconds":3600}`
-	send(`"1"`, enable, 503)
-	if _, err := CurrentExternalConnector(ctx, db); !errors.Is(err, sql.ErrNoRows) || closed {
-		t.Fatal("failed staging changed live identity authority")
+	send(`"1"`, enable, 409)
+	send(`"1"`, `{"enabled":false,"authorizationIntervalSeconds":14400}`, 409)
+	if _, err := CurrentExternalConnector(ctx, db); !errors.Is(err, sql.ErrNoRows) || closed || dex.staged != "" {
+		t.Fatal("legacy PUT changed the active connector or session")
 	}
-	dex.stageErr = nil
-	dex.deleted = nil
-	send(`"1"`, enable, 204)
-	got, err := CurrentExternalConnector(ctx, db)
-	if err != nil || got.Issuer != "https://upstream.test" || got.ID != "company" || got.DexID != dex.staged || !closed {
-		t.Fatalf("connector activation or connection closure failed: %v", err)
-	}
-	send(`"1"`, enable, 412)
-	if _, err := db.ExecContext(ctx, "UPDATE users SET must_change_password=1 WHERE id=$1", admin); err != nil {
-		t.Fatal(err)
-	}
-	// A separate external administrator can make changes, but disabling
-	// the connector must preserve a usable local administrator.
-	if _, err := db.ExecContext(ctx, "UPDATE users SET role='administrator' WHERE id=$1", external); err != nil {
-		t.Fatal(err)
-	}
-	third, externalToken, err := auth.NewSession(uuid.NewString(), external, "normal", now, time.Hour)
+
+	// Only an exact passed revision plus proof from this browser can go live.
+	service.installation = installation
+	service.cipher, err = cryptostore.New(make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	third.ExternalAuthorizedAt = &now
-	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error { return store.SaveSession(ctx, tx, third) }); err != nil {
+	service.login = &SetupLogin{}
+	m := newLocalMFA(db, installation, service.login, service.now, uuid.NewString)
+	service.login.localMFA = m
+	routes := service.handlers()
+	request := func(op, version, body string, want int) {
+		t.Helper()
+		h := routes[op]
+		r := httptest.NewRequest(h.Route.Method, origin+"/api/v1"+h.Route.Path, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", auth.CSRFToken(token))
+		r.Header.Set("If-Match", version)
+		r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: token})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s returned %d want %d: %s", op, w.Code, want, w.Body.String())
+		}
+	}
+	request("saveExternalDraft", `"0"`, `{"kind":"oidc","issuer":"https://issuer.test","label":"Example","clientId":"example","clientSecret":"secret","authorizationIntervalSeconds":3600}`, 204)
+	const activate = `{"revision":1,"changeId":"proof"}`
+	request("activateExternalIdentity", `"1"`, activate, 409)
+	if _, err := db.Exec("UPDATE external_draft SET test_status='passed',dex_id='shiftbox-external-tested',test_id='verified'"); err != nil {
 		t.Fatal(err)
 	}
-	localToken := token
-	token = externalToken
-	send(`"2"`, `{"enabled":false,"authorizationIntervalSeconds":14400}`, 409)
-	token = localToken
-	if _, err := db.ExecContext(ctx, "UPDATE users SET must_change_password=0 WHERE id=$1", admin); err != nil {
+	request("activateExternalIdentity", `"1"`, activate, 409)
+	var version int64
+	if err := db.QueryRow("SELECT local_mfa_version FROM installations").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	send(`"2"`, `{"enabled":false,"authorizationIntervalSeconds":14400}`, 204)
-	if _, err := CurrentExternalConnector(ctx, db); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("disabled connector lookup = %v, want no row", err)
+	m.remember(localMFAAttempt{state: "proof", actor: admin, session: session.ID, tokenDigest: session.TokenDigest, target: "external-action", version: version, started: now, expires: now.Add(time.Minute), verified: true, action: localAction{Operation: "activate", Generation: 1, Revision: 1}})
+	request("activateExternalIdentity", `"1"`, activate, 204)
+	got, err := CurrentExternalConnector(ctx, db)
+	if err != nil || got.DexID != "shiftbox-external-tested" {
+		t.Fatalf("activation = %+v err=%v", got, err)
 	}
-	if len(dex.deleted) != 1 || dex.deleted[0] != got.DexID {
-		t.Fatal("disable did not remove the previous Dex connector")
+	request("activateExternalIdentity", `"1"`, activate, 412)
+	// Rotating credentials preserves the binding namespace and closes only external access.
+	if _, err := db.Exec("UPDATE external_draft SET revision=2,test_status='passed',dex_id='shiftbox-external-next',test_id='another'"); err != nil {
+		t.Fatal(err)
+	}
+	m.remember(localMFAAttempt{state: "rotate", actor: admin, session: session.ID, tokenDigest: session.TokenDigest, target: "external-action", version: version, started: now, expires: now.Add(time.Minute), verified: true, action: localAction{Operation: "activate", Generation: 2, Revision: 2}})
+	request("activateExternalIdentity", `"2"`, `{"revision":2,"changeId":"rotate"}`, 204)
+	rotated, err := CurrentExternalConnector(ctx, db)
+	if err != nil || rotated.ID != got.ID || rotated.DexID == got.DexID || !closed {
+		t.Fatalf("rotation failed %v, closed=%t", err, closed)
+	}
+	request("getExternalIdentity", `"3"`, "", 200)
+
+}
+
+// TestExternalVerificationCancel sends an interrupted link back to its review.
+func TestExternalVerificationCancel(t *testing.T) {
+	m := newLocalMFA(nil, "installation", &SetupLogin{}, time.Now, uuid.NewString)
+	m.remember(localMFAAttempt{state: "proof", target: "external-action", started: time.Now(), expires: time.Now().Add(time.Minute), action: localAction{Operation: "link"}})
+	w := httptest.NewRecorder()
+	m.finishChange(w, httptest.NewRequest("GET", "/auth/callback?state=proof&error=access_denied", nil))
+	if got := w.Header().Get("Location"); got != "/users/?review=link" {
+		t.Fatalf("redirect = %s", got)
+	}
+}
+
+// TestRetirementChecksDurableReference simulates a lost response after a successful switch.
+func TestRetirementChecksDurableReference(t *testing.T) {
+	ctx := t.Context()
+	db, installation, err := database.OpenBootstrap(ctx, filepath.Join(t.TempDir(), "recovery.db"), database.BootstrapSeed{ID: uuid.NewString(), Organization: "Recovery", Origin: "https://management.test", IDEPattern: "{workspace}.ide.test", PreviewPattern: "{service}--{workspace}.preview.test", Release: "test", MinGuestRelease: "test", Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const id = "shiftbox-external-current"
+	if _, err = db.Exec("INSERT INTO external_connector(installation_id,issuer,connector_id,dex_id) VALUES($1,'https://issuer.test','current',$2)", installation, id); err != nil {
+		t.Fatal(err)
+	}
+	dex := &dexConnectorFixture{}
+	s := externalConfiguration{db: db, installation: installation, dex: dex}
+	s.retireConnector(ctx, id)
+	if len(dex.deleted) != 0 {
+		t.Fatal("retired current connector")
 	}
 }

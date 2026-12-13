@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/auth/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Public choices on the management origin. An empty label means local sign-in only. */
+        get: operations["getSignInOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/setup/status": {
         parameters: {
             query?: never;
@@ -827,7 +844,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/identity/external": {
+    "/admin/users/{userId}/link-identity": {
         parameters: {
             query?: never;
             header?: never;
@@ -835,8 +852,131 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        put?: never;
+        /** Link a pending identity to the selected active account */
+        post: operations["linkExternalIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getExternalIdentity"];
+        /**
+         * @deprecated
+         * @description Legacy clients must save a draft, test sign-in and verify local administrator access before activation.
+         */
         put: operations["configureExternalIdentity"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save a draft at the expected draft revision */
+        put: operations["saveExternalDraft"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a provider sign-in test for the expected draft revision */
+        post: operations["beginExternalTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external/test/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete a browser test under the initiating local session */
+        post: operations["completeExternalTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify the local administrator for a specific operation */
+        post: operations["verifyExternalAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Activate the tested draft at the expected installation generation */
+        post: operations["activateExternalIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/identity/external/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disable the active provider with fresh local verification at the expected generation */
+        post: operations["disableExternalIdentity"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1490,10 +1630,70 @@ export interface components {
             tlsMode: "verify-full";
             setupConnectionUri?: string | null;
         };
+        ExternalIdentityProfile: {
+            /** @enum {string} */
+            kind: "google" | "microsoft" | "oidc";
+            label: string;
+            /** Format: uri */
+            issuer: string;
+            domain: string;
+            tenantId: string;
+            clientId: string;
+            hasSecret: boolean;
+            revision?: number;
+            /** @enum {string} */
+            testStatus: "untested" | "testing" | "passed" | "failed" | "active";
+            testAccount: string;
+        };
+        ExternalIdentitySettings: {
+            generation: number;
+            revision: number;
+            /** Format: uri */
+            callbackUrl: string;
+            canVerify: boolean;
+            active?: components["schemas"]["ExternalIdentityProfile"];
+            draft?: components["schemas"]["ExternalIdentityProfile"];
+        };
+        ExternalDraftInput: {
+            /** @enum {string} */
+            kind: "google" | "microsoft" | "oidc";
+            label: string;
+            issuer: string;
+            domain: string;
+            tenantId: string;
+            clientId: string;
+            clientSecret?: string;
+            retainSecret: boolean;
+        };
+        ExternalTestStart: {
+            /** Format: uri */
+            authorizationUrl: string;
+        };
+        ExternalVerificationStart: {
+            /** Format: uri */
+            authorizationUrl: string;
+            changeId: string;
+        };
+        ExternalVerificationInput: {
+            /** @enum {string} */
+            operation: "activate" | "disable" | "link";
+            generation: number;
+            revision: number;
+            pendingId?: string;
+            targetId?: string;
+            pendingVersion?: number;
+            targetVersion?: number;
+        };
+        ExternalActionInput: {
+            revision: number;
+            changeId: string;
+        };
         SessionView: {
             user: components["schemas"]["User"];
             /** @enum {string} */
             mode: "bootstrap_restricted" | "password_change" | "normal" | "recovery_review";
+            /** @enum {string} */
+            authMethod: "local" | "external";
             csrfToken: string;
             permissions: string[];
             installationState: string;
@@ -1548,7 +1748,8 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** Format: email */
-            primaryEmail: string;
+            primaryEmail?: string;
+            identityProvider?: string;
             displayName?: string | null;
             /** @enum {string} */
             role: "member" | "administrator";
@@ -2154,7 +2355,9 @@ export interface components {
                     /** Format: uuid */
                     id: string;
                     /** Format: email */
-                    primaryEmail: string;
+                    primaryEmail?: string;
+                    identityProvider?: string;
+                    displayName?: string | null;
                     /** @enum {string} */
                     role: "member" | "administrator";
                     /** @enum {string} */
@@ -2240,6 +2443,29 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getSignInOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Display label of the active external provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        label: string;
+                    };
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     getSetupStatus: {
         parameters: {
             query?: never;
@@ -2461,6 +2687,8 @@ export interface operations {
             query?: never;
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                /** @description Optional management page path for the signed renewal return. Unknown paths fall back to Projects. */
+                "X-ShiftBox-Return-Path"?: string;
             };
             path?: never;
             cookie?: never;
@@ -4112,6 +4340,63 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    linkExternalIdentity: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    targetId: string;
+                    targetVersion: number;
+                    /** @description One-use local verification bound to this review for an administrator target. */
+                    changeId?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Confirmed binding linked to the selected account */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: components["responses"]["Error"];
+            412: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getExternalIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active configuration, editable draft and available local verification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalIdentitySettings"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     configureExternalIdentity: {
         parameters: {
             query?: never;
@@ -4137,7 +4422,159 @@ export interface operations {
             };
         };
         responses: {
-            /** @description External connector configuration activated after validation */
+            409: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    saveExternalDraft: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalDraftInput"];
+            };
+        };
+        responses: {
+            /** @description Operation completed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    beginExternalTest: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Browser authorization destination */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalTestStart"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    completeExternalTest: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Operation completed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    verifyExternalAction: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalVerificationInput"];
+            };
+        };
+        responses: {
+            /** @description Browser authorization destination */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalVerificationStart"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    activateExternalIdentity: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalActionInput"];
+            };
+        };
+        responses: {
+            /** @description Operation completed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    disableExternalIdentity: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalActionInput"];
+            };
+        };
+        responses: {
+            /** @description Operation completed */
             204: {
                 headers: {
                     [name: string]: unknown;

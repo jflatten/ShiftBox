@@ -33,11 +33,11 @@ for (const version of [1, 3, 4]) {
     }
     await page.goto('/account/helper/?' + search);
     const signIn = page.getByRole('link', { name: 'Sign in', exact: true });
-    await expect(signIn).toHaveAttribute('href', '/auth/login?return=helper');
+    await expect(signIn).toHaveAttribute('href', '/auth/login?return=helper#helper');
     await signIn.click();
     await page.getByLabel('Email', { exact: true }).fill(email!);
     await page.getByLabel('Password', { exact: true }).fill(password!);
-    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page).toHaveURL(origin + '/account/helper/?resume=1');
     const details = page.getByRole('region', { name: 'Pairing details' });
     await expect(details.getByText(email!, { exact: true })).toBeVisible();
@@ -76,7 +76,7 @@ test('revoking a paired helper persists and blocks its next native refresh', asy
       await account.getByRole('link', { name: 'Sign in', exact: true }).click();
       await account.getByLabel('Email', { exact: true }).fill(email!);
       await account.getByLabel('Password', { exact: true }).fill(password!);
-      await account.getByRole('button', { name: 'Log in', exact: true }).click();
+      await account.getByRole('button', { name: 'Sign in', exact: true }).click();
       await expect(account.getByRole('button', { name: 'User menu' })).toBeVisible();
     }
     const session = await context.request.get(origin + '/api/v1/session');

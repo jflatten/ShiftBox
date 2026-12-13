@@ -15,6 +15,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/testsupport"
+	"github.com/jflatten/ShiftBox/internal/testutil/linkedsession"
 )
 
 type deviceFixture struct {
@@ -160,19 +161,19 @@ func TestHelperDeviceOffboardingAndScope(t *testing.T) {
 	})
 }
 
-// Upstream expiry pauses an existing device until a real upstream authorization updates the user clock.
+// Upstream expiry pauses an existing device until a real upstream authorization updates its binding clock.
 func TestHelperDeviceUpstreamDeadline(t *testing.T) {
 	f := pairedDevice(t)
 	ctx := t.Context()
 	now := f.at.Add(5 * time.Hour)
 	f.tx(t, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET credential_mode='external',external_authorized_at=$1 WHERE id=$2`, f.at.Format(time.RFC3339Nano), f.user); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET auth_method='external',binding_id='external-binding',external_authorized_at=$1 WHERE id=$2`, f.at.Format(time.RFC3339Nano), f.tokens.DeviceID); err != nil {
 			return err
 		}
 		if _, err := f.store.RefreshHelperDevice(ctx, tx, f.tokens.RefreshToken, nextToken(1), now); !errors.Is(err, auth.ErrHelperReauthorization) {
 			t.Error("stale upstream authorization renewed", err)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET external_authorized_at=$1 WHERE id=$2`, now.Format(time.RFC3339Nano), f.user); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET external_authorized_at=$1 WHERE id=$2`, now.Format(time.RFC3339Nano), f.tokens.DeviceID); err != nil {
 			return err
 		}
 		_, err := f.store.RefreshHelperDevice(ctx, tx, f.tokens.RefreshToken, nextToken(1), now)
@@ -334,4 +335,42 @@ func TestHelperDevicePostgresRotation(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestLinkedDeviceProvenance prevents a new login by another identity on the same user from refreshing the device.
+func TestLinkedDeviceProvenance(t *testing.T) {
+	f := linkedsession.New(t)
+	ctx := t.Context()
+	store := auth.NewStore(f.DB)
+	err := database.Transaction(ctx, f.DB, func(tx *sql.Tx) error {
+		local, err := store.IssueHelperDevice(ctx, tx, f.Local.ID, "Local Mac", f.Now)
+		if err != nil {
+			return err
+		}
+		external, err := store.IssueHelperDevice(ctx, tx, f.External.ID, "External Mac", f.Now)
+		if err != nil {
+			return err
+		}
+		var method, binding string
+		if err := tx.QueryRowContext(ctx, "SELECT auth_method,binding_id FROM sessions WHERE id=$1", external.DeviceID).Scan(&method, &binding); err != nil {
+			return err
+		}
+		if method != "external" || binding != f.Binding {
+			t.Errorf("IssueHelperDevice(external) provenance = %q/%q, want external/%s", method, binding, f.Binding)
+		}
+		at := f.Authorized.Add(8 * time.Hour)
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET external_authorized_at=$1 WHERE id=$2", at.Format(time.RFC3339Nano), f.User); err != nil {
+			return err
+		}
+		if _, err := store.RefreshHelperDevice(ctx, tx, external.RefreshToken, nextToken(9), at); !errors.Is(err, auth.ErrHelperReauthorization) {
+			t.Errorf("RefreshHelperDevice(expired binding, fresh user clock) = %v, want reauthorization", err)
+		}
+		if _, err := store.RefreshHelperDevice(ctx, tx, local.RefreshToken, nextToken(10), at); err != nil {
+			t.Errorf("RefreshHelperDevice(local) = %v, want success", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

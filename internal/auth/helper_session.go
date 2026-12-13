@@ -101,7 +101,7 @@ func helperSessionDeadline(principal Principal, now time.Time) (time.Time, error
 		return time.Time{}, ErrHelperCredential
 	}
 	deadline := principal.Session.ExpiresAt
-	if principal.User.CredentialMode == "external" {
+	if principal.Session.AuthMethod == "external" {
 		externalDeadline := principal.Session.ExternalAuthorizedAt.Add(principal.ExternalAuthInterval)
 		if externalDeadline.Before(deadline) {
 			deadline = externalDeadline

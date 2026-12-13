@@ -8,6 +8,7 @@ import { GitConnection } from '../../features/git/connection';
 import { DotfilesPreference } from '../../features/git/dotfiles-preference';
 import { Secrets } from '../../features/secrets/secrets';
 import { SignInChoices } from '../../features/session/sign-in';
+import { identityProviderLabel } from '../../lib/identity-label';
 import { useSession } from '../../lib/use-session';
 
 export default function Account() {
@@ -18,6 +19,7 @@ export default function Account() {
   const normal = active && current.mode === 'normal';
   const canManageGit = normal && current.permissions.includes('git.manage');
   const canManageSecrets = normal && current.permissions.includes('secret.manage_user');
+  const method = current?.authMethod ?? current?.user.credentialMode;
   const showSettings = normal || canChange;
   return (
     <ShiftBoxShell session={current} alerts={[]} error={session.error ?? undefined}>
@@ -38,18 +40,18 @@ export default function Account() {
                 {current.user.displayName && current.user.primaryEmail ? <Text size="sm" c="dimmed" style={{ overflowWrap: 'anywhere' }}>{current.user.primaryEmail}</Text> : null}
                 <Group gap="xs" mt={4}>
                   <Badge variant="light">{current.role === 'administrator' ? 'Administrator' : 'Member'}</Badge>
-                  {current.user.credentialMode ? <Badge variant="outline" color="gray">{current.user.credentialMode === 'local' ? 'Local sign-in' : 'Organization sign-in'}</Badge> : null}
+                  {method ? <Badge variant="outline" color="gray">{method === 'local' ? 'Local sign-in' : identityProviderLabel(current.user.identityProvider)}</Badge> : null}
                 </Group>
                 <Text size="xs" c="dimmed" mt={4}>Your profile and role are managed by your administrator or identity provider.</Text>
               </Stack>
             </Group>
           </Paper>
-          <Paper withBorder radius="md" p="lg" component="section" aria-label="Sign-in & security">
+          <Paper withBorder radius="md" p="lg" component="section" id="authorization" aria-label="Sign-in & security">
             <Stack gap="md">
               <Group justify="space-between" align="flex-start">
                 <Stack gap={4}>
                   <Title order={2}>Sign-in &amp; security</Title>
-                  <Text size="sm" c="dimmed">{current.user.credentialMode === 'external'
+                  <Text size="sm" c="dimmed">{method === 'external'
                     ? 'Your sign-in credentials are managed by your organization’s identity provider.'
                     : 'Manage the password you use to sign in to ShiftBox.'}</Text>
                 </Stack>
@@ -59,7 +61,7 @@ export default function Account() {
                 <Text fw={600}>Change your password to continue.</Text>
                 <ActivePasswordForm key={current.user.id} csrfToken={current.csrfToken} />
               </> : null}
-              {!canChange && current.user.credentialMode !== 'external' ? <Text size="sm">Password changes are not available for this session.</Text> : null}
+              {!canChange && method !== 'external' ? <Text size="sm">Password changes are not available for this session.</Text> : null}
             </Stack>
           </Paper>
           {canManageGit ? <Paper withBorder radius="md" p="lg" component="section" aria-label="GitHub connection">

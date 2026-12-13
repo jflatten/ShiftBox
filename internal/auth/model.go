@@ -5,7 +5,8 @@ import "time"
 // User is ShiftBox membership; Dex credentials remain a separate identity concern.
 type User struct {
 	ID                   string     `json:"id"`
-	PrimaryEmail         string     `json:"primaryEmail"`
+	PrimaryEmail         string     `json:"primaryEmail,omitempty"`
+	IdentityProvider     string     `json:"identityProvider,omitempty"`
 	DisplayName          *string    `json:"displayName"`
 	Role                 string     `json:"role"`
 	MembershipState      string     `json:"membershipState"`
@@ -31,6 +32,8 @@ type IdentityBinding struct {
 type Session struct {
 	ID                   string     `json:"id"`
 	UserID               string     `json:"userId"`
+	AuthMethod           string     `json:"authMethod"`
+	BindingID            string     `json:"-"`
 	TokenDigest          string     `json:"-"`
 	CSRFDigest           string     `json:"-"`
 	Mode                 string     `json:"mode"`

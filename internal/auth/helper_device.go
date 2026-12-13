@@ -104,6 +104,8 @@ func (s *Store) IssueHelperDevice(ctx context.Context, tx *sql.Tx, approvingSess
 	if err != nil {
 		return HelperTokens{}, err
 	}
+	device.AuthMethod = browser.Session.AuthMethod
+	device.BindingID = browser.Session.BindingID
 	device.ExternalAuthorizedAt = browser.Session.ExternalAuthorizedAt
 	if err = s.SaveSession(ctx, tx, device); err != nil {
 		return HelperTokens{}, err
@@ -153,17 +155,11 @@ func (s *Store) helperDevicePrincipal(ctx context.Context, tx *sql.Tx, id string
 	if !now.Before(p.Session.ExpiresAt) {
 		return Principal{}, time.Time{}, ErrHelperExpired
 	}
-	if p.User.CredentialMode == "external" {
-		seen := p.User.ExternalAuthorizedAt
-		// An existing browser approval can predate the account-level clock.
-		initial := p.Session.ExternalAuthorizedAt
-		if initial != nil && (seen == nil || initial.After(*seen)) {
-			seen = initial
-		}
+	if p.Session.AuthMethod == "external" {
+		seen := p.Session.ExternalAuthorizedAt
 		if seen == nil || seen.After(now) || !now.Before(seen.Add(p.ExternalAuthInterval)) {
 			return Principal{}, time.Time{}, ErrHelperReauthorization
 		}
-		p.Session.ExternalAuthorizedAt = seen
 	}
 	deadline, err := helperSessionDeadline(p, now)
 	return p, deadline, err

@@ -266,10 +266,10 @@ async function readFixture(): Promise<SharingFixture> {
 
 async function signIn(page: Page, account: Account, role: string): Promise<Session> {
   await page.goto('/auth/login');
-  await expect(page.getByRole('heading', { name: 'Log in to ShiftBox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await page.getByLabel('Email', { exact: true }).fill(account.email);
   await enterPassword(page.getByLabel('Password', { exact: true }), account.password);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(url => !url.pathname.startsWith('/dex/'));
   await expect.poll(async () => (await page.request.get('/api/v1/session')).status()).toBe(200);
   const session: Session = await (await page.request.get('/api/v1/session')).json();

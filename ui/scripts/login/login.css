@@ -1,20 +1,40 @@
-header {
-  display: flex;
-  align-items: center;
-  height: 3rem;
-  padding-inline: 1rem;
-  border-bottom: 1px solid var(--mantine-color-default-border);
-  background: var(--mantine-color-default);
-}
-
 .login {
-  padding-block: clamp(3rem, 12vh, 8rem) 3rem;
+  padding: clamp(2rem, 10vh, 6rem) 1.5rem 3rem;
+  color: var(--mantine-color-bright);
 }
 
-.session-notice:not(:target) {
-  display: none;
+.login header {
+  margin-bottom: 2rem;
 }
 
+.login .mantine-InputWrapper-label {
+  margin-bottom: 0.375rem;
+  font-weight: 600;
+}
+
+.login .mantine-Input-input,
+.login .mantine-Button-root {
+  min-height: 3rem;
+}
+
+.login button[type='submit'] {
+  --button-bg: var(--shiftbox-violet);
+  --button-hover: color-mix(in srgb, var(--shiftbox-violet), black 15%);
+}
+
+#provider .mantine-Button-root,
+#provider .mantine-Button-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  line-height: 1.4;
+}
+
+#provider .mantine-Button-root {
+  padding-block: 0.625rem;
+}
+
+.session-notice:not(:target):not(.visible),
 .brand-dark,
 [data-mantine-color-scheme='dark'] .brand-light {
   display: none;

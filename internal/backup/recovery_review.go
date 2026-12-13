@@ -39,11 +39,13 @@ type RecoverySections struct {
 
 // RecoveryIdentity is the restored account information an administrator reviews.
 type RecoveryIdentity struct {
-	ID              string `json:"id"`
-	PrimaryEmail    string `json:"primaryEmail"`
-	Role            string `json:"role"`
-	MembershipState string `json:"membershipState"`
-	CredentialMode  string `json:"credentialMode"`
+	ID               string  `json:"id"`
+	PrimaryEmail     string  `json:"primaryEmail,omitempty"`
+	DisplayName      *string `json:"displayName,omitempty"`
+	IdentityProvider string  `json:"identityProvider,omitempty"`
+	Role             string  `json:"role"`
+	MembershipState  string  `json:"membershipState"`
+	CredentialMode   string  `json:"credentialMode"`
 }
 
 // RecoveryWorkspace summarizes the provider's observation of one retained VM.
@@ -259,7 +261,7 @@ func recoveryUsers(ctx context.Context, db recoveryQueryer) ([]string, error) {
 }
 
 func recoveryIdentities(ctx context.Context, db recoveryQueryer) ([]RecoveryIdentity, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,primary_email,role,membership_state,credential_mode FROM users ORDER BY primary_email,id`)
+	rows, err := db.QueryContext(ctx, `SELECT id,primary_email,role,membership_state,credential_mode,display_name,identity_provider FROM users ORDER BY primary_email,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +269,7 @@ func recoveryIdentities(ctx context.Context, db recoveryQueryer) ([]RecoveryIden
 	var identities []RecoveryIdentity
 	for rows.Next() {
 		var identity RecoveryIdentity
-		if err := rows.Scan(&identity.ID, &identity.PrimaryEmail, &identity.Role, &identity.MembershipState, &identity.CredentialMode); err != nil {
+		if err := rows.Scan(&identity.ID, &identity.PrimaryEmail, &identity.Role, &identity.MembershipState, &identity.CredentialMode, &identity.DisplayName, &identity.IdentityProvider); err != nil {
 			return nil, err
 		}
 		identities = append(identities, identity)

@@ -59,7 +59,7 @@ func TestMigrationPreflightOperation(t *testing.T) {
 	handler.Lookup = func(context.Context, *sql.Tx, string) (auth.Principal, error) {
 		return auth.Principal{
 			User: auth.User{ID: adminID, Role: role, MembershipState: "active", CredentialMode: "local"},
-			Session: auth.Session{UserID: adminID, Mode: "normal", TokenDigest: auth.TokenDigest(token),
+			Session: auth.Session{AuthMethod: "local", UserID: adminID, Mode: "normal", TokenDigest: auth.TokenDigest(token),
 				CSRFDigest: auth.TokenDigest(auth.CSRFToken(token)), AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)},
 			InstallationID: installationID, InstallationState: "active",
 		}, nil

@@ -181,13 +181,13 @@ async function readFixture(): Promise<Fixture> {
 
 async function signIn(page: Page, account: Account, role: string): Promise<string> {
   await page.goto('/auth/login');
-  await expect(page.getByRole('heading', { name: 'Log in to ShiftBox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await page.getByLabel('Email', { exact: true }).fill(account.email);
   const password = page.getByLabel('Password', { exact: true });
   await expect(password).toBeEditable();
   await password.focus();
   await page.keyboard.insertText(account.password);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect.poll(async () => (await page.request.get('/api/v1/session')).status()).toBe(200);
   const session = await (await page.request.get('/api/v1/session')).json();
   expect(session.user.role).toBe(role);

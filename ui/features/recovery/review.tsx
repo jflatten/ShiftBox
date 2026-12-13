@@ -1,5 +1,6 @@
 'use client';
 
+import { accountLabel, identityProviderLabel } from '../../lib/identity-label';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Stack, Text, Title } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -13,7 +14,7 @@ interface Review {
   version: number;
   state: 'identity_review' | 'provider_reconcile' | 'blocked' | 'authorization_review' | 'ready' | 'activated';
   sections: {
-    identities?: { id: string; primaryEmail: string; role: string; membershipState: string; credentialMode: string }[];
+    identities?: { id: string; primaryEmail?: string; displayName?: string | null; identityProvider?: string; role: string; membershipState: string; credentialMode: string }[];
     workspaces?: { workspaceId: string; match: string; power?: string }[];
   };
 }
@@ -133,8 +134,8 @@ export function RecoveryReview({ csrfToken, reviewId }: { csrfToken: string; rev
     <WorkflowStepper operation={operation} />
     {error !== undefined ? <APIProblemView error={error} /> : null}
     {state === 'identity_review' ? <Stack gap="sm">
-      {identities.map(person => <Checkbox key={person.id} label={person.primaryEmail}
-        description={`${person.role} · ${person.membershipState} · ${person.credentialMode}`}
+      {identities.map(person => <Checkbox key={person.id} label={person.primaryEmail || accountLabel(person)}
+        description={`${person.role} · ${person.membershipState} · ${person.identityProvider ? identityProviderLabel(person.identityProvider) : person.credentialMode}`}
         checked={checked.includes(person.id)} disabled={busy}
         onChange={event => {
           const selected = event.currentTarget.checked;

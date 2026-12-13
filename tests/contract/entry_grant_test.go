@@ -65,7 +65,7 @@ func TestAdministratorConnectionGrantRevocation(t *testing.T) {
 	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
 		return auth.NewStore(db).SaveSession(ctx, tx, auth.Session{ID: "admin-session", UserID: "owner",
 			TokenDigest: auth.TokenDigest(adminToken), CSRFDigest: auth.TokenDigest(auth.CSRFToken(adminToken)),
-			Mode: "normal", AuthenticatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)})
+			AuthMethod: "local", Mode: "normal", AuthenticatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)})
 	}); err != nil {
 		t.Fatal(err)
 	}

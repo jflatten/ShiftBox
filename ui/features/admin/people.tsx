@@ -2,12 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Anchor, Badge, Button, Group, Menu, Modal, NativeSelect, Pagination, Paper, Stack, Table, Text, TextInput, Title, UnstyledButton } from '@mantine/core';
+import { accountLabel, identityProviderLabel } from '../../lib/identity-label';
 import { usePeople, type Person } from './use-people';
 import { ShiftBoxShell } from '../../components/app-shell';
 import { APIProblemView } from '../../components/api-problem';
 import { APIProblemError, readProblem } from '../../lib/api-problem';
 import { SignInChoices } from '../session/sign-in';
 import { useSession } from '../../lib/use-session';
+import { IdentityLinkReview, readLinkReturn, type LinkReturn } from './identity-link-review';
 import { CreateLocalAccount } from './create-local-account';
 import { Offboarding } from './offboarding';
 import { ResetPassword } from './reset-password';
@@ -24,6 +26,9 @@ export function People() {
     current.installationState === 'active' && current.permissions.includes('user.list');
   const people = usePeople(current?.user.id, allowed);
   const data = allowed && !people.isError ? people.data : undefined;
+  const [linking, setLinking] = useState<Person>();
+  const [linkReturn, setLinkReturn] = useState<LinkReturn>();
+  const handledReturn = useRef('');
   const [selected, setSelected] = useState<Person>();
   const [reset, setReset] = useState<Person>();
   const [authenticator, setAuthenticator] = useState<Person>();
@@ -32,12 +37,25 @@ export function People() {
   const actionButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (selected || reset || authenticator || editing || !actionButton.current) return;
+    if (!data || !current || handledReturn.current === current.user.id) return;
+    handledReturn.current = current.user.id;
+    const result = readLinkReturn(current.user.id);
+    if (!result || !current.permissions.includes('user.approve')) return;
+    const pending = data.find(person => person.id === result.pendingId && person.membershipState === 'pending');
+    if (!pending) {
+      setResetNotice('This membership request has already been reviewed.');
+      return;
+    }
+    setLinkReturn(result);
+    setLinking(pending);
+  }, [data, current]);
+  useEffect(() => {
+    if (linking || selected || reset || authenticator || editing || !actionButton.current) return;
     // Disabling an account can remove the trigger from the updated table.
     const destination = actionButton.current.isConnected ? actionButton.current : heading.current;
     actionButton.current = null;
     destination?.focus();
-  }, [reset, authenticator, selected, editing]);
+  }, [reset, authenticator, selected, editing, linking]);
   return (
     <ShiftBoxShell session={current} alerts={[]} error={session.error ?? (allowed ? people.error : undefined) ?? undefined}>
       <Group justify="space-between" align="flex-start">
@@ -88,8 +106,22 @@ export function People() {
       {editing && allowed && (editing.membershipState === 'pending'
         ? current.permissions.includes('user.approve') : current.permissions.includes('user.change_role')) ? (
         <MembershipRoleForm person={editing} csrfToken={current.csrfToken}
+          onLink={editing.membershipState === 'pending' && editing.credentialMode === 'external' ? () => {
+            setLinkReturn(undefined);
+            setLinking(editing);
+            setEditing(undefined);
+          } : undefined}
           refresh={people.refetch} onClose={() => setEditing(undefined)} />
       ) : null}
+      {linking && data && current?.permissions.includes('user.approve') ? <IdentityLinkReview
+        key={linking.id} incoming={linking} people={data} csrfToken={current.csrfToken} userId={current.user.id}
+        local={current.authMethod === 'local'} returned={linkReturn} refresh={people.refetch}
+        onClose={() => { setLinking(undefined); setLinkReturn(undefined); }}
+        onLinked={name => {
+          setLinking(undefined);
+          setLinkReturn(undefined);
+          setResetNotice('Identity linked to ' + name + '.');
+        }} /> : null}
       {selected && allowed && current?.permissions.includes('user.disable') ? (
         <Offboarding person={selected} csrfToken={current.csrfToken}
           onClose={() => setSelected(undefined)} refresh={people.refetch} />
@@ -112,10 +144,10 @@ type SortColumn = typeof sortColumns[number]['key'];
 
 function sortValue(person: Person, column: SortColumn) {
   switch (column) {
-    case 'account': return person.displayName || person.primaryEmail;
+    case 'account': return accountLabel(person);
     case 'role': return roleLabels[person.role];
     case 'membershipState': return membershipLabels[person.membershipState];
-    case 'credentialMode': return credentialLabels[person.credentialMode];
+    case 'credentialMode': return person.identityProvider ? identityProviderLabel(person.identityProvider) : credentialLabels[person.credentialMode];
   }
 }
 
@@ -146,7 +178,7 @@ function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit,
     (!query || [person.displayName, person.primaryEmail].some(value => value?.toLocaleLowerCase().includes(query)))
   ).sort((a, b) => {
     const comparison = sortValue(a, sort.column).localeCompare(sortValue(b, sort.column), undefined, { numeric: true, sensitivity: 'base' }) ||
-      a.primaryEmail.localeCompare(b.primaryEmail) || a.id.localeCompare(b.id);
+      (a.primaryEmail ?? '').localeCompare(b.primaryEmail ?? '') || a.id.localeCompare(b.id);
     return sort.direction === 'ascending' ? comparison : -comparison;
   });
   const pageCount = Math.max(1, Math.ceil(matches.length / pageSize));
@@ -188,19 +220,19 @@ function PeopleTable({ people, currentUserID, canApprove, canChangeRole, onEdit,
               {visible.map(person => (
                 <Table.Tr key={person.id}>
                   <Table.Th scope="row">
-                    <Text size="sm" fw={600}>{person.displayName || person.primaryEmail}</Text>
-                    {person.displayName ? <Text size="xs" c="dimmed">{person.primaryEmail}</Text> : null}
+                    <Text size="sm" fw={600}>{accountLabel(person)}</Text>
+                    {person.displayName && person.primaryEmail && person.primaryEmail !== person.displayName ? <Text size="xs" c="dimmed">{person.primaryEmail}</Text> : null}
                     {person.id === currentUserID ? <Text size="xs" c="dimmed">You</Text> : null}
                     {person.membershipState === 'disabled' ? (
                       <Anchor size="sm" href={`/workspaces/?owner=${encodeURIComponent(person.id)}`}
-                        aria-label={`View workspaces for ${person.primaryEmail}`}>View workspaces</Anchor>
+                        aria-label={`View workspaces for ${person.primaryEmail || accountLabel(person)}`}>View workspaces</Anchor>
                     ) : null}
                   </Table.Th>
                   <Table.Td>{roleLabels[person.role]}</Table.Td>
                   <Table.Td><Badge variant="light" color={person.membershipState === 'active' ? 'green' : person.membershipState === 'pending' ? 'yellow' : 'gray'}>
                     {membershipLabels[person.membershipState]}
                   </Badge></Table.Td>
-                  <Table.Td>{credentialLabels[person.credentialMode]}</Table.Td>
+                  <Table.Td>{sortValue(person, 'credentialMode')}</Table.Td>
                   {hasActions ? (
                     <Table.Td><PersonActions person={person}
                       onEdit={(person.membershipState === 'pending' && canApprove) || (person.membershipState === 'active' && canChangeRole) ? onEdit : undefined}
@@ -238,7 +270,7 @@ function PersonActions({ person, onEdit, onReset, onResetAuthenticator, onDisabl
   if (!onEdit && !onReset && !onResetAuthenticator && !onDisable) return <Text size="sm" c="dimmed">—</Text>;
   const run = (action: PersonAction) => { if (trigger.current) action(person, trigger.current); };
   return <Menu position="bottom-end" withinPortal transitionProps={{ duration: 0 }}>
-    <Menu.Target><Button ref={trigger} size="xs" variant="default" aria-label={`Actions for ${person.primaryEmail}`}>Actions</Button></Menu.Target>
+    <Menu.Target><Button ref={trigger} size="xs" variant="default" aria-label={`Actions for ${person.primaryEmail || accountLabel(person)}`}>Actions</Button></Menu.Target>
     <Menu.Dropdown>
       {onEdit ? <Menu.Item onClick={() => run(onEdit)}>{person.membershipState === 'pending' ? 'Approve account' : 'Change role'}</Menu.Item> : null}
       {onReset ? <Menu.Item onClick={() => run(onReset)}>Reset password</Menu.Item> : null}
@@ -248,10 +280,11 @@ function PersonActions({ person, onEdit, onReset, onResetAuthenticator, onDisabl
   </Menu>;
 }
 
-function MembershipRoleForm({ person, csrfToken, refresh, onClose }: {
+function MembershipRoleForm({ person, csrfToken, refresh, onClose, onLink }: {
   person: Person;
   csrfToken: string;
   refresh: () => Promise<unknown>;
+  onLink?: () => void;
   onClose: () => void;
 }) {
   const [role, setRole] = useState('');
@@ -288,14 +321,16 @@ function MembershipRoleForm({ person, csrfToken, refresh, onClose }: {
       onClose={saving ? () => {} : onClose} closeOnClickOutside={false} closeOnEscape={!saving} withCloseButton={!saving}
       transitionProps={{ duration: 0 }}>
       <Stack gap="md">
-        <Text fw={600}>{person.primaryEmail}</Text>
+        <Text fw={600}>{person.primaryEmail || accountLabel(person)}</Text>
+        {!person.primaryEmail && person.identityProvider ? <Text size="sm">{identityProviderLabel(person.identityProvider)}</Text> : null}
         <Text size="sm" c="dimmed">{approving ? 'Choose a role to approve this account for access to ShiftBox.' : `Current role: ${roleLabels[person.role]}`}</Text>
-        <NativeSelect label="Role" aria-label={`Role for ${person.primaryEmail}`} value={role} disabled={saving || stale}
+        <NativeSelect label="Role" aria-label={`Role for ${person.primaryEmail || accountLabel(person)}`} value={role} disabled={saving || stale}
           onChange={event => setRole(event.currentTarget.value)}
           data={[{ value: '', label: 'Choose role' }, { value: 'member', label: 'Member' },
             { value: 'administrator', label: 'Administrator' }]} />
         {error !== undefined ? <APIProblemView error={error} /> : null}
         {stale ? <Button variant="default" onClick={async () => { await refresh(); onClose(); }}>Refresh membership</Button> : null}
+        {onLink ? <Group><Button variant="default" disabled={saving || stale} onClick={onLink}>Link to existing account</Button></Group> : null}
         <Group justify="flex-end">
           <Button variant="default" data-autofocus disabled={saving} onClick={onClose}>Cancel</Button>
           <Button disabled={!canSave || stale} loading={saving} onClick={() => void save()}>

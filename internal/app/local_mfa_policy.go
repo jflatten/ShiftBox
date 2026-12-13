@@ -47,7 +47,7 @@ func (m *localMFA) handlers(lifetime context.Context, origin string, registry *p
 				if err := tx.QueryRowContext(ctx, "SELECT local_mfa_mode,local_mfa_version FROM installations WHERE id=$1", m.installation).Scan(&policy.Mode, &policy.Version); err != nil {
 					return nil, err
 				}
-				policy.CanChange = p.InstallationState == "active" && p.User.CredentialMode == "local" && p.Session.Mode == "normal" && p.InstallationID == m.installation
+				policy.CanChange = p.InstallationState == "active" && p.Session.AuthMethod == "local" && p.User.CredentialMode == "local" && p.Session.Mode == "normal" && p.InstallationID == m.installation
 				if !policy.CanChange {
 					policy.Reason = "Sign in with an active local administrator account to change this policy."
 				}
@@ -127,7 +127,7 @@ func (m *localMFA) confirmChange(lifetime, ctx context.Context, tx *sql.Tx, r *h
 		return nil, err
 	}
 	a, ok := m.attempt(in.ChangeID)
-	if !ok || !a.verified || !a.matchesPrincipal(p) || a.version != policy.Version || a.target == policy.Mode {
+	if !ok || a.action.Operation != "" || !a.verified || !a.matchesPrincipal(p) || a.version != policy.Version || a.target == policy.Mode {
 		return nil, web.Problem{Status: 409, Code: "local_mfa.verification_required", Title: "Start verification again for this sign-in policy"}
 	}
 	now := m.now()
