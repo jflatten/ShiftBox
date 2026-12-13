@@ -57,7 +57,11 @@ func (e workspaceExecutor) Observe(ctx context.Context, op operation.Operation, 
 	if executor == nil {
 		return "", false, provider.ErrInvalidState
 	}
+	e.logStep(op, step, "started")
 	evidence, done, err := executor.Observe(ctx, op, step)
+	if done || err != nil {
+		e.logResult(op, step, err)
+	}
 	return evidence, done, workspaceEffectError(op, err)
 }
 
@@ -68,7 +72,41 @@ func (e workspaceExecutor) Apply(ctx context.Context, op operation.Operation, st
 		return "", provider.ErrInvalidState
 	}
 	evidence, err := executor.Apply(ctx, op, step)
+	e.logResult(op, step, err)
 	return evidence, workspaceEffectError(op, err)
+}
+
+// Reconciliation can observe a step repeatedly. Use a stable console key
+// per transition and never copy raw provider errors or inventory into Logs.
+func (e workspaceExecutor) logStep(op operation.Operation, step operation.Step, status string) {
+	if op.WorkspaceID == nil || (op.Type != "provision" && op.Type != "start" && op.Type != "rebuild") {
+		return
+	}
+	var store *Store
+	if op.Type == "provision" {
+		store = e.launch.provision.store
+	} else {
+		store = e.power.store
+	}
+	if store.LaunchLogs == nil {
+		return
+	}
+	line := step.Label + "…"
+	if status == "failed" {
+		line = step.Label + " failed."
+	}
+	if status == "completed" {
+		line = "Workspace setup complete."
+	}
+	store.LaunchLogs.Append(*op.WorkspaceID, op.ID+"/"+step.Key+"/"+status, "[controller] "+line+"\n")
+}
+
+func (e workspaceExecutor) logResult(op operation.Operation, step operation.Step, err error) {
+	if _, failed := errors.AsType[*operation.StepFailure](err); failed {
+		e.logStep(op, step, "failed")
+	} else if err == nil && step.Index == len(op.Steps)-1 {
+		e.logStep(op, step, "completed")
+	}
 }
 
 func workspaceEffectError(op operation.Operation, err error) error {

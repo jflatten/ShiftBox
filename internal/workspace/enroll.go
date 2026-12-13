@@ -99,7 +99,7 @@ func (e *LaunchExecutor) Apply(ctx context.Context, op operation.Operation, step
 	default:
 		return "", provider.ErrOutcomeUnknown
 	}
-	timed := e.provision.store.observeLaunchTiming(ctx, op.ID)
+	timed := e.provision.store.observeLaunchTiming(ctx, op.ID, req.Ref.WorkspaceID)
 	deliverStarted := time.Now()
 	_, err = e.enrollment.Deliver(ctx, op.ID, got, e.now(), e.mediaRoot, e.endpoint, e.pollEndpoint, e.provision.provider.DeliverEnrollment)
 	provider.ReportLaunchTiming(timed, "enrollment_delivery", deliverStarted, err)

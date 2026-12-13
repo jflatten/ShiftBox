@@ -8,14 +8,15 @@ import (
 )
 
 func (d devContainer) measurePhase(phase string, started time.Time, err error) {
-	if d.timing == nil {
-		return
-	}
 	outcome := "succeeded"
 	if err != nil {
 		outcome = "failed"
 	}
-	d.timing(phase, time.Since(started), outcome)
+	elapsed := time.Since(started)
+	d.setupLog(strings.ReplaceAll(phase, "_", " ") + " " + outcome + " (" + elapsed.Round(time.Millisecond).String() + ")")
+	if d.timing != nil {
+		d.timing(phase, elapsed, outcome)
+	}
 }
 
 // devContainerCLITimings reads the pinned CLI's JSON command stop events.

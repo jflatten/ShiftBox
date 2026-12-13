@@ -958,6 +958,47 @@ func TestEnrollmentGrantReplay(t *testing.T) {
 		if _, err := db.Exec("UPDATE operations SET status='succeeded' WHERE id=$1", rebuildID); err != nil {
 			t.Fatal(err)
 		}
+		// A large background push can continue after setup completes. Only its
+		// admitted dispatch can still send output, and only until the grant ends.
+		t.Run("late cache push logs", func(t *testing.T) {
+			const id = rebuildID
+			const stamp = "2006-01-02T15:04:05.000000000Z"
+			if _, err := db.Exec(`UPDATE operations SET finished_at=$1 WHERE id=$2`, now.Add(-2*time.Minute).Format(stamp), id); err != nil {
+				t.Fatal(err)
+			}
+			check := func(version int64, allowed bool) {
+				t.Helper()
+				workspace, err := enrollment.AuthorizeWorkspaceLog(ctx, leaf, now, id, version)
+				if allowed && (err != nil || workspace != "work") || !allowed && !errors.Is(err, guest.ErrGuestUnauthorized) {
+					t.Errorf("AuthorizeWorkspaceLog(rebuild, %d) = %q, %v, want allowed=%v", version, workspace, err, allowed)
+				}
+			}
+			check(7, false)
+			if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`INSERT INTO resource_profiles(id,name,cpu_count,memory_mib,disk_mib,enabled,version)
+				VALUES('push-profile','Cache profile',2,1024,40,1,1);
+				INSERT INTO project_templates(id,owner_user_id,name,state,current_revision,created_at,updated_at,version)
+				VALUES('push-project','owner','Push project','active',1,'now','now',1);
+				INSERT INTO template_revisions(template_id,revision,repository_url,repository_ref,devcontainer_path,resource_profile_id,platform_artifact_id,secret_names_json,created_by,created_at)
+				VALUES('push-project',1,'https://github.com/example/test','main','devcontainer.json','push-profile','artifact','[]','owner','now')`)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO built_image_attempts(id,installation_id,project_id,workspace_id,workspace_generation,operation_id,
+				dispatch_version,target_os,target_arch,repository_url,config_path,config_sha256,policy_generation,source_authorization_version,
+				kind,state,created_at,expires_at,storage_path,storage_generation)
+				VALUES('push',$1,'push-project','work',1,$2,7,'linux','amd64','repo','config',$3,1,1,'rebuild','receiving',$4,$5,'cache',1)`,
+				install, id, strings.Repeat("a", 64), now.Add(-3*time.Minute).Format(stamp), now.Add(time.Minute).Format(stamp)); err != nil {
+				t.Fatal(err)
+			}
+			check(7, true)
+			check(6, false)
+			if _, err := db.Exec("UPDATE built_image_attempts SET expires_at=$1 WHERE id='push'", now.Add(-2*time.Minute).Format(stamp)); err != nil {
+				t.Fatal(err)
+			}
+			check(7, false)
+		})
 	})
 	// Repair uses its own command and report, with no repository arguments
 	// and no assertion that the development container reached waitFor.

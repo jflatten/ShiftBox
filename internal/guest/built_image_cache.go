@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"syscall"
@@ -57,10 +58,13 @@ func (d devContainer) selectBuiltImage(ctx context.Context) context.Context {
 	if hash == "" {
 		return ctx
 	}
+	d.setupLog("Checking for a cached project image.")
 	id, err := d.builtImage.lookup(ctx, hash)
 	if err != nil || !validLocalBuiltImage(id) {
+		d.setupLog("No usable cached image. Continuing with the project configuration.")
 		return ctx
 	}
+	d.setupLog("Cached project image downloaded and verified.")
 	return context.WithValue(ctx, builtImageSelectionKey{}, builtImageSelection{id: id, configSHA256: hash})
 }
 
@@ -104,7 +108,11 @@ func (d devContainer) queueBuiltImage(ctx context.Context, candidate devContaine
 		return
 	}
 	// A full worker queue leaves the ordinary launch or rebuild intact.
-	_ = d.builtImage.publish(ctx, candidate)
+	if err := d.builtImage.publish(ctx, candidate); err != nil {
+		d.setupLog("Image cache upload queue is busy. Skipping publication.")
+	} else {
+		d.setupLog("Queued project image for cache publication.")
+	}
 }
 
 type builtImageGuestTransport struct {
@@ -124,6 +132,7 @@ type builtImageNegotiation struct {
 type builtImageUpload struct {
 	request builtImageNegotiation
 	imageID string
+	record  func(string)
 }
 
 type builtImagePublication struct {
@@ -147,10 +156,10 @@ func newBuiltImageGuestTransport(stateDir, endpoint string, client *http.Client)
 	}
 }
 
-func (g *builtImageGuestTransport) forDispatch(dispatch guestDispatch) *builtImageGuest {
+func (g *builtImageGuestTransport) forDispatch(dispatch guestDispatch, record func(string)) *builtImageGuest {
 	built := &builtImageGuest{
 		publish: func(_ context.Context, image devContainerBuiltImage) error {
-			candidate := builtImageUpload{builtImageNegotiation{dispatch.ID, dispatch.Version, image.ConfigSHA256}, image.ID}
+			candidate := builtImageUpload{builtImageNegotiation{dispatch.ID, dispatch.Version, image.ConfigSHA256}, image.ID, record}
 			select {
 			case g.queue <- candidate:
 				return nil
@@ -161,13 +170,13 @@ func (g *builtImageGuestTransport) forDispatch(dispatch guestDispatch) *builtIma
 	}
 	if dispatch.Command == ensureDevelopmentCommand {
 		built.lookup = func(ctx context.Context, hash string) (string, error) {
-			return g.lookup(ctx, builtImageNegotiation{dispatch.ID, dispatch.Version, hash})
+			return g.lookup(ctx, builtImageNegotiation{dispatch.ID, dispatch.Version, hash}, record)
 		}
 	}
 	return built
 }
 
-func (g *builtImageGuestTransport) lookup(ctx context.Context, input builtImageNegotiation) (string, error) {
+func (g *builtImageGuestTransport) lookup(ctx context.Context, input builtImageNegotiation, record func(string)) (string, error) {
 	var hit struct {
 		Image string `json:"image"`
 	}
@@ -184,7 +193,7 @@ func (g *builtImageGuestTransport) lookup(ctx context.Context, input builtImageN
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	platform := "linux/" + runtime.GOARCH
-	if _, err := runBuiltImageDocker(ctx, "image", "pull", "--platform", platform, hit.Image); err != nil {
+	if err := transferBuiltImage(ctx, "pull", hit.Image, record); err != nil {
 		return "", err
 	}
 	out, err := runBuiltImageDocker(ctx, "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", hit.Image)
@@ -215,6 +224,9 @@ func (g *builtImageGuestTransport) publish(ctx context.Context, candidate builtI
 	var publication builtImagePublication
 	found, err := g.negotiate(ctx, "/publications", candidate.request, http.StatusCreated, &publication)
 	if err != nil || !found || publication.ExpiresAt.IsZero() {
+		if candidate.record != nil {
+			candidate.record("Image cache publication unavailable. Skipping upload.\n")
+		}
 		return
 	}
 	scope, ok := g.referenceScope(publication.Image, false)
@@ -227,6 +239,9 @@ func (g *builtImageGuestTransport) publish(ctx context.Context, candidate builtI
 	uploadCtx, stop := context.WithDeadline(ctx, publication.ExpiresAt)
 	defer stop()
 	if _, err := runBuiltImageDocker(uploadCtx, "image", "tag", candidate.imageID, publication.Image); err != nil {
+		if candidate.record != nil {
+			candidate.record("Could not tag the built image for upload.\n")
+		}
 		return
 	}
 	defer func() {
@@ -240,7 +255,7 @@ func (g *builtImageGuestTransport) publish(ctx context.Context, candidate builtI
 		if uploadCtx.Err() != nil {
 			return
 		}
-		_, err := runBuiltImageDocker(uploadCtx, "image", "push", "--platform", "linux/"+runtime.GOARCH, publication.Image)
+		err := transferBuiltImage(uploadCtx, "push", publication.Image, candidate.record)
 		if err == nil {
 			pushed = true
 			break
@@ -330,6 +345,11 @@ func (g *builtImageGuestTransport) referenceScope(value string, byDigest bool) (
 func validLocalBuiltImage(value string) bool {
 	id := digest.Digest(value)
 	return id.Validate() == nil && id.Algorithm() == digest.SHA256
+}
+
+func transferBuiltImage(ctx context.Context, verb, image string, record func(string)) error {
+	cmd := exec.CommandContext(ctx, dockerExecutable, "--host=unix:///var/run/docker.sock", "image", verb, "--platform", "linux/"+runtime.GOARCH, image)
+	return runImageTransfer(cmd, verb, record)
 }
 
 func runBuiltImageDocker(ctx context.Context, arguments ...string) ([]byte, error) {

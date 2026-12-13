@@ -25,7 +25,9 @@ func TestGuestPollPreparesRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gitCalls int
+	var log strings.Builder
 	runtime := devContainer{
+		logOutput: func(text string) { log.WriteString(text) },
 		workspace: project,
 		repository: &repositoryPreparation{
 			project: project,
@@ -61,6 +63,11 @@ func TestGuestPollPreparesRepository(t *testing.T) {
 	if err := applyGuestPoll(t.Context(), journal, runtime, 4, "running", json.RawMessage(dispatch)); err != nil {
 		t.Fatal(err)
 	}
+	for _, want := range []string{"git clone", "git reset", "repository preparation succeeded", "required hooks succeeded"} {
+		if !strings.Contains(log.String(), want) || strings.Contains(log.String(), "fixture-owner-token") {
+			t.Errorf("applyGuestPoll(checkout) = %q, want %q without credentials", log.String(), want)
+		}
+	}
 	if report := journal.report(); gitCalls != 3 || !report.Evidence.WaitForReached {
 		t.Errorf("repository Git calls = %d, report = %+v, want 3 Git calls followed by waitFor", gitCalls, report)
 	}
@@ -77,7 +84,9 @@ func TestGuestPollStopsAtRepositoryFailure(t *testing.T) {
 	dispatch := ensureDispatch()
 	dispatch.Repository = "https://github.com/example/repo.git"
 	dispatch.Config = "devcontainer.json"
+	var log strings.Builder
 	runtime := devContainer{
+		logOutput: func(text string) { log.WriteString(text) },
 		repository: &repositoryPreparation{
 			project: filepath.Join(state, "project"),
 			token: func(context.Context, string) (string, error) {
@@ -90,6 +99,9 @@ func TestGuestPollStopsAtRepositoryFailure(t *testing.T) {
 		},
 	}
 	report, err := journal.ensureDevelopment(t.Context(), dispatch, runtime)
+	if !strings.Contains(log.String(), "repository preparation failed") || strings.Contains(log.String(), "fixture-secret-value") {
+		t.Errorf("ensureDevelopment(authorization failure) = %q, want classified failure", log.String())
+	}
 	if err != nil || report.Status != "failed" || report.Problem != "guest.repository_preparation_failed" ||
 		report.Evidence.WaitForReached || !validConfigurationReport(report) {
 		t.Errorf("ensureDevelopment(repository failure) = (%+v, %v), want a bounded repository failure", report, err)
@@ -263,13 +275,13 @@ func TestBitbucketBootstrapHeader(t *testing.T) {
 	check := func(repository, wantUser, other string) {
 		t.Helper()
 		args := []string{"config", "--get-urlmatch", "http.extraheader", repository}
-		got, err := runRepositoryGit(t.Context(), dir, repository, "fixture-token", args...)
+		got, err := runRepositoryGit(t.Context(), dir, repository, "fixture-token", nil, args...)
 		want := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(wantUser+":fixture-token"))
 		if err != nil || strings.TrimSpace(string(got)) != want {
 			t.Errorf("bootstrap header for %s = %q, %v, want %q", repository, got, err, want)
 		}
 		args[len(args)-1] = other
-		got, err = runRepositoryGit(t.Context(), dir, repository, "fixture-token", args...)
+		got, err = runRepositoryGit(t.Context(), dir, repository, "fixture-token", nil, args...)
 		if err == nil || len(got) != 0 {
 			t.Errorf("bootstrap header for %s when cloning %s = %q, %v, want absent", other, repository, got, err)
 		}

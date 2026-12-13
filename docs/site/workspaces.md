@@ -37,7 +37,7 @@ A muted icon with a minus indicates that the service is unavailable. A red X ind
 
 **Failed** shows the service’s reason. **Timed out** means the twelve-minute startup deadline passed. **Status unknown** means ShiftBox needs fresh evidence. Both views update as checks complete. If a service recovers after a failed or timed-out open, select it again. Helper pairing or Desktop setup guidance applies to the computer that initiated the request.
 
-Open **Actions → View progress** to follow the operation. The **Performance** tab shows launch and start timings. Workspace owners can open **Logs** for remaining setup hooks and requested VS Code extensions, including installation failures. Healthy services remain usable during optional setup. [Read the launch timings]({{ '/first-workspace/' | relative_url }}#check-a-launch-or-start)
+Open **Actions → View progress** to follow the operation. The **Performance** tab shows launch and start timings. Open **Logs** during launch to follow provisioning, Git checkout, image pulls and pushes, Dev Container builds and Features, dotfiles, project hooks, service checks and VS Code extension installation. Only the workspace owner can see this stream. The controller keeps a limited recent history in memory. Avoid printing secrets from setup scripts. Healthy services remain usable during optional setup. [Read the launch timings]({{ '/first-workspace/' | relative_url }}#check-a-launch-or-start)
 
 <a id="claude-code-on-a-paired-mac"></a>
 

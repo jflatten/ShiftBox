@@ -11,7 +11,7 @@ const connectionState = {
   disconnected: { label: 'Disconnected', color: 'red' },
 } as const;
 
-const scrollbackLimit = 512 * 1024;
+const scrollbackLimit = 1024 * 1024;
 
 export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
   const [output, setOutput] = useState('');
@@ -59,7 +59,7 @@ export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
       <Stack gap="sm">
         <Group justify="space-between">
           <Group gap="sm">
-            <Title order={2} size="h4">Dev Container logs</Title>
+            <Title order={2} size="h4">Workspace launch logs</Title>
             <Box role="status">
               <Chip checked readOnly hidden icon={false} color={status.color} variant="filled" size="xs">{status.label}</Chip>
             </Box>
@@ -78,7 +78,7 @@ export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
         </Group>
         {dotfiles?.workspaceId === workspaceId && <Text size="sm" role="status">{dotfiles.text}</Text>}
         <ScrollArea h={420} type="auto" offsetScrollbars viewportRef={viewport}
-          viewportProps={{ tabIndex: 0, role: 'region', 'aria-label': 'Dev Container output' }}
+          viewportProps={{ tabIndex: 0, role: 'region', 'aria-label': 'Workspace launch output' }}
           onScrollPositionChange={({ y }) => {
             const view = viewport.current;
             if (view && view.scrollHeight - view.clientHeight - y > 40) setFollowing(false);
@@ -89,11 +89,11 @@ export function WorkspaceLogs({ workspaceId }: { workspaceId: string }) {
               style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{output}</Box>
           ) : (
             <Text ff="inherit" size="sm" p="sm">
-              {connection === 'disconnected' ? 'Unable to open the log stream.' : 'Waiting for Dev Container output…'}
+              {connection === 'disconnected' ? 'Unable to open the log stream.' : 'Waiting for workspace launch output…'}
             </Text>
           )}
         </ScrollArea>
-        <Text size="xs" c="dimmed">Shows recent setup output from this controller session.</Text>
+        <Text size="xs" c="dimmed">Recent launch, build, and setup output from this controller session.</Text>
       </Stack>
     </Paper>
   );

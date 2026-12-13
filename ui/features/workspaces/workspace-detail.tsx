@@ -242,7 +242,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin, showLogs = false
             </Tabs.Panel>
             {canViewLogs ? (
               <Tabs.Panel value="logs" pt="lg">
-                <WorkspaceLogs workspaceId={id} />
+                <WorkspaceLogs key={id} workspaceId={id} />
               </Tabs.Panel>
             ) : null}
             <Tabs.Panel value="connections" pt="lg" tabIndex={hasPreviews || admin ? undefined : 0} keepMounted>

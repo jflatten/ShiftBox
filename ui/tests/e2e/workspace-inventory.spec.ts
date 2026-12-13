@@ -289,7 +289,7 @@ for (const first of ['ssh', 'code-server'] as const) {
       await page.getByRole('button', { name: 'Next page' }).click();
       await expect(page.getByText('No workspaces on this page.')).toBeVisible();
       await detail.getByRole('tab', { name: 'Logs' }).click();
-      await expect(detail.getByRole('region', { name: 'Dev Container output' })).toContainText(setup[0]);
+      await expect(detail.getByRole('region', { name: 'Workspace launch output' })).toContainText(setup[0]);
       const waiting = first === 'ssh' ? 'VS Code · Starting' : 'SSH · Starting';
       await expect(detail.getByRole('button', { name: waiting })).toBeDisabled();
       expect(opens).toEqual([]);
@@ -322,7 +322,7 @@ for (const first of ['ssh', 'code-server'] as const) {
         await expect.poll(() => context.pages().filter(tab => tab.url().startsWith('https://workspace.test/')).length).toBe(1);
         expect(local).toEqual([]);
       }
-      await expect(detail.getByRole('region', { name: 'Dev Container output' })).toContainText(setup[1]);
+      await expect(detail.getByRole('region', { name: 'Workspace launch output' })).toContainText(setup[1]);
       await page.getByRole('button', { name: `Actions for ${row.name}` }).click();
       const setupLogs = page.getByRole('menuitem', { name: 'View setup logs' });
       const logsURL = await setupLogs.getAttribute('href');
@@ -334,7 +334,7 @@ for (const first of ['ssh', 'code-server'] as const) {
       await expect(detail.getByRole('button', { name: ready })).toHaveCount(0);
       await page.goto(logsURL!);
       await expect(page.getByRole('tab', { name: 'Logs' })).toHaveAttribute('aria-selected', 'true');
-      await expect(page.getByRole('region', { name: 'Dev Container output' })).toContainText(setup[1]);
+      await expect(page.getByRole('region', { name: 'Workspace launch output' })).toContainText(setup[1]);
     } finally {
       finish();
       for (const release of streams) release();

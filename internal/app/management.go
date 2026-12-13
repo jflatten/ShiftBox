@@ -47,7 +47,7 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 	}
 	var monitor *workspace.ServiceMonitor
 	if len(tunnels) == 1 {
-		state.PrimaryServices = newPrimaryServices(db, tunnels[0], hosts, now)
+		state.PrimaryServices = newPrimaryServices(db, tunnels[0], hosts, now, &state.workspaceLogs)
 		monitor = state.PrimaryServices.Monitor
 	}
 	listWorkspaces, getWorkspace := web.WorkspaceReadHandlers(db, origin, now, state.workspaceRetentionStatus, monitor)

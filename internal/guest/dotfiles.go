@@ -26,7 +26,7 @@ func (d devContainer) runDotfiles(ctx context.Context, primary, repository strin
 	if err != nil || home == "" || !dockerContainerID.MatchString(primary) {
 		return "install_failed"
 	}
-	d.logOutput = nil
+	d.setupLog("Starting personal dotfiles setup.")
 	// JSON mode gives exec a PTY and sends child output to the CLI logger.
 	// Text mode keeps the worker's classified result on the stdout pipe.
 	out, err := d.commandWithLogFormat(ctx, "exec", "text", "--container-id", primary, "--", dotfilesExecutable, "dotfiles-install", strconv.FormatInt(deadline.UnixNano(), 10), home, repository)
@@ -61,7 +61,7 @@ func (d devContainer) stopDotfiles(ctx context.Context, primary string, deadline
 }
 
 // RunWorkspaceDotfiles executes inside the final container as its configured
-// remote user. Only the bounded result is printed to the VM agent.
+// remote user. Only the classified result goes to stdout. Progress uses stderr.
 func RunWorkspaceDotfiles(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) < 2 {
 		return errors.New("missing dotfiles deadline")
@@ -79,7 +79,7 @@ func RunWorkspaceDotfiles(ctx context.Context, args []string, stdout io.Writer) 
 	case "dotfiles-install":
 		if len(args) == 4 && validHomeTarget(args[2]) && ValidGitRepository(args[3]) && !deadline.After(time.Now().Add(5*time.Minute)) {
 			outcome, err := superviseDotfiles(ctx, deadline, func(ctx context.Context) string {
-				return installWorkspaceDotfiles(ctx, args[2], args[3], func(ctx context.Context, repository string) error {
+				return installWorkspaceDotfiles(ctx, args[2], args[3], os.Stderr, func(ctx context.Context, repository string) error {
 					token, err := ReadLocalGitToken(ctx, SecretSocketPath, repository)
 					if err == nil && !ValidGitAccessToken(token) {
 						return ErrGuestUnauthorized
@@ -187,7 +187,7 @@ func reconcileDotfilesWorker(ctx context.Context, deadline time.Time) error {
 	}
 }
 
-func installWorkspaceDotfiles(ctx context.Context, home, repository string, authorize func(context.Context, string) error) string {
+func installWorkspaceDotfiles(ctx context.Context, home, repository string, output io.Writer, authorize func(context.Context, string) error) string {
 	target := filepath.Join(home, "dotfiles")
 	if ctx.Err() != nil {
 		return dotfilesResult(ctx, "interrupted")
@@ -207,12 +207,12 @@ func installWorkspaceDotfiles(ctx context.Context, home, repository string, auth
 	defer os.RemoveAll(stage)
 	source, _ := url.Parse(repository)
 	credential := "credential.https://" + source.Host + "."
-	cmd := exec.CommandContext(ctx, "git", "-c", "http.followRedirects=false", "-c", "core.hooksPath=/dev/null", "clone",
+	cmd := exec.CommandContext(ctx, "git", "-c", "http.followRedirects=false", "-c", "core.hooksPath=/dev/null", "clone", "--progress",
 		"--no-recurse-submodules", "--config", credential+"helper=", "--config", credential+"helper=!"+dotfilesExecutable+" git credential",
 		"--config", credential+"useHttpPath=true", "--", repository, stage)
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GIT_ALLOW_PROTOCOL=https", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-	if err := runDotfilesProcess(cmd); err != nil {
+	if err := runDotfilesProcess(cmd, output); err != nil {
 		return dotfilesResult(ctx, "clone_failed")
 	}
 	if ctx.Err() != nil {
@@ -233,10 +233,11 @@ func installWorkspaceDotfiles(ctx context.Context, home, repository string, auth
 		if err != nil {
 			return "install_failed"
 		}
+		fmt.Fprintln(output, "Running ~/dotfiles/"+name)
 		cmd := exec.CommandContext(ctx, path)
 		cmd.Dir = target
 		cmd.Env = append(cmd.Environ(), "HOME="+home, "GIT_TERMINAL_PROMPT=0")
-		if err := runDotfilesProcess(cmd); err != nil {
+		if err := runDotfilesProcess(cmd, output); err != nil {
 			return dotfilesResult(ctx, "install_failed")
 		}
 		return dotfilesResult(ctx, "installed")
@@ -255,8 +256,10 @@ func dotfilesResult(ctx context.Context, result string) string {
 	}
 }
 
-func runDotfilesProcess(cmd *exec.Cmd) error {
-	// Nil standard streams connect to /dev/null. A new group lets cancellation
+func runDotfilesProcess(cmd *exec.Cmd, output io.Writer) error {
+	cmd.Stdout, cmd.Stderr = output, output
+	cmd.WaitDelay = 2 * time.Second
+	// Stdin stays disconnected. A new group lets cancellation
 	// stop Git helpers and installer children before a terminal result escapes.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

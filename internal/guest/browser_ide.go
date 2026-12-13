@@ -55,6 +55,7 @@ func (d devContainer) startIDE(ctx context.Context, id string, customizations []
 		return errBrowserIDE
 	}
 	started := time.Now()
+	d.setupLog("Checking the VS Code Server mount.")
 	mounted, err := d.codeServerMounted(ctx, id)
 	d.measurePhase("ide_mount", started, err)
 	if err != nil {
@@ -62,6 +63,7 @@ func (d devContainer) startIDE(ctx context.Context, id string, customizations []
 	}
 	if !mounted {
 		started = time.Now()
+		d.setupLog("Installing VS Code Server.")
 		err := d.installCodeServer(ctx, id)
 		d.measurePhase("ide_install", started, err)
 		if err != nil {
@@ -80,6 +82,7 @@ func (d devContainer) startIDE(ctx context.Context, id string, customizations []
 	} else if err := d.installExtensions(ctx, id, requestedExtensions(ctx, customizations)); err != nil {
 		slog.WarnContext(ctx, "Could not install all Dev Container VS Code extensions")
 	}
+	d.setupLog("Starting VS Code Server and checking its socket.")
 	startCtx, cancel := context.WithTimeout(ctx, codeServerStartTimeout)
 	defer cancel()
 	started = time.Now()

@@ -24,6 +24,7 @@ test('follows log updates across reconnects and closes on unmount', () => {
   Object.defineProperty(globalThis, 'EventSource', { configurable: true, value: LogStream });
   try {
     const { unmount } = render(<MantineProvider><WorkspaceLogs workspaceId="workspace-1" /></MantineProvider>);
+    expect(screen.getByRole('heading', { name: 'Workspace launch logs' })).toBeVisible();
     const stream = LogStream.latest;
     expect(stream.url).toBe('/api/v1/workspaces/workspace-1/logs');
     act(() => {
@@ -39,11 +40,12 @@ test('follows log updates across reconnects and closes on unmount', () => {
       stream.output('1', 'Building image\n');
       // SSE reconnects replay the persisted result independently of console cursors.
       stream.dispatchEvent(new MessageEvent('workspace.dotfiles', { data: JSON.stringify({ text: 'Dotfiles installed.' }) }));
-      stream.output('2', '<img src=x onerror=alert(1)>\n');
+      stream.output('2', '[docker push] layer uploaded\n[dotfiles] running install.sh\n');
+      stream.output('3', '<img src=x onerror=alert(1)>\n');
     });
     expect(screen.getByText('Reconnecting…')).toBeVisible();
-    const output = screen.getByRole('region', { name: 'Dev Container output' });
-    expect(output.textContent).toBe('Building image\n<img src=x onerror=alert(1)>\n');
+    const output = screen.getByRole('region', { name: 'Workspace launch output' });
+    expect(output.textContent).toBe('Building image\n[docker push] layer uploaded\n[dotfiles] running install.sh\n<img src=x onerror=alert(1)>\n');
     expect(output.querySelector('img')).toBeNull();
     expect(screen.getAllByText('Dotfiles installed.')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Resume auto-scroll' }));
