@@ -5,8 +5,15 @@ description: Pause all ShiftBox ECS deployments in shiftbox-testing for the nigh
 
 # Goodnight
 
-Run the [testing inventory and scope checks](references/inventory.md) first.
-Use only `shiftbox-testing`, account `888293065132`, region `us-east-2`.
+## Verify AWS access first
+
+Before inventory or any other AWS call, run `aws sts get-caller-identity`
+using the [shared identity check](references/inventory.md#verify-aws-identity-first).
+If credentials are missing or expired, ask the user to authenticate with
+`shiftbox-testing` and wait. Resume only after the check succeeds for
+account `888293065132` in `us-east-2`. Complete the remaining inventory
+and scope checks before making changes.
+
 Repeat the service and host steps for each verified
 deployment, using its own `cluster` and `host`.
 

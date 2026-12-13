@@ -4,12 +4,24 @@ Use this check before either power operation. Work from live IDs on every run.
 Run the commands separately and stop on errors. Keep the profile and region on
 **every** AWS call, including retries, waiters and diagnostics.
 
+## Verify AWS identity first
+
 ```sh
 aws sts get-caller-identity --profile shiftbox-testing --region us-east-2 --query Account --output text
 ```
 
-Require exactly `888293065132`. If authentication fails or the account differs,
-stop. Never fall back to a default profile.
+Continue to inventory only if the command succeeds and returns exactly
+`888293065132`. Never fall back to another profile.
+
+- For missing, expired or invalid credentials, pause and ask the user
+  “Please authenticate locally with the `shiftbox-testing` AWS profile and
+  let me know when you're signed in.” Wait for their reply, then rerun the
+  same identity check before proceeding. Never ask for credentials in chat.
+- For a different account or any other error, stop and report the mismatch
+  or error. Retry from this step after the issue is resolved.
+
+This checks identity only. Stop on any subsequent access denial and report
+the failed operation.
 
 ## Identify the deployments and the router
 
