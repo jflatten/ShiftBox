@@ -21,6 +21,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
+COPY branding/icons/ ./branding/icons/
 COPY internal/ ./internal/
 COPY migrations/ ./migrations/
 COPY LICENSE ./
