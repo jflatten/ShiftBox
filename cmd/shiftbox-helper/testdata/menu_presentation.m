@@ -86,7 +86,8 @@ int main(int argc, char **argv) {
         ShiftBoxMenu *controller = [[[ShiftBoxMenu alloc] init] autorelease];
         NSMutableDictionary *snapshot = [@{
             @"Origin": @"https://test.shiftbox.dev", @"Connection": @"Offline", @"Pairing": @"Paired",
-            @"ControllerVersion": @"controller-12", @"HelperVersion": @"helper-8", @"LastSeenLabel": @"yesterday",
+            @"ControllerVersion": @"dev-20261213090909-123456abcdef", @"HelperVersion": @"development-e033ae170913",
+            @"AccountLabel": @"alex@example.test", @"LastSeenLabel": @"yesterday",
             @"Compatibility": @"Compatible", @"StartupStatus": @"Starts automatically at login",
             @"UpdateStatus": @"Update failed", @"Detail": @"A diagnostic", @"RetryAvailable": @YES, @"UpdateAvailable": @YES,
             @"PairAction": @"Re-pair Helper…", @"LoginSettings": @YES
@@ -97,7 +98,7 @@ int main(int argc, char **argv) {
         [controller updateMenu:menu];
         // A stale update failure must not widen the menu or obscure what Retry will do.
         NSArray *titles = [menu.itemArray valueForKey:@"title"];
-        NSArray *wanted = @[@"Controller: https://test.shiftbox.dev", @"Connection: Offline", @"Pairing: Paired",
+        NSArray *wanted = @[@"Controller: https://test.shiftbox.dev", @"User: alex@example.test", @"Connection: Offline", @"Pairing: Paired",
             @"Change Controller…", @"Re-pair Helper…", @"Retry Update", @"Open Login Items Settings…", @"About ShiftBox Helper"];
         NSArray *shown = [titles filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *title, NSDictionary *bindings) { return title.length > 0; }]];
         require([shown isEqualToArray:wanted], [NSString stringWithFormat:@"compact menu = %@, want %@", shown, wanted]);
@@ -109,7 +110,7 @@ int main(int argc, char **argv) {
         checkLight(menu, @"Pairing: Paired", NSImageNameStatusAvailable);
         NSAlert *alert = [controller aboutAlert];
         require([alert.messageText isEqual:@"About ShiftBox Helper"], @"About title");
-        for (NSString *field in @[@"controller-12", @"helper-8", @"yesterday", @"Compatible", @"Starts automatically at login", @"Update failed", @"A diagnostic"]) {
+        for (NSString *field in @[@"Controller version: 123456abcdef (last seen yesterday)", @"Helper version: e033ae170913", @"Compatible", @"Starts automatically at login", @"Update failed", @"A diagnostic"]) {
             require([alert.informativeText containsString:field], [NSString stringWithFormat:@"About is missing %@", field]);
         }
         // About exposes the same update command for a new offer and for a retry.
@@ -154,6 +155,7 @@ int main(int argc, char **argv) {
             snapshot[@"Connection"] = states[0];
             snapshot[@"Pairing"] = states[1];
             [controller updateMenu:menu];
+            require(![menu itemWithTitle:@"User: alex@example.test"], @"Only a paired session should show the user");
             NSString *connection = [states[0] length] ? states[0] : @"Unknown";
             checkLight(menu, [NSString stringWithFormat:@"Connection: %@", connection], states[2]);
             checkLight(menu, [NSString stringWithFormat:@"Pairing: %@", states[1]], states[3]);

@@ -53,10 +53,10 @@ func TestMacRefreshDeniedKeychain(t *testing.T) {
 		t.Fatalf("denied refresh made %d requests or changed the saved state, want untouched aliases and selection", requests)
 	}
 	h.store = &memoryHelperStore{origin: origin, session: helperSession{
-		AccountID: "owner", Credential: strings.Repeat("A", 43), ExpiresAt: time.Now().Add(time.Hour),
+		AccountID: "owner", AccountLabel: "alex@example.test", Credential: strings.Repeat("A", 43), ExpiresAt: time.Now().Add(time.Hour),
 	}}
 	h.refresh(t.Context())
-	if got := h.menu.snapshot(); got.Pairing != "Paired" || requests == 0 || h.selected.Generation == 0 {
+	if got := h.menu.snapshot(); got.Pairing != "Paired" || got.AccountLabel != "alex@example.test" || requests == 0 || h.selected.Generation == 0 {
 		t.Errorf("refresh after Keychain access returns = %+v, requests %d, want existing pairing adopted", got, requests)
 	}
 }

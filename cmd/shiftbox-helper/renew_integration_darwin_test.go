@@ -81,7 +81,13 @@ func TestMacDurablePairingControllerTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sel := helperSelection{Origin: origin, AccountID: s.AccountID, KeychainSlot: "saved"}
+	// A Mac paired before the controller supplied a display name must recover
+	// its missing label at renewal without another approval.
+	if _, err := db.ExecContext(t.Context(), `UPDATE users SET primary_email='', display_name='Alex Example' WHERE id=$1`, s.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	s.AccountLabel = ""
+	sel := helperSelection{Origin: origin, AccountID: s.AccountID, KeychainSlot: "saved", Generation: 1}
 	secrets := &memoryHelperStore{origin: "saved", session: s}
 	dir := t.TempDir()
 	if err := database.Transaction(t.Context(), db, func(tx *sql.Tx) error {
@@ -93,6 +99,11 @@ func TestMacDurablePairingControllerTLS(t *testing.T) {
 	fresh, err := loadMacAccessSession(t.Context(), dir, sel, secrets, client, now)
 	if err != nil || fresh.DeviceID != s.DeviceID || fresh.RefreshToken == s.RefreshToken || !fresh.validAt(now()) {
 		t.Fatalf("native refresh after logout and expiry failed: %v", err)
+	}
+	h := macHelper{selected: sel, store: secrets, paths: sshConfigFixture(t), dataDir: dir, now: now, client: client}
+	h.refresh(t.Context())
+	if got := h.menu.snapshot(); got.Pairing != "Paired" || got.AccountLabel != "Alex Example" {
+		t.Errorf("refresh after renewal = %q, %q, want Paired, Alex Example", got.Pairing, got.AccountLabel)
 	}
 	if _, err := discoverHelperAliases(t.Context(), client, origin, fresh, now); err != nil {
 		t.Fatalf("protected discovery after fresh access: %v", err)

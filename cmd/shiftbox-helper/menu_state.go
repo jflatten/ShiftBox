@@ -9,6 +9,7 @@ import (
 // make available without blocking AppKit on a controller or Keychain read.
 type helperMenuObservation struct {
 	Origin            string
+	AccountLabel      string
 	Pairing           string
 	Connection        string
 	HelperVersion     string

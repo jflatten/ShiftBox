@@ -108,7 +108,7 @@ func (s *helperPairing) approve(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		approval = pairingApproval{deviceName: input.DeviceName, state: input.State, challenge: input.Challenge, redirectURI: input.RedirectURI,
-			sessionID: principal.Session.ID, accountID: principal.User.ID, accountLabel: principal.User.PrimaryEmail, expires: now.Add(5 * time.Minute)}
+			sessionID: principal.Session.ID, accountID: principal.User.ID, accountLabel: principal.User.HelperAccountLabel(), expires: now.Add(5 * time.Minute)}
 		return nil
 	})
 	if err != nil {

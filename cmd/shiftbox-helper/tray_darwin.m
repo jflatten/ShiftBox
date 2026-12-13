@@ -25,6 +25,18 @@ void shiftbox_auth_stop(void);
 static ShiftBoxMenu *activeMenu;
 static uintptr_t activeConfirmation;
 
+// Both development labels end in the 12-character Git abbreviation.
+// Preserve other release labels when there is no embedded revision.
+static NSString *displayVersion(NSString *label) {
+    if (!label.length) return @"Unavailable";
+    NSString *revision = [label componentsSeparatedByString:@"-"].lastObject;
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+    if (revision.length == 12 && [revision rangeOfCharacterFromSet:hex.invertedSet].location == NSNotFound) {
+        return revision;
+    }
+    return label;
+}
+
 // Static rows carry information, so draw them using primary text and full-color
 // status lights even though they have no menu command to activate.
 static void addRow(NSMenu *menu, NSString *title, NSImageName light) {
@@ -121,6 +133,9 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
     addRow(menu, [NSString stringWithFormat:@"Controller: %@", origin], nil);
     NSString *connection = [s[@"Connection"] length] ? s[@"Connection"] : @"Unknown";
     NSString *pairing = [s[@"Pairing"] length] ? s[@"Pairing"] : @"Unpaired";
+    if ([pairing isEqualToString:@"Paired"] && [s[@"AccountLabel"] length]) {
+        addRow(menu, [NSString stringWithFormat:@"User: %@", s[@"AccountLabel"]], nil);
+    }
     NSImageName connectionLight = NSImageNameStatusPartiallyAvailable;
     if ([connection isEqualToString:@"Connected"]) connectionLight = NSImageNameStatusAvailable;
     else if ([connection isEqualToString:@"Offline"] || [connection isEqualToString:@"Unavailable"]) connectionLight = NSImageNameStatusUnavailable;
@@ -149,11 +164,11 @@ static NSModalResponse runUserAlert(NSAlert *alert) {
 // NSAlert wraps the detailed report and provides standard keyboard and VoiceOver navigation.
 - (NSAlert *)aboutAlert {
     NSDictionary *s = self.snapshot;
-    NSString *controller = [s[@"ControllerVersion"] length] ? s[@"ControllerVersion"] : @"Unavailable";
+    NSString *controller = displayVersion(s[@"ControllerVersion"]);
     if ([s[@"LastSeenLabel"] length]) {
         controller = [NSString stringWithFormat:@"%@ (last seen %@)", controller, s[@"LastSeenLabel"]];
     }
-    NSString *helper = [s[@"HelperVersion"] length] ? s[@"HelperVersion"] : @"Unavailable";
+    NSString *helper = displayVersion(s[@"HelperVersion"]);
     NSMutableArray *lines = [NSMutableArray arrayWithObjects:
         [NSString stringWithFormat:@"Helper version: %@", helper],
         [NSString stringWithFormat:@"Controller version: %@", controller],
