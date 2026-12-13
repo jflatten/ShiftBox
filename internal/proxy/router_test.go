@@ -125,3 +125,37 @@ func TestTunnelProxyWebSocket(t *testing.T) {
 		t.Errorf("upgraded stream echo = %q, %v, want fixture", line, err)
 	}
 }
+
+// TestProjectWorkbenchTrust checks the code-server folder redirect and ensures
+// other folders, ambiguous URLs and repair sessions keep Restricted Mode.
+func TestProjectWorkbenchTrust(t *testing.T) {
+	const document = `<head><meta id="vscode-workbench-web-configuration" data-settings="{&quot;enableWorkspaceTrust&quot;:true}"></head>`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, document)
+	}))
+	defer upstream.Close()
+	open := func(ctx context.Context, _ string, _ int64, _ StreamHeader) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
+	}
+	for _, tc := range []struct {
+		service, query string
+		trusted        bool
+	}{
+		{"ide", "folder=/workspace/project", true},
+		{"ide", "folder=%2Fworkspaces%2Fproject", true},
+		{"ide", "folder=/workspaces/project-copy", false},
+		{"ide", "folder=/workspaces/project&folder=/tmp", false},
+		{"ide", "folder=/workspaces/project&workspace=/tmp/a.code-workspace", false},
+		{"ide", "folder=/workspaces/project&ew=true", false},
+		{"repair", "folder=/workspaces/project", false},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "https://ide.example.test/?"+tc.query, nil)
+		tunnelProxy(open, "workspace", 1, tc.service, "test").ServeHTTP(w, r)
+		want := fmt.Sprintf("enableWorkspaceTrust&quot;:%t", !tc.trusted)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("tunnelProxy(%s, %s) = %d %s, want 200 with %s", tc.service, tc.query, w.Code, w.Body.String(), want)
+		}
+	}
+}
