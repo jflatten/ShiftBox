@@ -4,12 +4,24 @@ Use this check before either power operation. Work from live IDs on every run.
 Run the commands separately and stop on errors. Keep the profile and region on
 **every** AWS call, including retries, waiters and diagnostics.
 
+## Verify AWS identity first
+
 ```sh
 aws sts get-caller-identity --profile shiftbox-testing --region us-east-2 --query Account --output text
 ```
 
-Require exactly `888293065132`. If authentication fails or the account differs,
-stop. Never fall back to a default profile.
+Continue to inventory only if the command succeeds and returns exactly
+`888293065132`. Never fall back to another profile.
+
+- For missing, expired or invalid credentials, pause and ask the user
+  “Please authenticate locally with the `shiftbox-testing` AWS profile and
+  let me know when you're signed in.” Wait for their reply, then rerun the
+  same identity check before proceeding. Never ask for credentials in chat.
+- For a different account or any other error, stop and report the mismatch
+  or error. Retry from this step after the issue is resolved.
+
+This checks identity only. Stop on any subsequent access denial and report
+the failed operation.
 
 ## Identify the deployments and the router
 
@@ -22,11 +34,14 @@ aws ec2 describe-instances --profile shiftbox-testing --region us-east-2 \
   --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,root:RootDeviceType,volumes:BlockDeviceMappings[].Ebs.VolumeId,tags:Tags[?starts_with(Key,`aws:`) || starts_with(Key,`shiftbox-`) || Key==`Name`]}' --output json
 ```
 
-- Record the ID and state of `shiftbox-testing-tailscale-router` (logical ID
-  `Router`). **Exclude that entire stack and all routers from every write.**
-  The router also carries `shiftbox-project=shiftbox`. Never select instances
-  by that tag alone, name prefix, subnet or running state. If the router
-  is missing or down, flag it separately. Never try to fix it here.
+- Resolve the shared router separately. Set `stack=shiftbox-testing-tailscale-router`
+  and run the resource lookup below. Require a stable stack and exactly one
+  `Router` of type `AWS::EC2::Instance`. Set `router` to its physical ID.
+  Match the EC2 stack name and logical ID tags, EBS root and absence of Auto
+  Scaling membership. Recheck this mapping before any router power change.
+  Never select by project tag, name prefix, subnet or power state alone.
+  If missing or ambiguous, skip router changes and report the issue.
+  Never use the router as an ECS host or operate on other routers.
 - Match clusters to stacks, including deployments with zero tasks. For each
   candidate set `stack` to the exact stack name and inspect its resources.
 
@@ -35,7 +50,7 @@ aws cloudformation list-stack-resources --profile shiftbox-testing --region us-e
   --stack-name "$stack" --query 'StackResourceSummaries[].[LogicalResourceId,ResourceType,PhysicalResourceId,ResourceStatus]' --output json
 ```
 
-Require the [ShiftBox template](../../../../platform/cloudformation/aws/template.yaml)
+For ECS deployments only, require the [ShiftBox template](../../../../platform/cloudformation/aws/template.yaml)
 layout and a stable stack with an HTTPS `ManagementOrigin`. Bind the following
 values for **one stack at a time**.
 
@@ -64,9 +79,11 @@ in-progress deployments, maintenance and unexpected counts. Treat AWS
 
 ## Confirm scope before writing
 
-List stack names, management URLs, hosts, service counts and excluded resources.
+List stack names, management URLs, hosts, service counts, router ID and state,
+and excluded resources.
 A direct `$goodnight` or `$goodmorning` command targets all verified ShiftBox
-testing deployments by default. Honor narrower targets. For an ambiguous
+testing deployments and the shared router by default. For a narrower request,
+leave the router unchanged unless explicitly included. For an ambiguous
 request with multiple candidates, ask which to use and wait per
 [AGENTS.md](../../../../AGENTS.md). A greeting, question or dry run authorizes
 no changes. If another operator is handling a transition, observe only.
