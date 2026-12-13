@@ -1,13 +1,13 @@
 ---
 name: goodnight
-description: Pause all ShiftBox ECS deployments in shiftbox-testing for the night to save EC2 costs. Use for an explicit testing shutdown or $goodnight request. Keep the Tailscale router running.
+description: Pause all ShiftBox ECS deployments in shiftbox-testing for the night to save EC2 costs. Use for an explicit testing shutdown or $goodnight request. Stop the shared Tailscale router last.
 ---
 
 # Goodnight
 
 Run the [testing inventory and scope checks](references/inventory.md) first.
 Use only `shiftbox-testing`, account `888293065132`, region `us-east-2`.
-Never stop the Tailscale router. Repeat the steps below for each verified
+Repeat the service and host steps for each verified
 deployment, using its own `cluster` and `host`.
 
 Stopping the controller interrupts browser and IDE access. Report running
@@ -58,8 +58,23 @@ aws ec2 stop-instances --profile shiftbox-testing --region us-east-2 --instance-
 aws ec2 wait instance-stopped --profile shiftbox-testing --region us-east-2 --instance-ids "$host"
 ```
 
-Repeat the inventory. Report each stack and URL, both services at zero,
-whether the same host stopped with disks attached, and whether the same
-Tailscale router is still running. List exceptions and continuing costs such as
-EBS, networking, the router and any running workspaces. Use
-[goodmorning](../goodmorning/SKILL.md) to resume.
+## Stop the shared Tailscale router once
+
+Repeat the full inventory after the host loop. Stop the in-scope router
+only after confirming every testing deployment has both services at zero,
+no remaining tasks and its host stopped. Leave the router up if any
+deployment was skipped, failed or remains unverified, or if active work
+still needs private access. Report the reason.
+
+For the verified running router, request a normal stop. If already stopping,
+only wait. If stopped, only verify. For any other state, skip and report.
+
+```sh
+aws ec2 stop-instances --profile shiftbox-testing --region us-east-2 --instance-ids "$router"
+aws ec2 wait instance-stopped --profile shiftbox-testing --region us-east-2 --instance-ids "$router"
+```
+
+Repeat the inventory. Report each stack and URL, both service counts,
+host state and attached disks, plus the router ID, action and final state.
+List exceptions and continuing costs such as EBS, networking and any
+running instances. Use [goodmorning](../goodmorning/SKILL.md) to resume.

@@ -1,14 +1,33 @@
 ---
 name: goodmorning
-description: Start all ShiftBox ECS deployments in shiftbox-testing after an overnight shutdown. Use for an explicit testing startup or $goodmorning request. Verify PostgreSQL and each management URL while leaving Tailscale running.
+description: Start the Tailscale router and all ShiftBox ECS deployments in shiftbox-testing after an overnight shutdown. Use for an explicit testing startup or $goodmorning request. Verify PostgreSQL and each management URL.
 ---
 
 # Good morning
 
 Run the [testing inventory and scope checks](../goodnight/references/inventory.md)
 first. Use only `shiftbox-testing`, account `888293065132`, region `us-east-2`.
-Leave the Tailscale router untouched. Include stopped hosts even when no
-tasks are running. Repeat for each verified deployment using its own
+Include stopped hosts even when no tasks are running.
+
+## Start the shared Tailscale router once
+
+Before starting hosts, start the verified in-scope router only if stopped.
+If stopping, wait for `instance-stopped` and recheck ownership first.
+For pending or running instances skip the start and check readiness.
+
+```sh
+aws ec2 start-instances --profile shiftbox-testing --region us-east-2 --instance-ids "$router"
+aws ec2 wait instance-running --profile shiftbox-testing --region us-east-2 --instance-ids "$router"
+aws ec2 wait instance-status-ok --profile shiftbox-testing --region us-east-2 --instance-ids "$router"
+aws ec2 describe-instance-status --profile shiftbox-testing --region us-east-2 --instance-ids "$router"
+```
+
+Require both system and instance checks to be `ok` for the same ID.
+If router readiness fails, report it separately and continue with verified
+deployments. Verify private DNS and HTTPS from the tailnet in the access
+check below before declaring private access restored.
+
+Repeat the remaining steps for each verified deployment using its own
 `cluster`, `host` and `ManagementOrigin`.
 
 ## Start the existing host
@@ -72,6 +91,6 @@ unexpected first-time setup, stop and report it without activating anything.
 Distinguish a DNS, VPN or certificate problem from an ECS failure.
 
 Repeat the inventory. Report each management URL, host state, both service
-counts, database health, browser result and whether the same Tailscale router
-is still running. Mark incomplete checks and failed stacks explicitly.
+counts, database health, browser result and the router ID, action, final state
+and health checks. Mark incomplete checks and failed stacks explicitly.
 Leave workspace instances in their existing state.
