@@ -76,6 +76,8 @@ func ManagementRoutes() []ManagementRoute {
 		{Method: "GET", Path: "/admin/settings/bitbucket", OperationID: "getBitbucketSettings", Action: "infrastructure.manage"},
 		{Method: "PUT", Path: "/admin/settings/bitbucket", OperationID: "saveBitbucketSettings", Action: "infrastructure.manage"},
 		{Method: "DELETE", Path: "/admin/settings/bitbucket", OperationID: "disableBitbucketSettings", Action: "infrastructure.manage"},
+		{Method: "GET", Path: "/account/vscode-settings", OperationID: "getVSCodeSettings", Action: "vscode.manage"},
+		{Method: "PUT", Path: "/account/vscode-settings", OperationID: "updateVSCodeSettings", Action: "vscode.manage"},
 		{Method: "GET", Path: "/account/dotfiles", OperationID: "getDotfilesPreference", Action: "git.manage"},
 		{Method: "PUT", Path: "/account/dotfiles", OperationID: "updateDotfilesPreference", Action: "git.manage"},
 		{Method: "GET", Path: "/git/authorization", OperationID: "getGitAuthorization", Action: "git.manage"},

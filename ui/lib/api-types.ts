@@ -682,6 +682,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/account/vscode-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current developer's VS Code settings */
+        get: operations["getVSCodeSettings"];
+        /** Save or clear the current developer's VS Code settings */
+        put: operations["updateVSCodeSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/account/dotfiles": {
         parameters: {
             query?: never;
@@ -2143,6 +2161,10 @@ export interface components {
             fallbackScope?: "user" | "template" | "organization" | null;
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description VS Code settings.json overrides for the next workspace launch, start or rebuild. Send an empty object to clear. Limited to 32 KiB. */
+        VSCodeSettings: {
+            [key: string]: unknown;
         };
         DotfilesPreference: {
             /** Format: uri */
@@ -3879,6 +3901,54 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getVSCodeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Personal editor overrides */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VSCodeSettings"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateVSCodeSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VSCodeSettings"];
+            };
+        };
+        responses: {
+            /** @description Saved editor overrides */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VSCodeSettings"];
+                };
             };
             default: components["responses"]["Error"];
         };

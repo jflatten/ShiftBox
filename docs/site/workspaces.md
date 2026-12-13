@@ -96,6 +96,29 @@ An active task can continue while your computer is offline if the workspace stay
 
 ShiftBox checks Claude task status every 30 seconds while the workspace is running. Observed work renews the timer even if your computer disconnects. When a check sees that all previously working tasks have finished or are waiting for you, the full idle interval begins. **A short turn can start and finish between checks and leave the timer unchanged.** A task starting close to the deadline may also reach its first check too late. The observer requires no Claude hooks or project configuration changes.
 
+## Customizing VS Code
+
+Open **Personal settings → VS Code customizations** and paste a JSON object
+like this one into **VS Code settings**. Select **Save VS Code settings**.
+
+```json
+{
+  "editor.fontSize": 16,
+  "editor.wordWrap": "on",
+  "editor.minimap.enabled": false
+}
+```
+
+The next time you launch, start, or rebuild a workspace with a supported guest
+agent, ShiftBox applies your settings after the Dev Container settings. Each
+matching key takes your entire value, including objects and arrays. Other
+settings stay in place. **Clear VS Code settings** removes the overrides on
+the next startup. Repair mode skips personal settings.
+
+Use standard JSON without comments or trailing commas, up to 32 KiB. Keep
+tokens and passwords in **Personal secrets**. Workspace code can read editor
+settings.
+
 ## Managing your dotfiles
 
 ShiftBox sets up the repository you selected in Personal settings once, on first launch. Inside the primary devcontainer it clones into `~/dotfiles` and runs the first matching file from the repository root, in this order.

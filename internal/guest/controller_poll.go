@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -16,9 +17,16 @@ import (
 // ErrGuestReportConflict identifies an invalid, stale, or regressing report.
 var ErrGuestReportConflict = errors.New("guest report conflicts with dispatched operation")
 
+// VSCodeSettingsHeader opts strict guest decoders into personal editor settings.
+const VSCodeSettingsHeader = "ShiftBox-VSCode-Settings"
+
+// MaxVSCodeSettings bounds one developer's JSON object in a configure dispatch.
+const MaxVSCodeSettings = 32 << 10
+
 // PollReport carries the last acknowledged dispatch and typed operation evidence.
 // The workspace and generation authority comes from the verified TLS leaf.
 type PollReport struct {
+	VSCodeSettings   bool
 	Dotfiles         bool
 	EarlyReceipt     bool
 	BrowserFailure   string
@@ -43,12 +51,13 @@ type PollOperation struct {
 }
 
 type pollArguments struct {
-	RepositoryURL      string   `json:"repositoryUrl"`
-	DotfilesRepository string   `json:"dotfilesRepository,omitempty"`
-	RepositoryRef      string   `json:"repositoryRef"`
-	Devcontainer       string   `json:"devcontainerPath"`
-	RetainedMounts     []string `json:"retainedMounts"`
-	ProductRelease     string   `json:"productRelease,omitempty"`
+	VSCodeSettings     json.RawMessage `json:"vscodeSettings,omitempty"`
+	RepositoryURL      string          `json:"repositoryUrl"`
+	DotfilesRepository string          `json:"dotfilesRepository,omitempty"`
+	RepositoryRef      string          `json:"repositoryRef"`
+	Devcontainer       string          `json:"devcontainerPath"`
+	RetainedMounts     []string        `json:"retainedMounts"`
+	ProductRelease     string          `json:"productRelease,omitempty"`
 }
 
 // AuthenticatePoll verifies the TLS identity for the reusable polling
@@ -103,7 +112,7 @@ func (e *Enrollment) Exchange(ctx context.Context, leaf *x509.Certificate, now t
 		if err := workspace.RecordGuestActivity(ctx, tx, contact.WorkspaceID, contact.Generation, now, report.ClaudeActivityAt); err != nil {
 			return err
 		}
-		dispatch, err = nextGuestOperation(ctx, tx, contact, now, report.Dotfiles)
+		dispatch, err = nextGuestOperation(ctx, tx, contact, now, report)
 		if err != nil || dispatch != nil || report.Operation != nil || contact.DesiredState != "running" {
 			return err
 		}
@@ -130,7 +139,7 @@ func (e *Enrollment) Exchange(ctx context.Context, leaf *x509.Certificate, now t
 	return contact, dispatch, nil
 }
 
-func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now time.Time, dotfiles bool) (*PollOperation, error) {
+func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now time.Time, report PollReport) (*PollOperation, error) {
 	if update, err := nextGuestUpdateStage(ctx, tx, contact); err != nil || update != nil {
 		return update, err
 	}
@@ -206,7 +215,7 @@ func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now ti
 		dispatch.Arguments = pollArguments{RetainedMounts: []string{}}
 	}
 	if dispatch.Type == "provision" && contact.DotfilesRepository != "" && contact.dotfilesOutcome != "unsupported" {
-		if dotfiles {
+		if report.Dotfiles {
 			dispatch.Arguments.DotfilesRepository = contact.DotfilesRepository
 		} else if contact.dotfilesOutcome == "" {
 			// Classify the missing capability in the same transaction as dispatch.
@@ -216,9 +225,15 @@ func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now ti
 			}
 		}
 	}
-	// Freeze the dispatched version across worker journal and lease updates.
-	inserted, err := tx.ExecContext(ctx, `INSERT INTO guest_dispatches(operation_id,dispatch_version,status)
-		VALUES($1,$2,'pending') ON CONFLICT(operation_id) DO NOTHING`, dispatch.ID, dispatch.Version)
+	// Pin the owner's overrides with the dispatch version. An administrator
+	// restarting another user's workspace must never supply their own settings.
+	var settingsOwner *string
+	if dispatchStep == "configure" && report.VSCodeSettings {
+		settingsOwner = &contact.OwnerID
+	}
+	inserted, err := tx.ExecContext(ctx, `INSERT INTO guest_dispatches(operation_id,dispatch_version,status,vscode_settings)
+		VALUES($1,$2,'pending',(SELECT vscode_settings FROM users WHERE id=$3))
+		ON CONFLICT(operation_id) DO NOTHING`, dispatch.ID, dispatch.Version, settingsOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -233,8 +248,12 @@ func nextGuestOperation(ctx context.Context, tx *sql.Tx, contact Contact, now ti
 			}
 		}
 	}
-	err = tx.QueryRowContext(ctx, `SELECT dispatch_version FROM guest_dispatches WHERE operation_id=$1`, dispatch.ID).
-		Scan(&dispatch.Version)
+	var settings string
+	err = tx.QueryRowContext(ctx, `SELECT dispatch_version,COALESCE(vscode_settings,'') FROM guest_dispatches WHERE operation_id=$1`, dispatch.ID).
+		Scan(&dispatch.Version, &settings)
+	if settingsOwner != nil && settings != "" {
+		dispatch.Arguments.VSCodeSettings = json.RawMessage(settings)
+	}
 	return &dispatch, err
 }
 

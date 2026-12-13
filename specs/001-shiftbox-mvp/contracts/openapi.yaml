@@ -1112,6 +1112,37 @@ paths:
         '204': { description: Override removed after fallback warning acknowledgment }
         default: { $ref: '#/components/responses/Error' }
 
+  /account/vscode-settings:
+    get:
+      tags: [Session]
+      operationId: getVSCodeSettings
+      summary: Read the current developer's VS Code settings
+      responses:
+        '200':
+          description: Personal editor overrides
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VSCodeSettings' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Session]
+      operationId: updateVSCodeSettings
+      summary: Save or clear the current developer's VS Code settings
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VSCodeSettings' }
+      responses:
+        '200':
+          description: Saved editor overrides
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VSCodeSettings' }
+        default: { $ref: '#/components/responses/Error' }
+
   /account/dotfiles:
     get:
       tags: [Git]
@@ -3183,6 +3214,10 @@ components:
         fallbackScope: { type: [string, 'null'], enum: [user, template, organization, null] }
         updatedAt: { type: string, format: date-time }
 
+    VSCodeSettings:
+      type: object
+      description: VS Code settings.json overrides for the next workspace launch, start or rebuild. Send an empty object to clear. Limited to 32 KiB.
+      additionalProperties: true
     DotfilesPreference:
       type: object
       additionalProperties: false

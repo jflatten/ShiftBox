@@ -8,6 +8,8 @@ import (
 	"net/http/httputil"
 	"strings"
 	"time"
+
+	"github.com/jflatten/ShiftBox/branding/icons"
 )
 
 type openTunnelStream func(context.Context, string, int64, StreamHeader) (net.Conn, error)
@@ -39,8 +41,12 @@ func tunnelProxy(open openTunnelStream, workspace string, generation int64, serv
 			}
 			protocol = "websocket"
 		}
+		editor := service == "ide" || service == "repair"
+		if editor && protocol == "http" && (r.Method == http.MethodGet || r.Method == http.MethodHead) && serveWorkbenchIcon(w, r) {
+			return
+		}
 		header := StreamHeader{ServiceKey: service, RequestID: requestID, Protocol: protocol}
-		workbench := (service == "ide" || service == "repair") && protocol == "http" && r.Method == http.MethodGet && r.URL.Path == "/"
+		workbench := editor && protocol == "http" && r.Method == http.MethodGet && r.URL.Path == "/"
 		transport := tunnelTransport(open, workspace, generation, header)
 		defer transport.CloseIdleConnections()
 		forward := httputil.ReverseProxy{
@@ -141,4 +147,23 @@ func sanitizeServiceResponse(response *http.Response) error {
 		}
 	}
 	return nil
+}
+
+// serveWorkbenchIcon handles only code-server's two tab icons after authorization.
+// Preview servers own their entire asset namespace.
+func serveWorkbenchIcon(w http.ResponseWriter, r *http.Request) bool {
+	var icon, mime string
+	switch r.URL.Path {
+	case "/_static/src/browser/media/favicon-dark-support.svg":
+		icon, mime = icons.FaviconSVG, "image/svg+xml"
+	case "/_static/src/browser/media/favicon.ico":
+		icon, mime = icons.FaviconICO, "image/x-icon"
+	default:
+		return false
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	http.ServeContent(w, r, r.URL.Path, time.Time{}, strings.NewReader(icon))
+	return true
 }

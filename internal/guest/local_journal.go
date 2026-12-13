@@ -20,6 +20,7 @@ const rebuildDevelopmentCommand = "rebuild-development-container"
 const retryAfterRepairCommand = "retry-development-after-repair"
 
 type guestDispatch struct {
+	VSCodeSettings     string `json:"vscodeSettings,omitempty"`
 	ID                 string `json:"id"`
 	Generation         int64  `json:"generation"`
 	Version            int64  `json:"version"`
@@ -122,7 +123,7 @@ func loadLocalJournal(path string) (*localJournal, error) {
 	}
 	defer file.Close()
 	// The persisted merged editor settings originate in the bounded CLI result.
-	if err := decodeAgentJSONLimit(file, &journal.state, devContainerOutputMax+agentPayloadLimit); err != nil || !journal.state.valid() {
+	if err := decodeAgentJSONLimit(file, &journal.state, devContainerOutputMax+agentPayloadLimit+2*MaxVSCodeSettings); err != nil || !journal.state.valid() {
 		return nil, errors.New("invalid persisted guest operation")
 	}
 	journal.publishBrowserTarget()

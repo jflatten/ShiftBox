@@ -23,7 +23,7 @@ var (
 	extensionVersion = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.+-]*$`)
 )
 
-// applyCodeServerSettings merges project settings into the remote Machine file,
+// applyCodeServerSettings merges project then personal settings into the Machine file,
 // using the same home and XDG defaults as the bundled code-server CLI.
 const applyCodeServerSettings = `
 const fs = require('node:fs');
@@ -45,18 +45,43 @@ const existing = JSON.parse(json.trim() || '{}');
 if (!existing || Array.isArray(existing) || typeof existing !== 'object') {
     throw new Error('Machine settings must be a JSON object');
 }
-const merged = { ...existing, ...JSON.parse(process.argv[1]) };
-if (JSON.stringify(merged) !== JSON.stringify(existing)) {
+// Restore only values still equal to our last override. Keep subsequent
+// manual edits when a setting is removed from the developer's preferences.
+const state = path.join(directory, '.shiftbox-overrides.json');
+const personal = JSON.parse(process.argv[2] || '{}');
+const base = { ...existing };
+let previous = {};
+try {
+    previous = JSON.parse(fs.readFileSync(state, 'utf8'));
+} catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+}
+for (const [key, entry] of Object.entries(previous)) {
+    if (JSON.stringify(base[key]) !== JSON.stringify(entry.value)) continue;
+    if (Object.hasOwn(entry, 'original')) base[key] = entry.original;
+    else delete base[key];
+}
+const environment = { ...base, ...JSON.parse(process.argv[1]) };
+const merged = { ...environment, ...personal };
+const overrides = Object.fromEntries(Object.entries(personal).map(([key, value]) =>
+    [key, { value, original: Object.hasOwn(environment, key) ? environment[key] : undefined }]));
+
+function writeSettings(target, data) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const temp = fs.mkdtempSync(path.join(directory, '.shiftbox-settings-'));
     try {
         const staged = path.join(temp, 'settings.json');
-        fs.writeFileSync(staged, JSON.stringify(merged, null, 4) + '\n', { mode: 0o600 });
-        fs.renameSync(staged, file);
+        fs.writeFileSync(staged, JSON.stringify(data, null, 4) + '\n', { mode: 0o600 });
+        fs.renameSync(staged, target);
     } finally {
         fs.rmSync(temp, { recursive: true, force: true });
     }
 }
+if (JSON.stringify(previous) !== JSON.stringify(overrides)) {
+    if (Object.keys(overrides).length) writeSettings(state, overrides);
+    else fs.rmSync(state, { force: true });
+}
+if (JSON.stringify(merged) !== JSON.stringify(existing)) writeSettings(file, merged);
 `
 
 // applyEditorSettings runs in the configured developer's home before the workbench starts.
@@ -65,7 +90,7 @@ func (d devContainer) applyEditorSettings(ctx context.Context, id string, custom
 	for _, customization := range customizations {
 		maps.Copy(settings, customization.Settings)
 	}
-	if len(settings) == 0 {
+	if len(settings) == 0 && d.personalSettings == "" {
 		return nil
 	}
 	started := time.Now()
@@ -74,7 +99,13 @@ func (d devContainer) applyEditorSettings(ctx context.Context, id string, custom
 	if err == nil {
 		settingsCtx, cancel := context.WithTimeout(ctx, codeServerStartTimeout)
 		defer cancel()
-		_, err = d.command(settingsCtx, "exec", "--container-id", id, "--", codeServerDir+"/lib/node", "-e", applyCodeServerSettings, "--", string(data))
+		args := []string{"--container-id", id, "--", codeServerDir + "/lib/node", "-e", applyCodeServerSettings, "--", string(data)}
+		if d.personalSettings != "" {
+			// Keep personal settings out of the CLI output captured in launch logs.
+			d.logOutput = nil
+			args = append(args, d.personalSettings)
+		}
+		_, err = d.command(settingsCtx, "exec", args...)
 	}
 	d.measurePhase("ide_settings", started, err)
 	return err

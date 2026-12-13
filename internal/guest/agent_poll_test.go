@@ -95,6 +95,9 @@ func TestAgentPollUsesClientIdentity(t *testing.T) {
 		}
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
+		if r.Header.Get("ShiftBox-VSCode-Settings") != "1" {
+			t.Error("first authenticated poll omitted the VS Code settings capability")
+		}
 		if r.Header.Get("ShiftBox-Dotfiles") != "1" {
 			t.Error("first authenticated poll omitted the dotfiles capability")
 		}

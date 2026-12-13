@@ -187,6 +187,8 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		report := guest.PollReport{GuestRelease: input.GuestRelease, ProtocolVersion: input.ProtocolVersion,
 			Version: input.LastOperationVersion, Operation: input.OperationReport, Probes: input.Probes,
 			WatchedProcesses: input.WatchedProcesses, SSHActivityAt: input.SSHActivityAt, ClaudeActivityAt: input.ClaudeActivityAt}
+		settings := r.Header.Values(guest.VSCodeSettingsHeader)
+		report.VSCodeSettings = len(settings) == 1 && settings[0] == "1"
 		dotfiles := r.Header.Values(guest.DotfilesHeader)
 		report.Dotfiles = len(dotfiles) == 1 && dotfiles[0] == "1"
 		if values := r.Header.Values(guest.DotfilesOutcomeHeader); len(values) != 0 {

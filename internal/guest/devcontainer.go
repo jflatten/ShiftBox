@@ -27,6 +27,7 @@ const (
 var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type devContainer struct {
+	personalSettings        string
 	startDotfiles           func(string) error
 	installDotfiles         func(context.Context, string, string, time.Time) string
 	reconcileDotfiles       func(context.Context, string, time.Time) error

@@ -108,7 +108,7 @@ func Authorize(p Principal, action string, resource Resource, grants []ResourceG
 		if resource.Type == "template" && (owner || admin) {
 			return allow
 		}
-	case "secret.manage_user", "git.manage":
+	case "secret.manage_user", "git.manage", "vscode.manage":
 		if resource.Type == "user" && resource.ID == p.User.ID {
 			return allow
 		}

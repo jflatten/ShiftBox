@@ -39,6 +39,7 @@ func TestRoleAndOwnershipMatrix(t *testing.T) {
 		{"secret.manage_user", "user", true, false, false},
 		{"secret.manage_template", "template", true, false, true},
 		{"secret.manage_organization", "organization", false, false, true},
+		{"vscode.manage", "user", true, false, false},
 		{"git.manage", "user", true, false, false},
 		{"secret.resolve", "workspace", false, false, false},
 		{"git.resolve", "workspace", false, false, false},

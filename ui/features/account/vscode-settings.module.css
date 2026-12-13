@@ -1,0 +1,52 @@
+.editor {
+  position: relative;
+  margin-block: 0.5rem;
+  background: #000;
+  border-radius: var(--mantine-radius-default);
+}
+
+.editor .input,
+.editor .paint {
+  box-sizing: border-box;
+  width: 100%;
+  height: 16rem;
+  margin: 0;
+  padding: 0.875rem;
+  border: 1px solid transparent;
+  font: 0.875rem/1.5 var(--mantine-font-family-monospace);
+  font-variant-ligatures: none;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.editor .paint {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: #f4f4f4;
+  background: transparent;
+}
+
+.editor .input {
+  background: transparent;
+  border-color: #8d8d8d;
+  color: transparent;
+  caret-color: white;
+  resize: none;
+  overflow: auto;
+  color-scheme: dark;
+}
+
+.editor .input:focus { outline: 2px solid #78a9ff; }
+.editor .input::selection { background: #0043ce; color: white; }
+.paint [data-token='key'] { color: #82cfff; }
+.paint [data-token='string'] { color: #a7f0ba; }
+.paint [data-token='number'] { color: #ffb784; }
+.paint [data-token='boolean'] { color: #d4bbff; }
+.paint [data-token='null'] { color: #ff7eb6; }
+
+@media (forced-colors: active) {
+  .editor .paint { display: none; }
+  .editor .input { color: CanvasText; caret-color: CanvasText; }
+}
