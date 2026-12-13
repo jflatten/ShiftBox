@@ -152,6 +152,9 @@ func localAccessFixture(t *testing.T) (*sql.DB, string, string, string, map[stri
 			if err != nil {
 				return err
 			}
+			if user.CredentialMode == "external" {
+				session.AuthMethod, session.BindingID, session.ExternalAuthorizedAt = "external", uuid.NewString(), &now
+			}
 			sessions[user.ID], tokens[user.ID] = session, token
 			if err := store.SaveSession(ctx, tx, session); err != nil {
 				return err

@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Button, Checkbox, Code, Group, Modal, Stack, Stepper, Text } from '@mantine/core';
+import { Button, Checkbox, Code, Group, Modal, Stack, Text } from '@mantine/core';
 import { APIProblemView } from '../../components/api-problem';
 import { readProblem } from '../../lib/api-problem';
 
 export function ResetPassword({ person, csrfToken, onClose, refresh }: {
-  person: { id: string; primaryEmail: string; version: number };
+  person: { id: string; primaryEmail?: string; displayName?: string | null; version: number };
   csrfToken: string;
   onClose: () => void;
   refresh: () => Promise<unknown>;
@@ -41,11 +41,7 @@ export function ResetPassword({ person, csrfToken, onClose, refresh }: {
       closeOnEscape={canClose} closeOnClickOutside={canClose} withCloseButton={canClose}
       transitionProps={{ duration: 0 }}>
       <Stack>
-        <Text fw={600}>{person.primaryEmail}</Text>
-        <Stepper active={password ? 1 : 0} size="sm" allowNextStepsSelect={false}>
-          <Stepper.Step label="Confirm reset" allowStepSelect={false} />
-          <Stepper.Step label="Save password" allowStepSelect={false} />
-        </Stepper>
+        <Text fw={600}>{person.primaryEmail || person.displayName || 'User (name unavailable)'}</Text>
         {password ? (
           <>
             <Text size="sm">Save this temporary password for private delivery. The account holder must change it at sign-in.</Text>

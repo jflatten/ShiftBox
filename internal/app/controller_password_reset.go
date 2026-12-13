@@ -167,13 +167,12 @@ func checkPasswordResetTarget(ctx context.Context, tx *sql.Tx, user auth.User, v
 		return web.Problem{Status: 409, Code: "user.reset_unavailable", Title: "Only active local accounts can have their passwords reset"}
 	}
 	if user.Role == "administrator" {
-		var another bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id<>$1 AND role='administrator'
-			AND membership_state='active' AND must_change_password=0)`, user.ID).Scan(&another); err != nil {
+		another, err := auth.HasLocalAdministrator(ctx, tx, user.ID)
+		if err != nil {
 			return err
 		}
 		if !another {
-			return web.Problem{Status: 409, Code: "user.last_administrator", Title: "Keep at least one active administrator with sign-in access"}
+			return web.Problem{Status: 409, Code: "user.last_administrator", Title: "Keep at least one active local administrator with sign-in access"}
 		}
 	}
 	return nil

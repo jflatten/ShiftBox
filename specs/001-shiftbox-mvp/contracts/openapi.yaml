@@ -26,6 +26,26 @@ tags:
   - name: Recovery
 
 paths:
+  /auth/options:
+    get:
+      tags: [Session]
+      operationId: getSignInOptions
+      servers: [{ url: '/' }]
+      security: []
+      description: Public choices on the management origin. An empty label means local sign-in only.
+      responses:
+        '200':
+          description: Display label of the active external provider
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [label]
+                properties:
+                  label: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
   /setup/status:
     get:
       tags: [Setup]
@@ -195,6 +215,10 @@ paths:
       operationId: beginExternalReauthorization
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
+        - in: header
+          name: X-ShiftBox-Return-Path
+          description: Optional management page path for the signed renewal return. Unknown paths fall back to Projects.
+          schema: { type: string }
       responses:
         '200':
           description: Short-lived upstream authorization URL bound to the current session
@@ -1374,10 +1398,49 @@ paths:
                   temporaryPassword: { type: string }
         default: { $ref: '#/components/responses/Error' }
 
+  /admin/users/{userId}/link-identity:
+    post:
+      tags: [Administration]
+      operationId: linkExternalIdentity
+      summary: Link a pending identity to the selected active account
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [targetId, targetVersion]
+              properties:
+                targetId: { type: string, format: uuid }
+                targetVersion: { type: integer, minimum: 1 }
+                changeId: { type: string, description: One-use local verification bound to this review for an administrator target. }
+      responses:
+        '204': { description: Confirmed binding linked to the selected account }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
   /admin/identity/external:
+    get:
+      tags: [Administration]
+      operationId: getExternalIdentity
+      responses:
+        '200':
+          description: Active configuration, editable draft and available local verification
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExternalIdentitySettings' }
+        default: { $ref: '#/components/responses/Error' }
     put:
       tags: [Administration]
       operationId: configureExternalIdentity
+      deprecated: true
+      description: Legacy clients must save a draft, test sign-in and verify local administrator access before activation.
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/IfMatch'
@@ -1397,7 +1460,115 @@ paths:
                 clientSecret: { type: [string, 'null'], writeOnly: true }
                 authorizationIntervalSeconds: { type: integer, minimum: 1, default: 14400 }
       responses:
-        '204': { description: External connector configuration activated after validation }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/identity/external/draft:
+    put:
+      tags: [Administration]
+      operationId: saveExternalDraft
+      summary: Save a draft at the expected draft revision
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExternalDraftInput' }
+      responses:
+        '204': { description: Operation completed }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/identity/external/test:
+    post:
+      tags: [Administration]
+      operationId: beginExternalTest
+      summary: Start a provider sign-in test for the expected draft revision
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: Browser authorization destination
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExternalTestStart' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/identity/external/test/complete:
+    post:
+      tags: [Administration]
+      operationId: completeExternalTest
+      summary: Complete a browser test under the initiating local session
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '204': { description: Operation completed }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/identity/external/verify:
+    post:
+      tags: [Administration]
+      operationId: verifyExternalAction
+      summary: Verify the local administrator for a specific operation
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExternalVerificationInput' }
+      responses:
+        '200':
+          description: Browser authorization destination
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExternalVerificationStart' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/identity/external/activate:
+    post:
+      tags: [Administration]
+      operationId: activateExternalIdentity
+      summary: Activate the tested draft at the expected installation generation
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExternalActionInput' }
+      responses:
+        '204': { description: Operation completed }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/identity/external/disable:
+    post:
+      tags: [Administration]
+      operationId: disableExternalIdentity
+      summary: Disable the active provider with fresh local verification at the expected generation
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExternalActionInput' }
+      responses:
+        '204': { description: Operation completed }
         default: { $ref: '#/components/responses/Error' }
 
   /admin/notices:
@@ -2417,12 +2588,91 @@ components:
         tlsMode: { type: string, enum: [verify-full] }
         setupConnectionUri: { type: [string, 'null'], writeOnly: true }
 
+    ExternalIdentityProfile:
+      type: object
+      additionalProperties: false
+      required: [kind, label, issuer, domain, tenantId, clientId, hasSecret, testStatus, testAccount]
+      properties:
+        kind: { type: string, enum: [google, microsoft, oidc] }
+        label: { type: string }
+        issuer: { type: string, format: uri }
+        domain: { type: string }
+        tenantId: { type: string }
+        clientId: { type: string }
+        hasSecret: { type: boolean }
+        revision: { type: integer, minimum: 1 }
+        testStatus: { type: string, enum: [untested, testing, passed, failed, active] }
+        testAccount: { type: string }
+
+    ExternalIdentitySettings:
+      type: object
+      additionalProperties: false
+      required: [generation, revision, callbackUrl, canVerify]
+      properties:
+        generation: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 0 }
+        callbackUrl: { type: string, format: uri }
+        canVerify: { type: boolean }
+        active: { $ref: '#/components/schemas/ExternalIdentityProfile' }
+        draft: { $ref: '#/components/schemas/ExternalIdentityProfile' }
+
+    ExternalDraftInput:
+      type: object
+      additionalProperties: false
+      required: [kind, label, issuer, domain, tenantId, clientId, retainSecret]
+      properties:
+        kind: { type: string, enum: [google, microsoft, oidc] }
+        label: { type: string }
+        issuer: { type: string }
+        domain: { type: string }
+        tenantId: { type: string }
+        clientId: { type: string, minLength: 1 }
+        clientSecret: { type: string, writeOnly: true }
+        retainSecret: { type: boolean }
+
+    ExternalTestStart:
+      type: object
+      additionalProperties: false
+      required: [authorizationUrl]
+      properties:
+        authorizationUrl: { type: string, format: uri }
+
+    ExternalVerificationStart:
+      type: object
+      additionalProperties: false
+      required: [authorizationUrl, changeId]
+      properties:
+        authorizationUrl: { type: string, format: uri }
+        changeId: { type: string }
+
+    ExternalVerificationInput:
+      type: object
+      additionalProperties: false
+      required: [operation, generation, revision]
+      properties:
+        operation: { type: string, enum: [activate, disable, link] }
+        generation: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 0 }
+        pendingId: { type: string }
+        targetId: { type: string }
+        pendingVersion: { type: integer, minimum: 1 }
+        targetVersion: { type: integer, minimum: 1 }
+
+    ExternalActionInput:
+      type: object
+      additionalProperties: false
+      required: [revision, changeId]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        changeId: { type: string, minLength: 1 }
+
     SessionView:
       type: object
-      required: [user, mode, csrfToken, permissions, installationState, expiresAt]
+      required: [user, mode, authMethod, csrfToken, permissions, installationState, expiresAt]
       properties:
         user: { $ref: '#/components/schemas/User' }
         mode: { type: string, enum: [bootstrap_restricted, password_change, normal, recovery_review] }
+        authMethod: { type: string, enum: [local, external] }
         csrfToken: { type: string, writeOnly: true }
         permissions: { type: array, items: { type: string } }
         installationState: { type: string }
@@ -2486,10 +2736,11 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/UserGroup' } }
     User:
       type: object
-      required: [id, primaryEmail, role, membershipState, credentialMode, version]
+      required: [id, role, membershipState, credentialMode, version]
       properties:
         id: { type: string, format: uuid }
         primaryEmail: { type: string, format: email }
+        identityProvider: { type: string }
         displayName: { type: [string, 'null'] }
         role: { type: string, enum: [member, administrator] }
         membershipState: { type: string, enum: [pending, active, disabled] }
@@ -3195,10 +3446,12 @@ components:
               description: Restored identities available during identity review.
               items:
                 type: object
-                required: [id, primaryEmail, role, membershipState, credentialMode]
+                required: [id, role, membershipState, credentialMode]
                 properties:
                   id: { type: string, format: uuid }
                   primaryEmail: { type: string, format: email }
+                  identityProvider: { type: string }
+                  displayName: { type: [string, 'null'] }
                   role: { type: string, enum: [member, administrator] }
                   membershipState: { type: string, enum: [pending, active, disabled] }
                   credentialMode: { type: string, enum: [local, external] }

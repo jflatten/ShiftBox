@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Alert, Stack, Stepper, Text } from '@mantine/core';
+import { Accordion, Alert, Stack, Stepper, Text } from '@mantine/core';
 import type { components } from '../lib/api-types';
 
 /** The durable operation fields needed to display progress; no client-owned progress state. */
@@ -58,7 +58,7 @@ export function WorkflowStepper({ operation, failureTitle }: { operation: Workfl
         {steps[active]?.status === 'active' && steps[active]?.timeout ? 'Timed out · Still checking' : operationLabels[status]}
         {steps[active] ? ` — ${steps[active].label}` : ''}
       </Text>}
-      <Stepper active={active} allowNextStepsSelect={false} orientation="vertical" onStepClick={index => {
+      {steps.length >= 3 ? <Stepper active={active} allowNextStepsSelect={false} orientation="vertical" onStepClick={index => {
         const step = steps[index];
         if (step && step.status !== 'pending') setInspected({ operationId: operation.id, key: step.key });
       }}>
@@ -76,9 +76,25 @@ export function WorkflowStepper({ operation, failureTitle }: { operation: Workfl
             completedIcon={step.status === 'skipped' ? '–' : step.status === 'failed' ? '!' : undefined}
           />
         ))}
-      </Stepper>
+      </Stepper> : steps.length ? (
+        <Accordion key={operation.id} transitionDuration={0} keepMounted={false}>
+          {steps.map((step, index) => {
+            const detail = step !== failedStep && index !== active && step.status !== 'pending' ? step.detail : null;
+            return (
+              <Accordion.Item key={step.key} value={step.key}>
+                <Accordion.Control disabled={!detail} chevron={detail ? undefined : null}
+                  aria-current={index === active ? 'step' : undefined}
+                  aria-label={step.label + ': ' + stepDescription(step)}>
+                  {step.label} · {stepDescription(step)}
+                </Accordion.Control>
+                {detail ? <Accordion.Panel>{detail}</Accordion.Panel> : null}
+              </Accordion.Item>
+            );
+          })}
+        </Accordion>
+      ) : null}
       {currentDetail && steps[active] !== failedStep && currentDetail !== steps[active]?.timeout?.reason ? <Text size="sm">{currentDetail}</Text> : null}
-      {selected?.detail && selected !== failedStep && selected.key !== steps[active]?.key && selected.detail !== selected.timeout?.reason
+      {steps.length >= 3 && selected?.detail && selected !== failedStep && selected.key !== steps[active]?.key && selected.detail !== selected.timeout?.reason
         ? <Text size="sm">{selected.detail}</Text> : null}
       {steps.map(step => step.timeout ? (
         <Alert key={step.key} color="yellow" title={`${step.label}: Timed out`}>{step.timeout.reason}</Alert>

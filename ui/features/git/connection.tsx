@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Chip, Group, Modal, Stack, Stepper, Text, Title } from '@mantine/core';
+import { Button, Chip, Group, Modal, Stack, Text, Title } from '@mantine/core';
 import { APIProblemView } from '../../components/api-problem';
 import { APIProblemError, readProblem } from '../../lib/api-problem';
 import { readAuthorizationLink } from '../../lib/authorization-link';
@@ -69,12 +69,6 @@ export function GitConnection({ userID, csrfToken, description, provider = 'GitH
       </> : null}
       {state ? <Chip checked readOnly hidden color={state === 'connected' ? 'green' : 'gray'} icon={state === 'connected' ? undefined : false}
         variant="light" wrapperProps={{ role: 'status' }}>{stateLabels[state]}</Chip> : null}
-      {canConnect ? (
-        <Stepper active={ready ? 1 : 0} size="xs" allowNextStepsSelect={false}>
-          <Stepper.Step label="Start connection" allowStepSelect={false} loading={pending === 'POST'} />
-          <Stepper.Step label={`Authorize on ${provider}`} allowStepSelect={false} />
-        </Stepper>
-      ) : null}
       {(invalidLink || expired) ? <Text role="alert">The {provider} authorization link is unavailable. Try again.</Text> : null}
       {!confirm && error !== undefined ? <APIProblemView error={error} /> : null}
       <Group>

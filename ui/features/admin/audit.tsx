@@ -7,6 +7,7 @@ import { APIProblemView } from '../../components/api-problem';
 import { ShiftBoxShell, type ShellSession } from '../../components/app-shell';
 import { readProblem } from '../../lib/api-problem';
 import { SignInChoices } from '../session/sign-in';
+import { accountLabel, identityProviderLabel } from '../../lib/identity-label';
 import { useSession } from '../../lib/use-session';
 
 const auditPath = '/api/v1/admin/audit';
@@ -14,7 +15,7 @@ interface AuditEvent {
   id: string; occurredAt: string; actorType: string; actorId?: string;
   action: string; resourceType: string; resourceId?: string; outcome: string; reasonCode?: string;
 }
-interface Person { id: string; displayName?: string | null; primaryEmail?: string }
+interface Person { identityProvider?: string; id: string; displayName?: string | null; primaryEmail?: string }
 const words = (value: string) => value.replace(/[._-]+/g, ' ')
   .replace(/\b(?:project )?templates?\b/g, term => term.endsWith('s') ? 'projects' : 'project')
   .replace(/^./, letter => letter.toUpperCase());
@@ -78,8 +79,8 @@ function AuditHistory({ userId, session }: { userId: string; session: ShellSessi
   });
   // Names describe current accounts, while the original identifiers remain in event details.
   const names = new Map((people.isError ? [] : people.data ?? []).map(person =>
-    [person.id, person.displayName || person.primaryEmail || 'User (name unavailable)']));
-  names.set(userId, session.user?.displayName || session.user?.primaryEmail || 'You');
+    [person.id, !person.primaryEmail && person.identityProvider ? `${accountLabel(person)} · ${identityProviderLabel(person.identityProvider)}` : accountLabel(person)]));
+  if (!names.has(userId)) names.set(userId, session.user?.displayName || session.user?.primaryEmail || 'You');
   const actorName = (event: AuditEvent) => event.actorType === 'user'
     ? names.get(event.actorId ?? '') ?? 'User (name unavailable)' : words(event.actorType);
   const resourceName = (event: AuditEvent) => event.resourceType === 'user'

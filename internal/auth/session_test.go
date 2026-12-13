@@ -39,8 +39,8 @@ func TestPrincipalReadsCurrentAuthority(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if principal.User.ID != session.UserID || principal.Session.ID != session.ID || principal.InstallationState != "active" || principal.ExternalAuthInterval != 4*time.Hour {
-			t.Errorf("Principal(cookie) = %+v, want current user/session/active installation/four-hour interval", principal)
+		if principal.User.ID != session.UserID || principal.Session.ID != session.ID || principal.InstallationState != "active" || principal.ExternalAuthInterval != 0 {
+			t.Errorf("Principal(cookie) = %+v, want current user/session/active installation/local sign-in", principal)
 		}
 		if !auth.Authorize(principal, "infrastructure.view", auth.Resource{}, nil, now).Allowed {
 			t.Error("current administrator was denied infrastructure view")

@@ -62,7 +62,8 @@ func TestSecretRedactionAcrossManagementAndBackup(t *testing.T) {
 			return err
 		}
 		return store.SaveSession(ctx, tx, auth.Session{
-			ID: uuid.NewString(), UserID: owner, Mode: "normal", TokenDigest: auth.TokenDigest(token),
+			AuthMethod: "local",
+			ID:         uuid.NewString(), UserID: owner, Mode: "normal", TokenDigest: auth.TokenDigest(token),
 			CSRFDigest: auth.TokenDigest(csrf), AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour),
 		})
 	}); err != nil {

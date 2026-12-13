@@ -115,3 +115,33 @@ test('discloses the reach of the Bitbucket token before consent', async () => {
     method: 'POST', headers: { 'X-CSRF-Token': 'fixture' },
   }));
 });
+
+// A Microsoft guest may have no address. A linked local account retains its
+// local credential, but the profile must describe the method used this session.
+test.each([
+  ['external', 'external', 'Microsoft Entra'],
+  ['local', 'external', 'Microsoft Entra'],
+  ['local', 'local', 'Local sign-in'],
+])('shows %s account signed in via %s', async (credentialMode, authMethod, label) => {
+  const user = { id: 'guest', role: 'member', displayName: 'Guest Developer', identityProvider: 'microsoft', credentialMode };
+  globalThis.fetch = jest.fn(async path => {
+    if (path === '/api/v1/session') return json({ ...local, user, authMethod, permissions: [] });
+    throw new Error('Unexpected request');
+  });
+  render(<Providers><Account /></Providers>);
+  const profile = await screen.findByRole('region', { name: 'Your profile' });
+  expect(within(profile).getByRole('heading', { name: 'Guest Developer' })).toBeVisible();
+  expect(within(profile).getByText(label)).toBeVisible();
+  expect(profile).not.toHaveTextContent(/undefined|@/);
+});
+
+// An active SSO session needs no manual renewal or visible countdown.
+test('keeps renewal out of personal settings', async () => {
+  const external = { ...local, authMethod: 'external', permissions: ['session.external_reauthorize'],
+    externalAuthorizationDueAt: new Date(Date.now() + 300000).toISOString() };
+  fixture(external);
+  render(<Providers><Account /></Providers>);
+  const region = await screen.findByRole('region', { name: 'Sign-in & security' });
+  expect(region).toHaveTextContent(/managed by your organization/);
+  expect(region).not.toHaveTextContent(/renew|authorization/i);
+});

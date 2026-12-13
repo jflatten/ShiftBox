@@ -1,38 +1,25 @@
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { act, render } from '@testing-library/react';
 import { Providers } from '../../app/providers';
-import { ExternalReauthorization } from './external-reauthorization';
+import { AutomaticRenewal } from './external-reauthorization';
+import { followRenewal } from '../../lib/login-navigation';
+jest.mock('../../lib/login-navigation');
 
-const dueAt = '2040-01-01T12:00:00Z';
-
-// A failed request keeps renewal available. Only a fresh same-origin Dex
-// response opens an authorization link.
-test('retries renewal and offers the controller authorization URL', async () => {
-  const original = globalThis.fetch;
-  const fetch = jest.fn()
-    .mockResolvedValueOnce({ ok: false, status: 503, headers: new Headers() })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({
-      authorizationUrl: 'https://foreign.test/dex/auth?state=fixture', expiresAt: dueAt,
-    }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({
-      authorizationUrl: window.location.origin + '/dex/auth?state=fixture', expiresAt: dueAt,
-    }) });
-  globalThis.fetch = fetch;
+// Background tabs must not race the foreground tab or start another SSO attempt.
+test('waits for visibility before starting SSO', async () => {
+  const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   try {
-    const user = userEvent.setup();
-    render(<Providers><ExternalReauthorization csrfToken="fixture" dueAt={dueAt} expired={false} /></Providers>);
-    expect(screen.getByText(/2040/)).toBeVisible();
-    const renew = screen.getByRole('button', { name: 'Renew authorization' });
-    await user.click(renew);
-    expect(await screen.findByText('Unable to complete the request')).toBeVisible();
-    await user.click(renew);
-    expect(await screen.findByText('The authorization link is unavailable. Try again.')).toBeVisible();
-    expect(screen.queryByRole('link', { name: 'Continue to organization' })).not.toBeInTheDocument();
-    await user.click(renew);
-    expect(await screen.findByRole('link', { name: 'Continue to organization' })).toHaveAttribute('href', '/dex/auth?state=fixture');
-    expect(fetch).toHaveBeenCalledTimes(3);
-    expect(fetch).toHaveBeenLastCalledWith('/api/v1/session/external-reauthorization', expect.objectContaining({
-      method: 'POST', headers: { 'X-CSRF-Token': 'fixture' },
-    }));
-  } finally { globalThis.fetch = original; }
+    render(<Providers><AutomaticRenewal deadline={Date.now()} /></Providers>);
+    expect(followRenewal).not.toHaveBeenCalled();
+    visibility.mockReturnValue('visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(followRenewal).toHaveBeenCalledTimes(1);
+  } finally { visibility.mockRestore(); localStorage.clear(); }
+});
+
+// When a suspended tab wakes, its first 401 can arrive before the expiry timer.
+test('a resumed SSO tab selects the silent entry point once, while local expiry stays local', () => {
+  const { expiredLoginURL } = jest.requireActual('../../lib/login-navigation');
+  expect(expiredLoginURL('external:2020-01-01T00:00:00Z', '/account/')).toBe('/auth/external?resume=1&return=%2Faccount%2F');
+  expect(expiredLoginURL('2020-01-01T00:00:00Z', '/account/')).toBeUndefined();
+  expect(expiredLoginURL('external:2099-01-01T00:00:00Z', '/account/')).toBeUndefined();
 });

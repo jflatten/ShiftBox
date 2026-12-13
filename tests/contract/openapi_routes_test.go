@@ -43,6 +43,11 @@ func TestManagementRouteContract(t *testing.T) {
 	if declared := strings.Count(paths, "operationId:"); declared != len(want) {
 		t.Fatalf("OpenAPI operation enumeration found %d of %d declarations; update the contract reader for the changed layout", len(want), declared)
 	}
+	// This anonymous browser read is mounted on the management origin outside /api/v1.
+	if got := want["getSignInOptions"]; got != "GET /auth/options" {
+		t.Errorf("getSignInOptions route = %q, want GET /auth/options", got)
+	}
+	delete(want, "getSignInOptions")
 	for _, route := range append(web.ManagementRoutes(), web.WorkspaceSSHRoutes()...) {
 		if got := route.Method + " " + route.Path; got != want[route.OperationID] {
 			t.Errorf("ManagementRoutes(%s) = %q, want %q", route.OperationID, got, want[route.OperationID])

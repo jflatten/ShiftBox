@@ -65,6 +65,42 @@ To withdraw the launch option, turn the switch off and select **Save**. Running 
 - **GitHub access.** Under **Administration → Integrations**, use **Manage repository access on GitHub** to change the selected repositories. **Revoke access** removes the app installation for the whole team. To restore access after revocation, reinstall and verify the app, then have each workspace owner reconnect their own GitHub account. [Configure the GitHub App]({{ '/first-workspace/' | relative_url }}#configure-the-github-app)
 - **Bitbucket access.** An administrator registers the workspace OAuth client once. Each developer connects their own Bitbucket account in Personal settings. Both integrations can be enabled on the same installation. [Configure Bitbucket Cloud]({{ '/first-workspace/' | relative_url }}#configure-bitbucket-cloud)
 
+### Add an external sign-in provider
+
+After installation, you can offer one external provider alongside all active local accounts. On the same sign-in page, enter a local email and password or select **Continue with** followed by your provider’s name. Local administrator verification shows only the local form. Sign in as a **local administrator** and open **Administration → Settings → External sign-in**. Select **Copy callback URL**. The URL ends in `/dex/callback`. Register that exact HTTPS address with your provider, including its path and port. Your browser must be able to reach it, including through the organization's private network when applicable.
+
+| Provider type | Register the application | Eligibility |
+| --- | --- | --- |
+| **Google Workspace** | In Google Cloud, configure the OAuth consent screen and create a **Web application** OAuth client. Add the callback under **Authorized redirect URIs**. Enter one **Workspace domain** in ShiftBox. For a private installation, use a browser-reachable hostname with a public-suffix-listed top-level domain. Google restricts raw IP addresses and private domain suffixes. [Google redirect rules](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation) | The Google identity token must identify the configured hosted domain and a verified email. Personal Gmail accounts and accounts from other Workspace domains cannot request membership. [Google identity claims](https://developers.google.com/identity/openid-connect/openid-connect#an-id-tokens-payload) |
+| **Microsoft Entra** | In your public-cloud resource tenant, register an application for **Accounts in this organizational directory only**, select the **Web** platform and add the callback. Use the **Directory (tenant) ID**, **Application (client) ID**, and the client secret **value**. [Microsoft app registration](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app) · [Web redirect URIs](https://learn.microsoft.com/en-us/entra/identity-platform/reply-url) | The configured tenant must issue the sign-in. Members and invited guests who have redeemed their invitations can request access. The profile can have a name without a contact email. [Microsoft identity claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference) |
+| **Generic OpenID Connect** | Register a confidential web client with the callback. Enter a recognizable **Provider name** and the provider’s exact HTTPS **Issuer URL**, including any issuer path. The provider must publish discovery metadata and support authorization code with S256 PKCE. [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfigurationValidation) | The signed ID token must provide a stable subject (`sub`), an email address, and `email_verified: true`. ShiftBox can display the verified address when the user has no separate display name. [OpenID Connect claims](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims) |
+
+1. Choose the provider type and enter the requested settings, **Client ID** and **Client secret**.
+2. Select **Save and test sign-in** to open the provider. To finish later, select **Save draft**. Return to the saved draft and select **Test sign-in** when ready. A blank secret field retains the saved credential only when the form tells you it can.
+3. Sign in with an eligible test account. ShiftBox shows the result and tested account in your original local administrator session. Testing grants no membership. If the test fails, check the callback registration, credentials and account eligibility.
+4. Select **Verify local sign-in** and enter your local credentials, including your authenticator code when required. On return, select **Activate provider**. Reload Settings and check **Active**. In a separate signed-out browser, confirm that both the local and named provider choices appear.
+
+Local and external sign-ins use the **Session timeout** under **Administration → Settings → Sessions**. At expiry, access ends. A visible management tab tries to sign in again through embedded Dex without prompting. If the provider accepts the same account, ShiftBox opens a new session and returns to the page. A redirect can interrupt unsaved work. ShiftBox does not retain form data or query parameters.
+
+If your provider needs interaction, the sign-in page explains why. Choose **Continue with** your provider to proceed. If access is denied, contact your administrator. An upstream account change may take until session expiry to be detected. Disable ShiftBox membership for immediate revocation.
+
+Expiry closes affected access, including IDE and preview connections, while the workspace continues running. To offboard a user immediately, disable their ShiftBox membership.
+
+### Review a sign-in request or link an existing account
+
+A first external sign-in creates a pending membership request. In **Administration → Users**, filter by **Pending**, open the account’s **Actions** menu, and select **Approve account**. Check the incoming identity and its provider before granting access.
+
+- **New account.** Select **Member** or **Administrator** and choose **Approve**.
+- **Existing account.** Select **Link to existing account** and choose the **Existing account** explicitly. Compare the incoming identity, selected account, and target role. **Confirm link** grants this identity the selected account’s permissions and workspaces. For an administrator target, first complete **Verify local sign-in** with your own local administrator credentials, then return to confirm.
+
+Matching email addresses alone never approve a link. After a provider migration, approved linking lets a developer return to their existing workspaces. Reload Users to verify that the pending request has cleared.
+
+### Replace or disable the active provider
+
+To rotate a secret or switch providers, open **External sign-in**, select **Edit provider** if no draft exists, and enter the updated configuration. Select **Save and test sign-in**. Supply a new secret when changing the provider kind, issuer or client registration, or when Settings requires it. Each saved edit requires a new test. The active provider serves users while the draft is being tested. Verify your local sign-in, review the impact, and choose **Replace provider**.
+
+To disable a provider during an outage, sign in locally, select **Disable provider** and verify your local sign-in. Review the impact and confirm **Disable external sign-in**. This works while the provider is unavailable. Replacing or disabling it ends affected external sessions and workspace connections. ShiftBox preserves memberships, grants, and workspace files. Active local accounts can still sign in. ShiftBox protects the last usable local administrator.
+
 ### Require an authenticator app for local sign-in
 
 Local multi-factor authentication (MFA) starts **Off**. A local administrator can enable it after activation. People who sign in through an external identity provider follow that provider’s policy.

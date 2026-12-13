@@ -24,6 +24,7 @@ const (
 // Attempts remember the issuer client chosen at start. Only Dex handles the
 // password, TOTP seed and verification code.
 type localMFAAttempt struct {
+	action                 localAction
 	state, nativeID, email string
 	started, expires       time.Time
 	required               bool
@@ -202,7 +203,7 @@ func (m *localMFA) liveAttempt(ctx context.Context, r *http.Request, a localMFAA
 }
 
 func (a localMFAAttempt) matchesPrincipal(p auth.Principal) bool {
-	return p.InstallationState == "active" && p.User.CredentialMode == "local" && p.User.Role == "administrator" && p.Session.Mode == "normal" && p.User.ID == a.actor && p.Session.ID == a.session
+	return p.InstallationState == "active" && p.Session.AuthMethod == "local" && p.User.CredentialMode == "local" && p.User.Role == "administrator" && p.Session.Mode == "normal" && p.User.ID == a.actor && p.Session.ID == a.session
 }
 
 func (m *localMFA) nativeAccess(r *http.Request, id, email string) bool {
@@ -253,11 +254,17 @@ func (m *localMFA) finishChange(w http.ResponseWriter, r *http.Request) {
 	destination := localMFASettings
 	defer func() { http.Redirect(w, r, destination, http.StatusSeeOther) }()
 	q := r.URL.Query()
-	if len(q["state"]) != 1 || len(q["code"]) != 1 || q.Get("code") == "" {
+	if len(q["state"]) != 1 {
 		return
 	}
 	a, ok := m.attempt(q.Get("state"))
-	if !ok || a.target == "" || a.verified || !a.browserMatches(r) || m.login.TOTP == nil {
+	if a.action.Operation != "" {
+		destination = "/settings/?section=external"
+		if a.action.Operation == "link" {
+			destination = "/users/?review=link"
+		}
+	}
+	if len(q["code"]) != 1 || q.Get("code") == "" || !ok || a.target == "" || a.verified || !a.browserMatches(r) || (a.required && m.login.TOTP == nil) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -265,7 +272,10 @@ func (m *localMFA) finishChange(w http.ResponseWriter, r *http.Request) {
 	if !m.liveAttempt(ctx, r, a, a.email) {
 		return
 	}
-	client := m.login.TOTP
+	client := m.login
+	if a.required {
+		client = m.login.TOTP
+	}
 	user, err := client.Provider.ExchangeLocal(ctx, client.Config, q.Get("code"), a.verifier, loginBinding("nonce", a.verifier), client.Issuer)
 	if err != nil {
 		return

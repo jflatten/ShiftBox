@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -18,6 +19,7 @@ var ErrInvalidIdentity = errors.New("identity verification failed")
 // ConnectorIdentity comes from controller configuration and the pending login state.
 // The issuer is the upstream's exact identity namespace, not an email domain.
 type ConnectorIdentity struct {
+	Kind   string
 	ID     string
 	Issuer string
 	DexID  string
@@ -33,6 +35,7 @@ func (c ConnectorIdentity) BrokerID() string {
 
 // VerifiedIdentity carries a stable upstream binding plus non-authoritative profile fields.
 type VerifiedIdentity struct {
+	Kind           string
 	Issuer         string
 	Subject        string
 	ConnectorID    string
@@ -123,6 +126,20 @@ func (p *OIDC) VerifyExternal(ctx context.Context, rawToken, nonce string, conne
 	if err != nil || startedAt.IsZero() || verified.AuthorizedAt.IsZero() ||
 		verified.AuthorizedAt.Before(startedAt.Truncate(time.Second)) || verified.AuthorizedAt.After(p.now()) {
 		return VerifiedIdentity{}, ErrInvalidIdentity
+	}
+	switch connector.Kind {
+	case "", "oidc", "google":
+		if !verified.EmailVerified || strings.TrimSpace(verified.Email) == "" {
+			return VerifiedIdentity{}, ErrInvalidIdentity
+		}
+	case "microsoft":
+		// The tenant-specific issuer authenticates the account. Email is optional profile data.
+	default:
+		return VerifiedIdentity{}, ErrInvalidIdentity
+	}
+	verified.Kind = connector.Kind
+	if verified.Kind == "" {
+		verified.Kind = "oidc"
 	}
 	return verified, nil
 }

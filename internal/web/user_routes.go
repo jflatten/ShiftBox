@@ -97,14 +97,12 @@ func UpdateMembershipHandler(db *sql.DB, origin string, now func() time.Time, re
 				return nil, errors.New("connection registry is unavailable")
 			}
 			if user.Role == "administrator" && user.MembershipState == "active" && (disabling || demotion) {
-				var another bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id<>$1 AND role='administrator'
-					AND membership_state='active' AND must_change_password=0 AND mfa_reset_pending=0
-					AND (credential_mode='local' OR $2<>'local' OR (SELECT local_mfa_mode FROM installations WHERE singleton=1)='off'))`, id, user.CredentialMode).Scan(&another); err != nil {
+				another, err := auth.HasLocalAdministrator(ctx, tx, id)
+				if err != nil {
 					return nil, err
 				}
 				if !another {
-					return nil, Problem{Status: 409, Code: "user.last_administrator", Title: "Keep an active administrator with sign-in access. Local MFA requires an active local administrator."}
+					return nil, Problem{Status: 409, Code: "user.last_administrator", Title: "Keep an active local administrator with sign-in access."}
 				}
 			}
 			stamp := now()
@@ -202,7 +200,7 @@ func ListUsersHandler(db *sql.DB, origin string, now func() time.Time) Authorize
 
 func listUsers(ctx context.Context, tx *sql.Tx, _ *http.Request, _ auth.Principal, _ AuthorizationTarget, _ auth.Decision) (http.Handler, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,primary_email,display_name,role,membership_state,
-		credential_mode,must_change_password,version FROM users ORDER BY primary_email,id`)
+		credential_mode,must_change_password,version,identity_provider FROM users ORDER BY primary_email,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +209,7 @@ func listUsers(ctx context.Context, tx *sql.Tx, _ *http.Request, _ auth.Principa
 	for rows.Next() {
 		var user auth.User
 		if err := rows.Scan(&user.ID, &user.PrimaryEmail, &user.DisplayName, &user.Role,
-			&user.MembershipState, &user.CredentialMode, &user.MustChangePassword, &user.Version); err != nil {
+			&user.MembershipState, &user.CredentialMode, &user.MustChangePassword, &user.Version, &user.IdentityProvider); err != nil {
 			return nil, err
 		}
 		users = append(users, user)

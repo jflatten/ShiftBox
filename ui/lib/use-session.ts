@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { ShellSession } from '../components/app-shell';
 import { APIProblemError, ControllerUnavailableError, readControllerJSON } from './api-problem';
@@ -6,7 +7,8 @@ import { controllerPollInterval, controllerReadOptions } from './query-client';
 
 interface SessionView extends Omit<ShellSession, 'role'> {
   user: { id: string; role: ShellSession['role']; mustChangePassword?: boolean;
-    primaryEmail?: string; displayName?: string | null; credentialMode?: 'local' | 'external' };
+    identityProvider?: string; primaryEmail?: string; displayName?: string | null; credentialMode?: 'local' | 'external' };
+  authMethod?: 'local' | 'external';
   csrfToken: string;
   expiresAt: string;
   organizationSecretScopeId?: string;
@@ -22,7 +24,7 @@ export function useSession() {
     queryFn: async ({ signal }) => {
       try {
         const session = await readControllerJSON<SessionView>('/api/v1/session', { signal, cache: 'no-store' });
-        rememberSession(session.expiresAt);
+        rememberSession(session.expiresAt, session.authMethod);
         return session;
       } catch (error) {
         if (error instanceof APIProblemError && error.problem.status === 401) {
@@ -33,6 +35,22 @@ export function useSession() {
       }
     },
   });
+  // Renewal rotates the shared cookie. Other tabs need the controller's
+  // current CSRF token too. Storage is only a notification, never authority.
+  const deadline = Date.parse(query.data?.authMethod === 'external' ? query.data.expiresAt : '');
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const key = 'shiftbox.externalDeadline';
+    const onRenewal = (event: StorageEvent) => {
+      if (event.key === key && Number(event.newValue) > deadline) void refetch();
+    };
+    window.addEventListener('storage', onRenewal);
+    try { window.localStorage.setItem(key, String(deadline)); }
+    catch { /* Session queries also refresh on focus when storage is blocked. */ }
+    return () => window.removeEventListener('storage', onRenewal);
+  }, [deadline, refetch]);
+
   const session = query.data ? {
     ...query.data,
     role: query.data.user.role,

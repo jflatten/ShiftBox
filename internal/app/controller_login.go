@@ -84,9 +84,13 @@ func activeLoginHandler(db *sql.DB, installation string, login *SetupLogin, exte
 	}
 	mfa := newLocalMFA(db, installation, login, now, newID)
 	login.localMFA = mfa
+	login.external = external
 	login.BindMFARequest, login.MFAAccess = mfa.bindRequest, mfa.nativeAccess
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) { mfa.startLogin(w, r, flow) })
+	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
+		// Dex shows the optional external action alongside the local form.
+		mfa.startLogin(w, r, flow)
+	})
 	mux.HandleFunc("GET /auth/callback", func(w http.ResponseWriter, r *http.Request) {
 		if external != nil && strings.HasPrefix(r.URL.Query().Get("state"), externalStatePrefix) {
 			external.finish(w, r)
@@ -100,6 +104,16 @@ func activeLoginHandler(db *sql.DB, installation string, login *SetupLogin, exte
 	})
 	if external != nil {
 		mux.HandleFunc("GET /auth/external", external.start)
+		mux.HandleFunc("GET /auth/options", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			var label string
+			err := db.QueryRowContext(r.Context(), "SELECT label FROM external_connector WHERE installation_id=$1", installation).Scan(&label)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				web.WriteProblem(w, web.RequestID(r.Context()), externalConfigUnavailable())
+				return
+			}
+			localMFAResponse(map[string]string{"label": label}).ServeHTTP(w, r)
+		})
 	}
 	return web.WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || r.Host != callback.Host {

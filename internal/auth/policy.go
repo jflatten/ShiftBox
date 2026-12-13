@@ -27,7 +27,7 @@ func Authorize(p Principal, action string, resource Resource, grants []ResourceG
 		return allow
 	}
 	passwordState := p.InstallationState == "active" || ((p.InstallationState == "bootstrap" || p.InstallationState == "configuring") && p.LocalBootstrap)
-	if passwordState && action == "session.change_password" && p.User.CredentialMode == "local" && (p.Session.Mode == "normal" || p.Session.Mode == "password_change" || p.Session.Mode == "bootstrap_restricted") {
+	if passwordState && action == "session.change_password" && p.User.CredentialMode == "local" && p.Session.AuthMethod == "local" && (p.Session.Mode == "normal" || p.Session.Mode == "password_change" || p.Session.Mode == "bootstrap_restricted") {
 		return allow
 	}
 	if p.User.MustChangePassword || p.Session.Mode == "password_change" {
@@ -48,14 +48,17 @@ func Authorize(p Principal, action string, resource Resource, grants []ResourceG
 	if p.Session.Mode != "normal" {
 		return deny
 	}
-	if p.User.CredentialMode == "external" {
+	if p.Session.AuthMethod == "external" {
+		if p.Session.BindingID == "" {
+			return deny
+		}
 		if action == "session.external_reauthorize" && (p.InstallationState == "active" || p.InstallationState == "blocked") {
 			return allow
 		}
 		if p.ExternalAuthInterval <= 0 || p.Session.ExternalAuthorizedAt == nil || p.Session.ExternalAuthorizedAt.After(now) || !now.Before(p.Session.ExternalAuthorizedAt.Add(p.ExternalAuthInterval)) {
 			return deny
 		}
-	} else if p.User.CredentialMode != "local" {
+	} else if p.Session.AuthMethod != "local" || p.User.CredentialMode != "local" {
 		return deny
 	}
 	if p.InstallationState == "blocked" {

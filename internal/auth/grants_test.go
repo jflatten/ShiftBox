@@ -42,7 +42,7 @@ func TestGrantRevocationIsTransactional(t *testing.T) {
 	now := grants[0].GrantedAt.Add(time.Hour)
 	principal := auth.Principal{
 		User:              auth.User{ID: grants[0].SubjectUserID, Role: "administrator", MembershipState: "active", CredentialMode: "local"},
-		Session:           auth.Session{UserID: grants[0].SubjectUserID, Mode: "normal", AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		Session:           auth.Session{AuthMethod: "local", UserID: grants[0].SubjectUserID, Mode: "normal", AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)},
 		InstallationState: "active",
 	}
 	resource := auth.Resource{Type: "workspace", ID: grants[0].ResourceID, OwnerID: testsupport.ID(99), Eligible: true}

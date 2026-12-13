@@ -417,3 +417,163 @@ test('reviews the refreshed account before retrying an incomplete authenticator 
   expect(await screen.findByText('Authenticator reset for member@example.test.')).toBeVisible();
   expect(versions).toEqual(['"2"', '"3"']);
 });
+
+// Identical profile emails remain distinct identities until an administrator
+// selects an active account and explicitly confirms its current role.
+test('links a pending identity to an explicitly selected member account', async () => {
+  const user = userEvent.setup();
+  const incoming = {
+    id: 'pending',
+    displayName: 'Incoming developer',
+    primaryEmail: 'same@example.test',
+    identityProvider: 'oidc',
+    role: 'member',
+    membershipState: 'pending',
+    credentialMode: 'external',
+    version: 2,
+  };
+  const member = {
+    id: 'member',
+    displayName: 'Existing owner',
+    primaryEmail: 'same@example.test',
+    role: 'member',
+    membershipState: 'active',
+    credentialMode: 'local',
+    version: 7,
+  };
+  let linked = false;
+  globalThis.fetch = jest.fn(async (path, init) => {
+    if (path === '/api/v1/session')
+      return json({ ...session, authMethod: 'local', permissions: ['user.list', 'user.approve'] });
+    if (path === '/api/v1/admin/users') return json(linked ? [member] : [incoming, member]);
+    if (path === '/api/v1/admin/users/pending/link-identity') {
+      expect(init?.headers).toEqual(expect.objectContaining({ 'If-Match': '"2"', 'X-CSRF-Token': 'fixture' }));
+      expect(JSON.parse(String(init?.body))).toEqual({ targetId: 'member', targetVersion: 7 });
+      linked = true;
+      return json({});
+    }
+    throw new Error('Unexpected endpoint');
+  });
+  render(
+    <Providers>
+      <People />
+    </Providers>,
+  );
+  const row = await screen.findByRole('row', { name: /Incoming developer/ });
+  await user.click(within(row).getByRole('button'));
+  await user.click(await screen.findByRole('menuitem', { name: 'Approve account' }));
+  await user.click(screen.getByRole('button', { name: 'Link to existing account' }));
+  const dialog = screen.getByRole('dialog', { name: 'Link external identity' });
+  expect(within(dialog).getByLabelText('Existing account')).toHaveValue('');
+  expect(within(dialog).getByRole('button', { name: 'Confirm link' })).toBeDisabled();
+  await user.selectOptions(within(dialog).getByLabelText('Existing account'), 'member');
+  expect(within(dialog).getByText('Member', { exact: true })).toBeVisible();
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
+  expect(await screen.findByText('Identity linked to Existing owner.')).toBeVisible();
+  expect(screen.queryByRole('row', { name: /Incoming developer/ })).toBeNull();
+});
+
+// A failed or stale proof must leave the administrator target and incoming
+// identity separate; a valid return restores exactly the reviewed identities.
+test.each([false, true])(
+  'returns to administrator link review after local verification (success=%s)',
+  async (success) => {
+    const user = userEvent.setup();
+    const incoming = {
+      id: 'pending',
+      displayName: 'Incoming identity',
+      primaryEmail: 'admin@test.example',
+      identityProvider: 'google',
+      role: 'member',
+      membershipState: 'pending',
+      credentialMode: 'external',
+      version: 2,
+    };
+    const target = {
+      id: 'admin',
+      displayName: 'Existing administrator',
+      primaryEmail: 'admin@test.example',
+      role: 'administrator',
+      membershipState: 'active',
+      credentialMode: 'local',
+      version: 3,
+    };
+    let linked = false;
+    const key = 'shiftbox:identity-link:operator';
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        changeId: 'proof-fixture',
+        pendingId: 'pending',
+        pendingVersion: 2,
+        targetId: 'admin',
+        targetVersion: 3,
+      }),
+    );
+    window.history.replaceState(null, '', '/users/?review=link' + (success ? '&verified=1' : ''));
+    globalThis.fetch = jest.fn(async (path, init) => {
+      if (path === '/api/v1/session')
+        return json({ ...session, authMethod: 'local', permissions: ['user.list', 'user.approve'] });
+      if (path === '/api/v1/admin/users') return json(linked ? [target] : [incoming, target]);
+      if (path === '/api/v1/admin/users/pending/link-identity') {
+        expect(success).toBe(true);
+        expect(JSON.parse(String(init?.body))).toEqual({
+          targetId: 'admin',
+          targetVersion: 3,
+          changeId: 'proof-fixture',
+        });
+        linked = true;
+        return json({});
+      }
+      throw new Error('unexpected request');
+    });
+    try {
+      render(
+        <Providers>
+          <People />
+        </Providers>,
+      );
+      const dialog = await screen.findByRole('dialog', { name: 'Link external identity' });
+      expect(within(dialog).getByText('Administrator', { exact: true })).toBeVisible();
+      if (success) {
+        expect(within(dialog).getByText('Local sign-in verified. Review the account before confirming.')).toHaveFocus();
+        await user.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
+        expect(await screen.findByText('Identity linked to Existing administrator.')).toBeVisible();
+      } else {
+        expect(within(dialog).getByText(/verification did not finish/i)).toHaveFocus();
+        expect(within(dialog).getByRole('button', { name: 'Verify local sign-in' })).toBeEnabled();
+        expect(linked).toBe(false);
+      }
+    } finally {
+      sessionStorage.removeItem(key);
+      window.history.replaceState(null, '', '/');
+    }
+  },
+);
+
+// An email used as the display name by generic OIDC should appear only once in the account cell.
+test('shows an email-only provider identity once per account row', async () => {
+  const email = 'person@example.test';
+  globalThis.fetch = jest.fn(async (path) =>
+    path === '/api/v1/session'
+      ? json(session)
+      : json([
+          {
+            id: 'pending',
+            primaryEmail: email,
+            displayName: email,
+            role: 'member',
+            membershipState: 'pending',
+            credentialMode: 'external',
+            identityProvider: 'oidc',
+          },
+        ]),
+  );
+  render(
+    <Providers>
+      <People />
+    </Providers>,
+  );
+  const row = await screen.findByRole('row', { name: /person@example.test/ });
+  expect(within(row).getAllByText(email, { exact: true })).toHaveLength(1);
+});

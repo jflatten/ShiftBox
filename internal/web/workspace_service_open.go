@@ -266,7 +266,7 @@ func browserCaller(token string, now func() time.Time) serviceCaller {
 			return actor, time.Time{}, Problem{Status: 401, Code: "auth.required", Title: "Sign in to continue"}
 		}
 		deadline := actor.Session.ExpiresAt
-		if actor.User.CredentialMode == "external" && actor.Session.ExternalAuthorizedAt != nil {
+		if actor.Session.AuthMethod == "external" && actor.Session.ExternalAuthorizedAt != nil {
 			if external := actor.Session.ExternalAuthorizedAt.Add(actor.ExternalAuthInterval); external.Before(deadline) {
 				deadline = external
 			}

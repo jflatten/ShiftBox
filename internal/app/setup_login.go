@@ -19,6 +19,7 @@ import (
 
 // SetupLogin carries the discovered Dex provider and its private client configuration.
 type SetupLogin struct {
+	external *externalLogin
 	Provider *identity.OIDC
 	Config   oauth2.Config
 	Issuer   string

@@ -15,3 +15,13 @@ export function usePeople(userId: string | undefined, allowed: boolean) {
     },
   });
 }
+
+// An explicit link binds one reviewed incoming identity to the current target version.
+export async function linkIdentity(pending: Person, target: Person, csrfToken: string, changeId?: string) {
+  const response = await fetch('/api/v1/admin/users/' + encodeURIComponent(pending.id) + '/link-identity', {
+    method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'If-Match': '"' + pending.version + '"', 'X-CSRF-Token': csrfToken },
+    body: JSON.stringify({ targetId: target.id, targetVersion: target.version, ...(changeId ? { changeId } : {}) }),
+  });
+  if (!response.ok) throw await readProblem(response);
+}

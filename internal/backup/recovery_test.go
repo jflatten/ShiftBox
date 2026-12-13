@@ -195,7 +195,7 @@ func TestRecoveryBlocksWorkspaceAccessAndDeletionUntilActivation(t *testing.T) {
 		t.Errorf("retention deletion timestamp during recovery = %+v, %v; want null", deletion, err)
 	}
 
-	session := auth.Session{ID: uuid.NewString(), UserID: recoveryActor, Mode: "recovery_review",
+	session := auth.Session{ID: uuid.NewString(), UserID: recoveryActor, AuthMethod: "local", Mode: "recovery_review",
 		TokenDigest: auth.TokenDigest("review token"), CSRFDigest: auth.TokenDigest("review csrf"), AuthenticatedAt: now, ExpiresAt: now.Add(time.Hour)}
 	if err := database.Transaction(ctx, db, func(tx *sql.Tx) error {
 		users := auth.NewStore(db)

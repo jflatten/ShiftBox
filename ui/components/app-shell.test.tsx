@@ -3,7 +3,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import { ShiftBoxShell } from './app-shell';
 import userEvent from '@testing-library/user-event';
 import { Providers } from '../app/providers';
-import { openLogin } from '../lib/login-navigation';
+import { openLogin, followRenewal } from '../lib/login-navigation';
 
 jest.mock('../lib/login-navigation');
 
@@ -15,7 +15,13 @@ beforeEach(() => {
   jest.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
   jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(768);
 });
-afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); });
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  localStorage.clear();
+  jest.restoreAllMocks();
+  jest.clearAllMocks();
+});
 
 // The member shell links the brand to Projects and hides administration navigation.
 test('shows member navigation and the approved brand', () => {
@@ -123,37 +129,6 @@ test('links normal administrators and recovery reviewers to Backup & Recovery', 
   rerender(shell({ ...session, mode: 'recovery_review', installationState: 'recovery', permissions: ['recovery.review'] }));
   expect(screen.getByRole('link', { name: 'Backup & Recovery' })).toBeVisible();
   expect(screen.queryByRole('link', { name: 'Workspaces' })).not.toBeInTheDocument();
-});
-
-// An overdue organizational session still offers renewal, while protected
-// navigation and the page body wait for successful upstream authorization.
-test('gates overdue organizational sessions', () => {
-  render(<MantineProvider><ShiftBoxShell session={{
-    role: 'member', mode: 'normal', installationState: 'active',
-    permissions: ['session.external_reauthorize'], csrfToken: 'fixture',
-    externalAuthorizationDueAt: '2000-01-01T00:00:00Z',
-  }} alerts={[]}><h1>Private workspaces</h1></ShiftBoxShell></MantineProvider>);
-  expect(screen.getByRole('button', { name: 'Renew authorization' })).toBeVisible();
-  expect(screen.getByText('Organizational authorization expired')).toBeVisible();
-  expect(screen.queryByRole('link', { name: 'Workspaces' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('heading', { name: 'Private workspaces' })).not.toBeInTheDocument();
-});
-
-// An open workspace page must stop displaying protected content at the
-// organizational deadline even when no navigation or refetch occurs.
-test('gates a mounted page when organizational authorization expires', () => {
-  jest.useFakeTimers();
-  try {
-    const due = new Date(Date.now() + 1000).toISOString();
-    render(<MantineProvider><ShiftBoxShell session={{
-      role: 'member', mode: 'normal', installationState: 'active', csrfToken: 'fixture',
-      permissions: ['session.external_reauthorize'], externalAuthorizationDueAt: due,
-    }} alerts={[]}><h1>Private workspaces</h1></ShiftBoxShell></MantineProvider>);
-    expect(screen.getByRole('heading', { name: 'Private workspaces' })).toBeVisible();
-    act(() => jest.advanceTimersByTime(1000));
-    expect(screen.getByText('Organizational authorization expired')).toBeVisible();
-    expect(screen.queryByRole('heading', { name: 'Private workspaces' })).not.toBeInTheDocument();
-  } finally { jest.useRealTimers(); }
 });
 
 // A password-change session can still sign out and retire its restricted
@@ -275,4 +250,32 @@ test('offers Install Local Helper in the keyboard-accessible user menu', async (
   expect(screen.getByRole('menuitem', { name: 'Paired Helpers' })).toHaveAttribute('href', '/account/helper/#paired-helpers');
   await user.keyboard('{Escape}');
   expect(menu).toHaveFocus();
+});
+
+// The old five-minute deadline must never interrupt a longer management session.
+test('starts a single SSO attempt at session expiry and hides private content', async () => {
+  jest.useFakeTimers();
+  window.history.replaceState(null, '', '/workspaces/?private=omit');
+  try {
+    const page = <MantineProvider><ShiftBoxShell session={{
+      role: 'member', mode: 'normal', installationState: 'active', csrfToken: 'fixture',
+      permissions: ['session.external_reauthorize'], externalAuthorizationDueAt: new Date(Date.now()+300000).toISOString(),
+      expiresAt: new Date(Date.now()+3600000).toISOString(), authMethod: 'external',
+    }} alerts={[]}>Private content</ShiftBoxShell></MantineProvider>;
+    const first = render(page);
+    await act(async () => jest.advanceTimersByTimeAsync(3599999));
+    expect(followRenewal).not.toHaveBeenCalled();
+    expect(screen.getByText('Private content')).toBeVisible();
+    await act(async () => jest.advanceTimersByTimeAsync(1));
+    expect(followRenewal).toHaveBeenCalledWith('/auth/external?resume=1&return=%2Fworkspaces%2F');
+    expect(screen.queryByText('Private content')).toBeNull();
+    first.unmount();
+    render(page);
+    await act(async () => {});
+    expect(followRenewal).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', {name:'Renew authorization'})).toBeNull();
+  } finally {
+    window.history.replaceState(null, '', '/');
+    jest.useRealTimers();
+  }
 });

@@ -15,6 +15,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/auth"
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/testutil/linkedsession"
 	"golang.org/x/oauth2"
 )
 
@@ -160,5 +161,41 @@ func TestLocalMFASessionAdmission(t *testing.T) {
 	var verified, total int
 	if err := db.QueryRowContext(ctx, "SELECT SUM(local_totp_verified),count(*) FROM sessions WHERE user_id=$1", user.ID).Scan(&verified, &total); err != nil || verified != 2 || total != 2 {
 		t.Fatalf("verified sessions %d/%d (%v), want 2/2", verified, total, err)
+	}
+}
+
+// TestLinkedExternalSessionCannotChangeLocalMFA keeps policy changes tied to a local administrator sign-in.
+func TestLinkedExternalSessionCannotChangeLocalMFA(t *testing.T) {
+	f := linkedsession.New(t)
+	service := newLocalMFA(f.DB, f.Installation, &SetupLogin{}, func() time.Time { return f.Now }, uuid.NewString)
+	handlers := service.handlers(t.Context(), localMFATestOrigin, &proxy.Registry{})
+	for _, tc := range []struct {
+		token     string
+		canChange bool
+	}{{f.LocalToken, true}, {f.ExternalToken, false}} {
+		h := handlers["getLocalMFAPolicy"]
+		r := httptest.NewRequest(http.MethodGet, localMFATestOrigin+"/api/v1"+h.Route.Path, nil)
+		r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: tc.token})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var policy localMFAPolicy
+		if err := json.Unmarshal(w.Body.Bytes(), &policy); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != 200 || policy.CanChange != tc.canChange {
+			t.Errorf("getLocalMFAPolicy(local=%t) = %d/%t, want 200/%t", tc.canChange, w.Code, policy.CanChange, tc.canChange)
+		}
+	}
+	h := handlers["beginLocalMFAChange"]
+	r := httptest.NewRequest(http.MethodPost, localMFATestOrigin+"/api/v1"+h.Route.Path, strings.NewReader(`{"mode":"required"}`))
+	r.AddCookie(&http.Cookie{Name: "__Host-shiftbox_session", Value: f.ExternalToken})
+	r.Header.Set("Origin", localMFATestOrigin)
+	r.Header.Set("X-CSRF-Token", auth.CSRFToken(f.ExternalToken))
+	r.Header.Set("If-Match", "\"1\"")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Errorf("beginLocalMFAChange(external) = %d, want 403", w.Code)
 	}
 }

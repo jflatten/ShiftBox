@@ -42,21 +42,20 @@ func checkAdministratorIntent(t *testing.T, profile string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	ddl, err := migrations.Files.ReadFile(profile + "/00001_foundation.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, strings.ReplaceAll(string(ddl), "CREATE TABLE ", "CREATE TEMPORARY TABLE ")); err != nil {
-		t.Fatal(err)
-	}
-	// The isolated bootstrap fixture still uses the current journal schema.
-	ddl, err = migrations.Files.ReadFile(profile + "/00040_workspace_transition_deadlines.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	up, _, _ := strings.Cut(string(ddl), "-- +goose Down")
-	if _, err := db.ExecContext(ctx, up); err != nil {
-		t.Fatal(err)
+	// Use connection-local tables for bootstrap, including the current user
+	// identity and journal columns. The durable PostgreSQL fixture stays clean.
+	for _, migration := range []string{
+		"00001_foundation.sql", "00015_external_connector.sql", "00040_workspace_transition_deadlines.sql",
+		"00049_helper_devices.sql", "00051_external_identity.sql",
+	} {
+		ddl, err := migrations.Files.ReadFile(profile + "/" + migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		up, _, _ := strings.Cut(string(ddl), "-- +goose Down")
+		if _, err := db.ExecContext(ctx, strings.ReplaceAll(up, "CREATE TABLE ", "CREATE TEMPORARY TABLE ")); err != nil {
+			t.Fatalf("preparing bootstrap fixture with %s: %v", migration, err)
+		}
 	}
 	const installation = "00000000-0000-4000-8000-000000000001"
 	if _, err := db.Exec(`INSERT INTO installations(id,state,organization_name,data_profile,management_origin,ide_host_pattern,preview_host_pattern,active_release,min_guest_release,created_at,updated_at,version) VALUES($1,'bootstrap','ShiftBox','sqlite','https://127.0.0.1:8443','{workspace}.ide.test','{service}--{workspace}.preview.test','release','release','2026-11-14T00:00:00Z','2026-11-14T00:00:00Z',1)`, installation); err != nil {

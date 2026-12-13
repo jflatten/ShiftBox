@@ -55,6 +55,13 @@ func dexBrowserHandler(issuer, target *url.URL, transport http.RoundTripper, log
 			http.NotFound(w, r)
 			return
 		}
+		silent := login.SilentConnector(r)
+		if silent != "" && route == "/callback" && r.Method == "GET" && r.URL.Query().Has("error") {
+			// No authorization code can be accepted on this path.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			http.Redirect(w, r, app.ExternalLoginFallback(singleDexValue(r.URL.Query(), "error")), http.StatusSeeOther)
+			return
+		}
 		var bind bool
 		switch {
 		case route == "/mfa" || route == "/mfa/totp":
@@ -112,6 +119,20 @@ func dexBrowserHandler(issuer, target *url.URL, transport http.RoundTripper, log
 				name, _, ok := strings.Cut(cookie, "=")
 				if ok && !privateDexCookie(strings.TrimSpace(name)) {
 					resp.Header.Add("Set-Cookie", cookie)
+				}
+			}
+			// Dex must start a new connector exchange. Only the upstream IdP
+			// receives prompt=none, so a broker session cannot satisfy it.
+			if silent != "" && (route == "/auth/"+silent || route == "/auth") && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				location, err := url.Parse(resp.Header.Get("Location"))
+				if err != nil {
+					return errDexBrowserAccess
+				}
+				if location.Scheme == "https" && location.Host != issuer.Host {
+					q := location.Query()
+					q.Set("prompt", "none")
+					location.RawQuery = q.Encode()
+					resp.Header.Set("Location", location.String())
 				}
 			}
 			if !bind || resp.StatusCode < 300 || resp.StatusCode >= 400 {

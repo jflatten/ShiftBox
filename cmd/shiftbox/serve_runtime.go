@@ -145,12 +145,10 @@ func serveActiveController(ctx context.Context, cfg config.Config, state *app.Co
 	if !ok {
 		return errors.New("managed Dex connector administration is unavailable")
 	}
-	configureExternal := app.ExternalConfigurationHandler(state.DB, origin, tunnels.Registry,
-		identity.ExternalConnectorAdmin{Client: connectors}, time.Now)
 	login.LockLocalCredentials = state.LockLocalCredentials
 	services.RegisterLocalMFA(ctx, login, tunnels.Registry)
 	services.Handlers[reauthorize.Route.OperationID] = reauthorize
-	services.Handlers[configureExternal.Route.OperationID] = configureExternal
+	services.RegisterExternalIdentity(ctx, state, login, tunnels.Registry, identity.ExternalConnectorAdmin{Client: connectors})
 	catalog := release.NewCatalog(artifactStore, filepath.Join(cfg.InstallationDir, "platform-artifacts"))
 	platform := setupPlatform{installation: cfg.InstallationDir, runtime: settings}
 	var officialImage *release.OfficialEC2Image

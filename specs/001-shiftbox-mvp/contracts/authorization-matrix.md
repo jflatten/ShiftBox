@@ -92,7 +92,8 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `listUsers`, `createLocalUser`, `updateMembership` | `user.list`, `user.create`, or the matching `user.approve` / `user.disable` / `user.change_role` action |
 | `resetLocalUserPassword` | `user.reset_password` |
 | `resetLocalAuthenticator` | `user.reset_authenticator` |
-| `configureExternalIdentity` | `infrastructure.manage` |
+| `configureExternalIdentity`, `getExternalIdentity`, `saveExternalDraft`, `beginExternalTest`, `completeExternalTest`, `verifyExternalAction`, `activateExternalIdentity`, `disableExternalIdentity` | `infrastructure.manage` |
+| `linkExternalIdentity` | `user.approve` |
 | `publishNotice` | `notice.publish` |
 | `listNotices` | `notice.list` |
 | `updateNoticeReceipt` | `notice.read` or `notice.dismiss` from requested receipt state |
@@ -108,6 +109,8 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `activateRecovery` | `recovery.activate` |
 
 The Git callback's empty HTTP authentication declaration does not make it public authority: the one-time state record binds it to the initiating authenticated user, exact redirect, expiry, and connector transaction.
+
+The management-origin browser entry point `GET /auth/options` exposes the active provider label to anonymous visitors. Provider tests require the initiating local administrator session. Activation and disablement additionally require fresh, action-bound local verification. Linking requires an active target and current versions for both accounts. An administrator target requires fresh local verification bound to the pending and target accounts and both versions. Legacy direct writes return a transition error after authorization.
 
 ## Session and installation gates
 

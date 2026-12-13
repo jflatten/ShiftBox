@@ -39,24 +39,20 @@ func checkRecoveryLogin(t *testing.T, cfg database.Config) {
 	}
 	defer db.Close()
 	if cfg.Profile == "postgres" {
-		// Shadow durable tables with the real column types on one connection.
-		ddl, err := migrations.Files.ReadFile("postgres/00001_foundation.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		timeoutDDL, err := migrations.Files.ReadFile("postgres/00039_session_timeout.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mfaDDL, err := migrations.Files.ReadFile("postgres/00045_local_mfa.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mfaUp, _, _ := strings.Cut(string(mfaDDL), "-- +goose Down")
-		up, _, _ := strings.Cut(string(ddl), "-- +goose Down")
-		timeoutUp, _, _ := strings.Cut(string(timeoutDDL), "-- +goose Down")
-		if _, err := db.ExecContext(ctx, strings.ReplaceAll(up, "CREATE TABLE ", "CREATE TEMPORARY TABLE ")+timeoutUp+mfaUp); err != nil {
-			t.Fatal(err)
+		// Shadow the installed schema on one connection so recovery sign-in
+		// exercises the same session provenance and identity columns as production.
+		for _, migration := range []string{
+			"00001_foundation.sql", "00015_external_connector.sql", "00039_session_timeout.sql",
+			"00045_local_mfa.sql", "00049_helper_devices.sql", "00051_external_identity.sql",
+		} {
+			ddl, err := migrations.Files.ReadFile("postgres/" + migration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			up, _, _ := strings.Cut(string(ddl), "-- +goose Down")
+			if _, err := db.ExecContext(ctx, strings.ReplaceAll(up, "CREATE TABLE ", "CREATE TEMPORARY TABLE ")); err != nil {
+				t.Fatalf("preparing recovery fixture with %s: %v", migration, err)
+			}
 		}
 	} else if err := database.Migrate(ctx, db, cfg.Profile); err != nil {
 		t.Fatal(err)

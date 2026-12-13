@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Code, Group, Modal, Radio, Stack, Stepper, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Checkbox, Code, Group, Modal, Radio, Stack, Text, TextInput } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { APIProblemView } from '../../components/api-problem';
 import { readProblem } from '../../lib/api-problem';
@@ -52,10 +52,6 @@ export function CreateLocalAccount({ csrfToken, refresh }: {
     <Modal opened={opened} title="Create local account" onClose={canClose ? close : () => {}}
       closeOnEscape={canClose} closeOnClickOutside={false} withCloseButton={canClose} transitionProps={{ duration: 0 }}>
       <Stack>
-        <Stepper active={password ? 1 : 0} size="sm" allowNextStepsSelect={false}>
-          <Stepper.Step label="Account details" allowStepSelect={false} />
-          <Stepper.Step label="Save password" allowStepSelect={false} />
-        </Stepper>
         {password ? (
           <Stack align="flex-start">
             <Alert title="Temporary password" color="yellow">
