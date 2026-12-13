@@ -145,6 +145,18 @@ Response:
 5. Evidence fields are bounded, typed, and redacted. Arbitrary logs are retrieved through a separate bounded diagnostic operation.
 6. `waitFor` readiness and an actual proxied IDE check are distinct completion evidence.
 
+### Personal VS Code settings
+
+A guest that sends `ShiftBox-VSCode-Settings: 1` on its authenticated poll can
+receive `operation.arguments.vscodeSettings` during development container
+configuration. The controller captures the workspace owner's JSON object
+(up to 32 KiB) on the first dispatch and reuses it for retries. Guests without
+the capability receive the original argument set.
+
+Apply personal values after Dev Container settings and before the primary
+code-server starts. Replace matching top-level keys. An empty object clears
+previous overrides. Omit settings from repair sessions and operation reports.
+
 ## Approved guest commands
 
 | Command | Purpose | Required completion evidence |

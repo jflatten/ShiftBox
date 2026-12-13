@@ -5,6 +5,7 @@ import { Avatar, Badge, Button, Group, Modal, Paper, Stack, Text, Title } from '
 import { ShiftBoxShell } from '../../components/app-shell';
 import { ActivePasswordForm } from '../../features/session/password';
 import { GitConnection } from '../../features/git/connection';
+import { VSCodeSettings } from '../../features/account/vscode-settings';
 import { DotfilesPreference } from '../../features/git/dotfiles-preference';
 import { Secrets } from '../../features/secrets/secrets';
 import { SignInChoices } from '../../features/session/sign-in';
@@ -26,7 +27,7 @@ export default function Account() {
       <Stack gap="lg" maw={960}>
         <Stack gap={4}>
           <Title order={1}>Personal settings</Title>
-          <Text size="sm" c="dimmed">Manage your sign-in, Git connections, dotfiles, and personal workspace secrets.</Text>
+          <Text size="sm" c="dimmed">Manage your sign-in, Git connections, dotfiles, VS Code settings, and personal workspace secrets.</Text>
         </Stack>
         {session.isPending ? <Text role="status">Checking your session…</Text> : null}
         {session.isError ? <Button variant="default" style={{ alignSelf: 'flex-start' }} onClick={() => void session.refetch()}>Retry</Button> : null}
@@ -75,6 +76,8 @@ export default function Account() {
           {canManageGit ? <Paper withBorder radius="md" p="lg" component="section" aria-label="Workspace dotfiles">
             <DotfilesPreference userID={current.user.id} csrfToken={current.csrfToken} />
           </Paper> : null}
+          {normal && current.permissions.includes('vscode.manage') ?
+            <VSCodeSettings key={current.user.id} userID={current.user.id} csrfToken={current.csrfToken} /> : null}
           {canManageSecrets ? <Paper withBorder radius="md" p="lg" component="section" aria-label="Personal secrets">
             <Secrets key={current.user.id} scope="user" scopeID={current.user.id} userID={current.user.id} csrfToken={current.csrfToken}
               description="Personal secrets override project and organization values for your workspaces. Workspace code can retrieve these values; saved values cannot be viewed here." />

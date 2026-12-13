@@ -39,6 +39,7 @@ func (j *localJournal) runPostGate(ctx context.Context, task string, fn func(con
 
 func (j *localJournal) startPostGateWork(ctx context.Context, runtime devContainer, op localOperation) {
 	if runtime.ide {
+		runtime.personalSettings = op.VSCodeSettings
 		j.runPostGate(ctx, "browser", func(ctx context.Context) error { return runtime.startIDE(ctx, op.Connection.ID, op.EditorSettings) })
 	}
 	j.runPostGate(ctx, "hooks", func(ctx context.Context) error {

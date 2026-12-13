@@ -133,6 +133,7 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 		}
 		next.IndependentStartup = runtime.earlyReceipt && dispatch.Command == ensureDevelopmentCommand
 		runtime.earlyReceipt = next.IndependentStartup
+		runtime.personalSettings = next.VSCodeSettings
 		if next.IndependentStartup {
 			runtime.captureEditorSettings = func(settings []vsCodeCustomization) {
 				next.EditorSettings = settings

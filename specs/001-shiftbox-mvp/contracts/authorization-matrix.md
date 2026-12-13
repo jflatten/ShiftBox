@@ -34,6 +34,7 @@ Email address, guest-supplied owner/template/scope values, provider display name
 | `secret.manage_template` | Owned template | Any template | Values are write-only; fallback metadata may be read |
 | `secret.manage_organization` | Never | Organization scope | Values are write-only |
 | `secret.resolve` | No browser action | No browser action | Only an active authenticated guest; controller derives owner/template/organization and current launch authorization |
+| `vscode.manage` | Own editor settings | Own editor settings | Applies to workspaces owned by this developer |
 | `git.manage` | Own Git authorization | Own Git authorization | Organization sign-in remains separate |
 | `git.resolve` | No browser action | No browser action | Only an active authenticated guest for the recorded workspace owner and covered repository |
 | `group.list` / `group.manage` | Never | Allowed | Group membership confers current project launch grants only |
@@ -83,6 +84,7 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `listSecretMetadata`, `setSecret`, `deleteSecretOverride` | `secret.manage_user`, `secret.manage_template`, or `secret.manage_organization` from the requested scope |
 | `getBitbucketSettings`, `saveBitbucketSettings`, `disableBitbucketSettings` | `infrastructure.manage` |
 | `getBitbucketAuthorization`, `beginBitbucketAuthorization`, `completeBitbucketAuthorization`, `revokeBitbucketAuthorization` | `git.manage` for the state-bound current user |
+| `getVSCodeSettings`, `updateVSCodeSettings` | `vscode.manage` for the signed-in developer’s own editor settings |
 | `getDotfilesPreference`, `updateDotfilesPreference` | `git.manage` for the signed-in developer’s personal repository |
 | `getGitAuthorization`, `beginGitAuthorization`, `completeGitAuthorization`, `revokeGitAuthorization` | `git.manage` for the state-bound current user |
 | `getGitHubAppSetup`, `beginGitHubAppSetup`, `completeGitHubAppRegistration`, `verifyGitHubAppInstallation`, `revokeGitHubAppInstallation` | `infrastructure.manage` |

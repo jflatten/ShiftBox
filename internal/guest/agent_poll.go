@@ -23,6 +23,8 @@ import (
 // WorkspaceLogOfferHeader advertises support for guest console output.
 const WorkspaceLogOfferHeader = "ShiftBox-Workspace-Logs"
 
+const pollPayloadLimit = agentPayloadLimit + MaxVSCodeSettings
+
 const pollPath = "/internal/v1/guest/poll"
 
 var errAgentOperationPending = errors.New("guest operation execution unavailable")
@@ -141,7 +143,7 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 		} `json:"certificate"`
 		NextPollSeconds int `json:"nextPollAfterSeconds"`
 	}
-	if err := decodeAgentJSON(response.Body, &result); err != nil || result.ProtocolVersion != input.ProtocolVersion ||
+	if err := decodeAgentJSONLimit(response.Body, &result, pollPayloadLimit); err != nil || result.ProtocolVersion != input.ProtocolVersion ||
 		result.Generation < 1 || result.ServerTime.IsZero() || result.Certificate.RenewAfter.IsZero() {
 		return 0, errors.New("invalid guest poll response")
 	}
@@ -226,6 +228,7 @@ func sendGuestPoll(ctx context.Context, client *http.Client, endpoint string, in
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(ServiceStartupHeader, "1")
+	request.Header.Set(VSCodeSettingsHeader, "1")
 	request.Header.Set(DotfilesHeader, "1")
 	if input.Report != nil && input.Report.DotfilesOutcome != "" {
 		request.Header.Set(DotfilesOutcomeHeader, input.Report.DotfilesContainerID+"/"+input.Report.DotfilesOutcome)
@@ -263,6 +266,7 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 		Type      string `json:"type"`
 		Command   string `json:"command"`
 		Arguments struct {
+			VSCodeSettings     json.RawMessage   `json:"vscodeSettings,omitempty"`
 			RepositoryURL      string            `json:"repositoryUrl"`
 			DotfilesRepository string            `json:"dotfilesRepository,omitempty"`
 			RepositoryRef      string            `json:"repositoryRef"`
@@ -271,8 +275,14 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 			ProductRelease     string            `json:"productRelease"`
 		} `json:"arguments"`
 	}
-	if err := decodeAgentJSON(bytes.NewReader(raw), &dispatch); err != nil {
+	if err := decodeAgentJSONLimit(bytes.NewReader(raw), &dispatch, pollPayloadLimit); err != nil {
 		return errors.New("invalid guest operation dispatch")
+	}
+	settings := dispatch.Arguments.VSCodeSettings
+	replacement := dispatch.Command == rebuildDevelopmentCommand || dispatch.Command == retryAfterRepairCommand
+	if len(settings) > 0 && (settings[0] != '{' || len(settings) > MaxVSCodeSettings ||
+		dispatch.Command != ensureDevelopmentCommand && !replacement) {
+		return errors.New("invalid VS Code settings dispatch")
 	}
 	if repo := dispatch.Arguments.DotfilesRepository; repo != "" &&
 		(dispatch.Command != ensureDevelopmentCommand || dispatch.Type != "provision" || !ValidGitRepository(repo)) {
@@ -313,7 +323,6 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 		}, runtime)
 		return err
 	}
-	replacement := dispatch.Command == rebuildDevelopmentCommand || dispatch.Command == retryAfterRepairCommand
 	if dispatch.Command != ensureDevelopmentCommand && !replacement || len(dispatch.Arguments.RetainedMounts) != 0 {
 		return errAgentOperationPending
 	}
@@ -330,7 +339,8 @@ func applyGuestPoll(ctx context.Context, journal *localJournal, runtime devConta
 	runtime.config = dispatch.Arguments.Devcontainer
 	_, err := journal.ensureDevelopment(ctx, guestDispatch{
 		ID: dispatch.ID, Version: dispatch.Version, Generation: generation, Command: dispatch.Command, Config: runtime.config,
-		Repository: dispatch.Arguments.RepositoryURL, Ref: dispatch.Arguments.RepositoryRef, DotfilesRepository: dispatch.Arguments.DotfilesRepository,
+		Repository: dispatch.Arguments.RepositoryURL, Ref: dispatch.Arguments.RepositoryRef,
+		VSCodeSettings: string(settings), DotfilesRepository: dispatch.Arguments.DotfilesRepository,
 	}, runtime)
 	return err
 }

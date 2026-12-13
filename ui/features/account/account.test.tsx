@@ -145,3 +145,38 @@ test('keeps renewal out of personal settings', async () => {
   expect(region).toHaveTextContent(/managed by your organization/);
   expect(region).not.toHaveTextContent(/renew|authorization/i);
 });
+
+// Pasted snippets must stay editable, highlight tokens, and survive a fresh session read.
+test('saves personal VS Code settings, rejects non-objects and clears overrides', async () => {
+  const user = userEvent.setup();
+  let saved = {};
+  const put = jest.fn();
+  globalThis.fetch = jest.fn(async (path, init) => {
+    if (path === '/api/v1/session') return json({ ...local, permissions: ['vscode.manage'] });
+    if (path !== '/api/v1/account/vscode-settings') throw new Error('Unexpected request');
+    if (init?.method === 'PUT') {
+      put(init.headers);
+      saved = JSON.parse(String(init.body));
+    }
+    return json(saved);
+  });
+  const page = render(<Providers><Account /></Providers>);
+  const editor = await screen.findByRole('textbox', { name: 'VS Code settings' });
+  const save = screen.getByRole('button', { name: 'Save VS Code settings' });
+  await user.clear(editor);
+  await user.paste('[]');
+  expect(save).toBeDisabled();
+  expect(screen.getByText(/JSON object required/i)).toBeVisible();
+  await user.clear(editor);
+  await user.paste('{"editor.tabSize":4,"editor.formatOnSave":false}');
+  expect(document.querySelector('[data-token="key"]')).toHaveTextContent('"editor.tabSize"');
+  expect(document.querySelector('[data-token="boolean"]')).toHaveTextContent('false');
+  await user.click(save);
+  expect(await screen.findByText('VS Code settings saved.')).toBeVisible();
+  expect(put).toHaveBeenCalledWith(expect.objectContaining({ 'X-CSRF-Token': 'fixture' }));
+  page.unmount();
+  render(<Providers><Account /></Providers>);
+  expect(await screen.findByRole('textbox', { name: 'VS Code settings' })).toHaveValue(JSON.stringify(saved, null, 2));
+  await user.click(screen.getByRole('button', { name: 'Clear VS Code settings' }));
+  await waitFor(() => expect(saved).toEqual({}));
+});

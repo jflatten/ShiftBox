@@ -155,6 +155,10 @@ func runGuestPollContract(t *testing.T, dotfilesRepository string, capable, proj
 	const workspaceID = "00000000-0000-4000-8000-000000000004"
 	const template = "00000000-0000-4000-8000-000000000003"
 	seedWorkspaceLaunch(t, db, template, strings.Repeat("A", 43), now)
+	// A preference change between polls must not alter a dispatched operation.
+	if _, err := db.ExecContext(ctx, `UPDATE users SET vscode_settings='{"editor.tabSize":4}' WHERE id='owner'`); err != nil {
+		t.Fatal(err)
+	}
 	if dotfilesRepository != "" {
 		if _, err := db.ExecContext(ctx, "UPDATE users SET dotfiles_repository_url=$1 WHERE id='owner'", dotfilesRepository); err != nil {
 			t.Fatal(err)
@@ -273,6 +277,7 @@ func runGuestPollContract(t *testing.T, dotfilesRepository string, capable, proj
 		request := r.Clone(r.Context())
 		if capable {
 			request.Header.Set("ShiftBox-Dotfiles", "1")
+			request.Header.Set("ShiftBox-VSCode-Settings", "1")
 		}
 		if outcomeHeader != "" {
 			request.Header.Set("ShiftBox-Dotfiles-Outcome", outcomeHeader)
@@ -396,6 +401,12 @@ func runGuestPollContract(t *testing.T, dotfilesRepository string, capable, proj
 	if err := json.Unmarshal(response, &first); err != nil || first.WorkspaceGeneration != 1 || first.NextPollAfterSeconds != 30 ||
 		first.Operation == nil || first.Operation.ID != op.ID || first.Operation.Command != "ensure-development-container" {
 		t.Fatalf("registered poll returned %s (%v), want generation 1 and the workspace launch dispatch", response, err)
+	}
+	if got := bytes.Contains(response, []byte(`"vscodeSettings":{"editor.tabSize":4}`)); got != capable {
+		t.Fatalf("poll with settings capability %t returned settings = %t", capable, got)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE users SET vscode_settings='{}' WHERE id='owner'`); err != nil {
+		t.Fatal(err)
 	}
 	wantPersonal := capable && dotfilesRepository != ""
 	if got := bytes.Contains(response, []byte(`"dotfilesRepository"`)); got != wantPersonal {

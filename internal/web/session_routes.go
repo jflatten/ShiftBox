@@ -138,7 +138,7 @@ func sessionPermissions(principal auth.Principal, now time.Time) []string {
 		"group.list", "group.manage", "user.list", "user.create", "user.approve", "user.disable", "user.change_role", "user.reset_password", "user.reset_authenticator",
 		"audit.list", "infrastructure.view", "infrastructure.manage", "maintenance.manage",
 		"backup.create", "restore.validate", "restore.activate", "migration.preflight",
-		"secret.manage_user", "git.manage",
+		"secret.manage_user", "git.manage", "vscode.manage",
 	} {
 		if auth.Authorize(principal, action, auth.Resource{Type: "user", ID: principal.User.ID}, nil, now).Allowed {
 			permissions = append(permissions, action)
