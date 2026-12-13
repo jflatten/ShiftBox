@@ -30,7 +30,7 @@ func (e *PowerExecutor) start(ctx context.Context, op operation.Operation, step 
 		return got, err
 	}
 	start := provider.StartRequest{Ref: req.Ref, OperationID: op.ID, NetworkMode: req.NetworkMode, RequiresEnrollment: requiresRecovery}
-	timed := e.store.observeLaunchTiming(ctx, op.ID)
+	timed := e.store.observeLaunchTiming(ctx, op.ID, req.Ref.WorkspaceID)
 	if requiresRecovery {
 		if e.recovery == nil || e.recovery.enrollment == nil {
 			return got, &operation.StepWaiting{Detail: "The stopped guest needs fresh enrollment media. Check the controller's recovery configuration."}

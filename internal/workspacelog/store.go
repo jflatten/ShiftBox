@@ -1,4 +1,4 @@
-// Package workspacelog holds the recent, process-local output of guest setup commands.
+// Package workspacelog holds the recent, process-local workspace launch and setup output.
 package workspacelog
 
 import (
@@ -15,7 +15,8 @@ const (
 	// BatchLimit bounds the bytes of text in a single guest upload.
 	BatchLimit = 8 << 10
 
-	historyLimit   = 128
+	historyLimit   = 1024
+	historyBytes   = 1 << 20
 	workspaceLimit = 32
 )
 
@@ -39,7 +40,9 @@ func (s *Store) Append(workspaceID, key, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	history := s.history[workspaceID]
+	size := len(text)
 	for _, batch := range history {
+		size += len(batch.Text)
 		if batch.key == key {
 			return
 		}
@@ -57,10 +60,14 @@ func (s *Store) Append(workspaceID, key, text string) {
 		}
 		delete(s.history, oldestWorkspace)
 	}
-	if len(history) == historyLimit {
-		copy(history, history[1:])
-		history = history[:historyLimit-1]
+	// Small registry and phase messages share the previous 1 MiB budget
+	// with much larger build batches. Bound the number of keys separately.
+	drop := 0
+	for drop < len(history) && (len(history)-drop >= historyLimit || size > historyBytes) {
+		size -= len(history[drop].Text)
+		drop++
 	}
+	history = slices.Delete(history, 0, drop)
 	// Start new streams above old cursors after a normal controller restart.
 	s.lastID = max(s.lastID+1, time.Now().UnixMicro())
 	s.history[workspaceID] = append(history, Batch{ID: s.lastID, Text: text, key: key})

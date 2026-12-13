@@ -68,7 +68,7 @@ func (p *ProvisionExecutor) Apply(ctx context.Context, op operation.Operation, s
 	if err := p.prepareBootstrap(ctx, &req); err != nil {
 		return "", err
 	}
-	timed := p.store.observeLaunchTiming(ctx, op.ID)
+	timed := p.store.observeLaunchTiming(ctx, op.ID, req.Ref.WorkspaceID)
 	started := time.Now()
 	got, err := p.provider.Create(timed, req)
 	provider.ReportLaunchTiming(timed, "vm_create", started, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,7 @@ func TestDotfilesInstallers(t *testing.T) {
 				repo = "https://bitbucket.org/grace/dotfiles.git"
 			}
 			calls := 0
-			result := installWorkspaceDotfiles(t.Context(), home, repo, func(ctx context.Context, url string) error {
+			result := installWorkspaceDotfiles(t.Context(), home, repo, io.Discard, func(ctx context.Context, url string) error {
 				calls++
 				if url != repo {
 					t.Errorf("authorization for %q, want %q", url, repo)
@@ -117,7 +118,7 @@ func TestDotfilesPreserveTarget(t *testing.T) {
 				}
 			}
 			calls := 0
-			result := installWorkspaceDotfiles(t.Context(), home, "https://github.com/ada/dotfiles.git", func(context.Context, string) error { calls++; return create() })
+			result := installWorkspaceDotfiles(t.Context(), home, "https://github.com/ada/dotfiles.git", io.Discard, func(context.Context, string) error { calls++; return create() })
 			expected := 0
 			if tc == "concurrent directory" {
 				expected = 1
@@ -158,7 +159,7 @@ func TestDotfilesFailures(t *testing.T) {
 				before = "touch \"$HOME/unwanted\""
 			}
 			dotfilesGitFixture(t, source, before)
-			result := installWorkspaceDotfiles(t.Context(), home, "https://github.com/ada/dotfiles.git", func(context.Context, string) error {
+			result := installWorkspaceDotfiles(t.Context(), home, "https://github.com/ada/dotfiles.git", io.Discard, func(context.Context, string) error {
 				if tc == "access_failed" {
 					return errors.New("disconnected")
 				}
@@ -227,7 +228,7 @@ func TestDotfilesInstallDeadline(t *testing.T) {
 	dotfilesGitFixture(t, source, "")
 	ctx, cancel := context.WithTimeout(t.Context(), 1250*time.Millisecond)
 	defer cancel()
-	result := installWorkspaceDotfiles(ctx, home, "https://github.com/ada/dotfiles.git", func(context.Context, string) error { return nil })
+	result := installWorkspaceDotfiles(ctx, home, "https://github.com/ada/dotfiles.git", io.Discard, func(context.Context, string) error { return nil })
 	if result != "timed_out" {
 		t.Fatalf("blocked installer = %q, want timed_out", result)
 	}
@@ -237,5 +238,20 @@ func TestDotfilesInstallDeadline(t *testing.T) {
 	time.Sleep(time.Second)
 	if _, err := os.Stat(filepath.Join(home, "late")); !os.IsNotExist(err) {
 		t.Fatal("installer child survived the terminal outcome")
+	}
+}
+
+// A failing installer can write diagnostics on both descriptors, including
+// a line resembling a success result. None may replace the actual outcome.
+func TestDotfilesInstallerStreamsOutput(t *testing.T) {
+	source, home := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "install.sh"), []byte("#!/bin/sh\necho installed\necho broken >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	dotfilesGitFixture(t, source, "echo cloning >&2")
+	var output strings.Builder
+	got := installWorkspaceDotfiles(t.Context(), home, "https://github.com/ada/dotfiles.git", &output, func(context.Context, string) error { return nil })
+	if got != "install_failed" || !strings.Contains(output.String(), "cloning") || !strings.Contains(output.String(), "installed\nbroken") {
+		t.Errorf("installWorkspaceDotfiles(failing installer) = %q, %q, want install_failed and clone plus installer output", got, output.String())
 	}
 }

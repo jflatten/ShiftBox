@@ -117,6 +117,7 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 			return containerConnection{}, err
 		}
 	} else if d.retainHome {
+		d.setupLog("Preparing the persistent home directory.")
 		started := time.Now()
 		result, err = d.ensureRetainedHome(ctx, result, options)
 		d.measurePhase("retained_home", started, err)
@@ -135,6 +136,7 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 	connection := containerConnection{ID: result.ID, WaitFor: waitFor}
 	if d.repository != nil {
 		started := time.Now()
+		d.setupLog("Checking project ownership and permissions.")
 		err := d.prepareProjectOwner(ctx, connection.ID, result.Merged.RemoteUser)
 		d.measurePhase("project_permissions", started, err)
 		if err != nil {
@@ -148,6 +150,7 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 	}
 	if d.repository != nil || previous.id != "" {
 		started := time.Now()
+		d.setupLog("Running required project hooks through " + waitFor + ".")
 		_, err := d.invoke(ctx, "run-user-commands", "--container-id", connection.ID, "--skip-non-blocking-commands", "--skip-post-attach")
 		d.measurePhase("required_hooks", started, err)
 		if err != nil {
@@ -155,6 +158,7 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 		}
 	}
 	if d.earlyReceipt && d.repository != nil && d.retainHome && previous.id == "" {
+		d.setupLog("Verifying project and home mounts and write access.")
 		if err := d.verifyStartupPrimary(ctx, connection.ID); err != nil {
 			return containerConnection{}, err
 		}
@@ -209,6 +213,7 @@ func (d devContainer) finishSetup(ctx context.Context, connection containerConne
 
 func (d devContainer) up(ctx context.Context, phase string, options ...string) (devContainerResult, error) {
 	started := time.Now()
+	d.setupLog("Preparing the Dev Container image, Features and container.")
 	result, err := d.invoke(ctx, "up", options...)
 	d.measurePhase(phase, started, err)
 	return result, err
@@ -292,15 +297,18 @@ func (d devContainer) runner() func(context.Context, string, ...string) ([]byte,
 		return d.run
 	}
 	return func(ctx context.Context, executable string, args ...string) ([]byte, error) {
+		if executable == dockerExecutable && len(args) > 0 && args[0] == "pull" {
+			return nil, runImageTransfer(exec.CommandContext(ctx, executable, args...), args[0], d.logOutput)
+		}
 		if executable != devContainerCLI || len(args) == 0 {
 			return runDevContainerCLI(ctx, executable, args...)
 		}
 		var stderr io.Writer
+		dockerPath := dockerExecutable
+		if index := slices.Index(args, "--docker-path"); index >= 0 && index+1 < len(args) {
+			dockerPath = args[index+1]
+		}
 		if d.timing != nil && args[0] == "up" {
-			dockerPath := "/usr/bin/docker"
-			if index := slices.Index(args, "--docker-path"); index >= 0 && index+1 < len(args) {
-				dockerPath = args[index+1]
-			}
 			stderr = &devContainerCLITimings{
 				dockerPath: dockerPath,
 				record: func(name string, elapsed time.Duration) {
@@ -310,7 +318,10 @@ func (d devContainer) runner() func(context.Context, string, ...string) ([]byte,
 		}
 		if d.logOutput != nil {
 			d.logOutput("=== devcontainer " + args[0] + " ===\n")
-			logs := &devContainerLogs{record: d.logOutput}
+			logs := &devContainerLogs{record: d.logOutput, dockerPath: dockerPath}
+			if i := slices.Index(args, "--log-format"); i >= 0 && i+1 < len(args) && args[i+1] == "text" {
+				logs.plain, logs.prefix = true, "[dotfiles] "
+			}
 			defer logs.flush()
 			if stderr == nil {
 				stderr = logs
@@ -343,7 +354,7 @@ func runDevContainerCommand(ctx context.Context, executable string, stderr io.Wr
 	cmd := exec.CommandContext(ctx, executable, args...)
 	if executable == devContainerCLI && len(args) != 0 && args[0] == "up" {
 		image, hash := builtImageSelectionFromContext(ctx)
-		cmd.Env = append(os.Environ(), "SHIFTBOX_DEVCONTAINER_CACHE_IMAGE="+image,
+		cmd.Env = append(os.Environ(), "BUILDKIT_PROGRESS=plain", "SHIFTBOX_DEVCONTAINER_CACHE_IMAGE="+image,
 			"SHIFTBOX_DEVCONTAINER_CACHE_CONFIG_SHA256="+hash)
 	}
 	cmd.Stderr = stderr

@@ -3283,7 +3283,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Owner-only stream of recent and live Dev Container output. A workspace.log event carries console text and a numeric SSE cursor. A workspace.dotfiles event carries the persisted terminal diagnosis as text, independently of that cursor. */
+            /** @description Owner-only stream of recent and live workspace launch and setup output. A workspace.log event carries console text and a numeric SSE cursor. A workspace.dotfiles event carries the persisted terminal diagnosis as text, independently of that cursor. */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -31,6 +31,7 @@ type repositoryEvidence struct {
 
 type repositoryPreparation struct {
 	project string
+	record  func(string)
 	token   func(context.Context, string) (string, error)
 	run     func(context.Context, string, string, ...string) ([]byte, error)
 }
@@ -65,10 +66,10 @@ func (r repositoryPreparation) prepare(ctx context.Context, source repositorySou
 	defer os.RemoveAll(staging)
 	if r.run == nil {
 		r.run = func(ctx context.Context, dir, token string, args ...string) ([]byte, error) {
-			return runRepositoryGit(ctx, dir, source.URL, token, args...)
+			return runRepositoryGit(ctx, dir, source.URL, token, r.record, args...)
 		}
 	}
-	clone := []string{"clone", "--no-checkout", "--no-recurse-submodules"}
+	clone := []string{"clone", "--progress", "--no-checkout", "--no-recurse-submodules"}
 	credential := "credential.https://github.com."
 	remote := source.URL
 	if canonical, ok := template.BitbucketRepository(source.URL); ok {
@@ -150,7 +151,7 @@ func (r repositoryPreparation) checkout(ctx context.Context, dir, token, ref str
 	}
 	if gitObjectID.MatchString(ref) {
 		if _, err := r.git(ctx, dir, "", "cat-file", "-e", ref+"^{commit}"); err != nil {
-			if _, err := r.git(ctx, dir, token, "fetch", "--no-recurse-submodules", "--", "origin", ref); err != nil {
+			if _, err := r.git(ctx, dir, token, "fetch", "--progress", "--no-recurse-submodules", "--", "origin", ref); err != nil {
 				return err
 			}
 		}
@@ -175,6 +176,9 @@ func (r repositoryPreparation) checkout(ctx context.Context, dir, token, ref str
 }
 
 func (r repositoryPreparation) git(ctx context.Context, dir, token string, args ...string) ([]byte, error) {
+	if r.record != nil {
+		r.record("=== git " + args[0] + " ===\n")
+	}
 	output, err := r.run(ctx, dir, token, args...)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -185,7 +189,7 @@ func (r repositoryPreparation) git(ctx context.Context, dir, token string, args 
 	return output, nil
 }
 
-func runRepositoryGit(ctx context.Context, dir, repository, token string, args ...string) ([]byte, error) {
+func runRepositoryGit(ctx context.Context, dir, repository, token string, record func(string), args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
@@ -195,16 +199,34 @@ func runRepositoryGit(ctx context.Context, dir, repository, token string, args .
 		"GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null",
 	}
+	var basic string
 	if token != "" {
 		host, username := "github.com", "x-access-token"
 		if _, ok := template.BitbucketRepository(repository); ok {
 			host, username = "bitbucket.org", "x-token-auth"
 		}
-		basic := base64.StdEncoding.EncodeToString([]byte(username + ":" + token))
+		basic = base64.StdEncoding.EncodeToString([]byte(username + ":" + token))
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_2=http.https://"+host+"/.extraHeader",
 			"GIT_CONFIG_VALUE_2=Authorization: Basic "+basic)
 	} else {
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=2")
+	}
+	// The bootstrap header is private even if a remote reflects it in an error.
+	if record != nil {
+		logs := &devContainerLogs{plain: true, prefix: "[git] ", record: func(line string) {
+			if token != "" {
+				line = strings.ReplaceAll(line, token, "[redacted]")
+				line = strings.ReplaceAll(line, basic, "[redacted]")
+			}
+			record(line)
+		}}
+		defer logs.flush()
+		cmd.Stderr = logs
+		switch args[0] {
+		case "clone", "fetch", "reset", "switch":
+			cmd.Stdout = logs
+			return nil, cmd.Run()
+		}
 	}
 	var stdout devContainerOutput
 	cmd.Stdout = &stdout

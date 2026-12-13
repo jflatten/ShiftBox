@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/provider"
 	"github.com/jflatten/ShiftBox/internal/provider/fake"
+	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
 
 // TestLaunchWorkerWaitsForGuestContact verifies that a lost boot reply cannot
@@ -27,6 +29,7 @@ func TestLaunchWorkerWaitsForGuestContact(t *testing.T) {
 		}
 	})
 	store := NewStore(db)
+	store.LaunchLogs = &workspacelog.Store{}
 	allocation := Allocation{CPU: 2, MemoryMiB: 1024, DiskMiB: 40}
 	if err := store.SetCapacityBudget(ctx, testInstallation, allocation, 0, "reservation-owner", time.Now()); err != nil {
 		t.Fatal(err)
@@ -147,6 +150,16 @@ func TestLaunchWorkerWaitsForGuestContact(t *testing.T) {
 	op, err = journal.Get(ctx, op.ID)
 	if err != nil || op.Status != "succeeded" {
 		t.Fatalf("operation after remaining hooks = %+v, %v, want succeeded", op, err)
+	}
+	// Repeated worker observations must not drown out the guest output.
+	var log strings.Builder
+	for _, batch := range store.LaunchLogs.After(*op.WorkspaceID, 0) {
+		log.WriteString(batch.Text)
+	}
+	for _, want := range []string{"Provision workspace", "vm create succeeded", "Enroll the guest", "Configure the development container", "Verify the browser IDE", "Finish remaining setup hooks", "Workspace setup complete."} {
+		if strings.Count(log.String(), want) != 1 || strings.Contains(log.String(), "IDE still starting") {
+			t.Errorf("RunOnce(launch retries) output = %q, want one %q without internal errors", log.String(), want)
+		}
 	}
 }
 

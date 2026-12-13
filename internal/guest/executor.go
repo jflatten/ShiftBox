@@ -96,17 +96,21 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 	var effectErr error
 	switch next.Phase {
 	case localPending:
+		runtime.setupLog("=== Workspace setup started ===")
 		rebuild := dispatch.Command == rebuildDevelopmentCommand
 		repairRetry := dispatch.Command == retryAfterRepairCommand
 		var injectedConfig bool
 		if runtime.repository != nil {
+			runtime.setupLog("Preparing the project repository.")
+			repo := *runtime.repository
+			repo.record = runtime.logOutput
 			source := repositorySource{URL: dispatch.Repository, Ref: dispatch.Ref, Config: dispatch.Config}
 			started := time.Now()
 			var err error
 			if rebuild || repairRetry {
-				_, err = runtime.repository.prepared(source)
+				_, err = repo.prepared(source)
 			} else {
-				_, err = runtime.repository.prepare(ctx, source)
+				_, err = repo.prepare(ctx, source)
 			}
 			runtime.measurePhase("repository_preparation", started, err)
 			if err != nil {
@@ -116,12 +120,16 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 				next.Phase, next.Problem = localFailed, problemRepository
 				break
 			}
+			runtime.setupLog("Resolving the Dev Container configuration.")
 			injectedConfig, err = runtime.prepareWorkspaceConfig(dispatch.Config)
 			if err != nil {
 				runtime.setupLog("Could not resolve the workspace Dev Container configuration.")
 				next.Phase, next.Problem = localFailed, problemRequired
 				break
 			}
+		}
+		if injectedConfig {
+			runtime.setupLog("Using the ShiftBox default Dev Container configuration.")
 		}
 		next.IndependentStartup = runtime.earlyReceipt && dispatch.Command == ensureDevelopmentCommand
 		runtime.earlyReceipt = next.IndependentStartup
@@ -138,7 +146,7 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 			// Shared images are authorized against the repository file at the
 			// captured path. Auto-discovered and managed configs use normal pulls.
 			if config, err := runtime.configPath(); err == nil && config == filepath.Join(runtime.workspace, dispatch.Config) {
-				runtime.builtImage = runtime.builtTransport.forDispatch(dispatch)
+				runtime.builtImage = runtime.builtTransport.forDispatch(dispatch, runtime.logOutput)
 			}
 		}
 		var personal *dotfilesWorker
@@ -226,6 +234,14 @@ func (j *localJournal) ensureDevelopment(ctx context.Context, dispatch guestDisp
 		next.Phase, next.Problem = localFailed, problemInterrupted
 	case localSucceeded, localFailed:
 		return j.report(), nil
+	}
+	switch next.Phase {
+	case localFailed:
+		runtime.setupLog("Workspace setup failed: " + next.Problem)
+	case localWaitReached:
+		runtime.setupLog("Required workspace setup finished.")
+	case localSucceeded:
+		runtime.setupLog("Workspace setup finished.")
 	}
 	if effectErr != nil && ctx.Err() != nil {
 		return OperationReport{}, ctx.Err()

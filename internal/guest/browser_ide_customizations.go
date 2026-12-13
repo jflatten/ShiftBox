@@ -69,6 +69,7 @@ func (d devContainer) applyEditorSettings(ctx context.Context, id string, custom
 		return nil
 	}
 	started := time.Now()
+	d.setupLog("Applying VS Code settings.")
 	data, err := json.Marshal(settings)
 	if err == nil {
 		settingsCtx, cancel := context.WithTimeout(ctx, codeServerStartTimeout)
@@ -109,6 +110,7 @@ func (d devContainer) installExtensions(ctx context.Context, id string, requeste
 	}
 	args := []string{"--container-id", id, "--", codeServerDir + "/bin/code-server", "--config=/dev/null", "--disable-telemetry"}
 	for _, extension := range requested {
+		d.setupLog("Requested VS Code extension: " + extension)
 		args = append(args, "--install-extension="+extension)
 	}
 	installCtx, cancel := context.WithTimeout(ctx, codeServerExtensionTimeout)

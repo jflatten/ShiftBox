@@ -4,15 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jflatten/ShiftBox/internal/backup"
 	"github.com/jflatten/ShiftBox/internal/guest"
 	"github.com/jflatten/ShiftBox/internal/imagecache"
 	"github.com/jflatten/ShiftBox/internal/launchlog"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
 
 func guestImageCache(next http.Handler, enrollment *guest.Enrollment, registry *proxy.Registry, fence *backup.WriteFence, now func() time.Time, prepare func(context.Context, guest.Contact) context.Context) http.Handler {
@@ -75,7 +78,7 @@ func guestImageCache(next http.Handler, enrollment *guest.Enrollment, registry *
 	})
 }
 
-func imageCacheContext(db *sql.DB, fence *backup.WriteFence) func(context.Context, guest.Contact) context.Context {
+func imageCacheContext(db *sql.DB, fence *backup.WriteFence, logs *workspacelog.Store) func(context.Context, guest.Contact) context.Context {
 	return func(ctx context.Context, contact guest.Contact) context.Context {
 		var arch string
 		_ = db.QueryRowContext(ctx, `SELECT a.architecture FROM workspaces w JOIN platform_artifacts a ON a.id=w.platform_artifact_id
@@ -85,6 +88,9 @@ func imageCacheContext(db *sql.DB, fence *backup.WriteFence) func(context.Contex
 			slog.WarnContext(ctx, "Could not associate an image cache request with a launch")
 		}
 		return imagecache.WithObservation(imagecache.WithPlatform(ctx, arch), func(observation imagecache.Observation) {
+			if operationID != "" {
+				logCacheTransfer(logs, contact.WorkspaceID, observation)
+			}
 			recordLaunchCache(ctx, db, fence, operationID, observation)
 			if err := withCheckpointActivity(ctx, fence, func() error {
 				return imagecache.RecordWorkspaceFreshness(ctx, db, contact.WorkspaceID, contact.Generation, observation, false)
@@ -163,4 +169,10 @@ func verifyWorkspaceImageFreshness(ctx context.Context, db *sql.DB, cache *image
 		}
 	}
 	return nil
+}
+
+// Report transfer totals without copying registry URLs or request headers.
+func logCacheTransfer(logs *workspacelog.Store, workspaceID string, o imagecache.Observation) {
+	line := fmt.Sprintf("[registry] HTTP %d • %d bytes cached, %d upstream, %d metadata (%s)\n", o.Status, o.CachedBytes, o.UpstreamBytes, o.MetadataBytes, o.FinishedAt.Sub(o.StartedAt).Round(time.Millisecond))
+	logs.Append(workspaceID, uuid.NewString(), line)
 }

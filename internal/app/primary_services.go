@@ -12,6 +12,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/proxy"
 	"github.com/jflatten/ShiftBox/internal/web"
 	"github.com/jflatten/ShiftBox/internal/workspace"
+	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
 
 // PrimaryServices connects committed workspace intent and authenticated guest
@@ -31,7 +32,7 @@ type startupPeer struct {
 	browserFailure string
 }
 
-func newPrimaryServices(db *sql.DB, tunnels *proxy.Tunnels, hosts *config.ServiceHosts, now func() time.Time) *PrimaryServices {
+func newPrimaryServices(db *sql.DB, tunnels *proxy.Tunnels, hosts *config.ServiceHosts, now func() time.Time, logs *workspacelog.Store) *PrimaryServices {
 	p := &PrimaryServices{db: db, tunnelBinding: tunnels.Binding, now: now, peers: make(map[string]startupPeer)}
 	p.Monitor = workspace.NewServiceMonitor(func(ctx context.Context, b workspace.ServiceBinding, service string) workspace.ServiceProof {
 		host, err := hosts.ServiceAuthority(b.WorkspaceID, "ide")
@@ -48,6 +49,7 @@ func newPrimaryServices(db *sql.DB, tunnels *proxy.Tunnels, hosts *config.Servic
 			tunnels.Binding(b.WorkspaceID, b.Generation) != b.TunnelID || service == workspace.ServiceClaude && !current.ClaudeEnabled {
 			return workspace.ServiceProof{}
 		}
+		logServiceProof(logs, b, service, proof)
 		return proof
 	})
 	return p
@@ -121,4 +123,14 @@ func (p *PrimaryServices) restore(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Announce only a checked route for the current primary, once per operation.
+func logServiceProof(logs *workspacelog.Store, b workspace.ServiceBinding, service string, proof workspace.ServiceProof) {
+	name := map[string]string{workspace.ProbeCodeServer: "VS Code", workspace.ServiceClaude: "Claude Code", workspace.ServiceSSH: "SSH"}[service]
+	status := "ready"
+	if !proof.Available {
+		status = "verification failed"
+	}
+	logs.Append(b.WorkspaceID, b.OperationID+"/"+service+"/"+status, "[controller] "+name+" "+status+".\n")
 }

@@ -2,6 +2,7 @@ package workspacelog
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -33,5 +34,23 @@ func TestStoreKeepsTheMostRecentBatches(t *testing.T) {
 	if len(history) != historyLimit || history[0].Text != "1" ||
 		history[len(history)-1].Text != fmt.Sprint(historyLimit) {
 		t.Fatalf("unexpected history length or boundaries: %d", len(history))
+	}
+}
+
+// Hundreds of small registry and readiness messages should not evict checkout
+// output prematurely. Full-size batches must still respect the memory budget.
+func TestLaunchHistoryBudget(t *testing.T) {
+	var store Store
+	for n := range 300 {
+		store.Append("small", fmt.Sprint(n), "layer downloaded\n")
+	}
+	if got := len(store.After("small", 0)); got != 300 {
+		t.Errorf("After(300 short events) = %d batches, want 300", got)
+	}
+	for n := range 200 {
+		store.Append("large", fmt.Sprint(n), strings.Repeat("x", BatchLimit))
+	}
+	if got := len(store.After("large", 0)) * BatchLimit; got != 1<<20 {
+		t.Errorf("After(full batches) = %d bytes, want 1 MiB", got)
 	}
 }

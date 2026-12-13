@@ -9,6 +9,7 @@ import (
 
 	"github.com/jflatten/ShiftBox/internal/database"
 	"github.com/jflatten/ShiftBox/internal/provider"
+	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
 
 // ErrCapacityConflict indicates a duplicate profile or an outdated budget revision.
@@ -27,6 +28,8 @@ type ResourceProfile struct {
 // Store persists workspace state in the installation database.
 type Store struct {
 	db *sql.DB
+	// LaunchLogs is the optional owner-only console shared with the guest.
+	LaunchLogs *workspacelog.Store
 }
 
 // NewStore binds workspace persistence to the selected database.

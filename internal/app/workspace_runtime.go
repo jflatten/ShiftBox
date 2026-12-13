@@ -38,7 +38,7 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 		return nil, err
 	}
 	if state.PrimaryServices == nil {
-		state.PrimaryServices = newPrimaryServices(state.DB, listeners.Tunnels, hosts, now)
+		state.PrimaryServices = newPrimaryServices(state.DB, listeners.Tunnels, hosts, now, &state.workspaceLogs)
 	}
 	primary := state.PrimaryServices
 	listeners.PrimaryServices = primary
@@ -54,7 +54,7 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 	if state.imageCache != nil {
 		listeners.ImageCache = state.imageCache
 		listeners.OfferImageCache = state.imageCache.offer
-		listeners.ImageCacheContext = imageCacheContext(state.DB, listeners.Checkpoint)
+		listeners.ImageCacheContext = imageCacheContext(state.DB, listeners.Checkpoint, &state.workspaceLogs)
 		if listeners.GitHub != nil || listeners.Bitbucket != nil {
 			listeners.BuiltImages = state.BuiltImageHandler(listeners.Tunnels.Registry, listeners.GitHub, enrollment.Authenticate, now, listeners.Bitbucket)
 		}
@@ -68,6 +68,7 @@ func ListenWorkspaceRuntime(state *ControllerState, listeners GuestListenerConfi
 	}
 	probe := workspace.MonitorIDEProbe(state.DB, primary.Monitor, now, listeners.Tunnels.Binding)
 	store := workspace.NewStore(state.DB)
+	store.LaunchLogs = &state.workspaceLogs
 	power := workspace.NewPowerExecutor(store, machines, now, probe)
 	power.SetDeletionAccessCloser(listeners.Tunnels.Registry.CloseWorkspaceAccess)
 	power.SetRepairProbe(func(ctx context.Context, id string, generation int64) error {

@@ -14,7 +14,8 @@ import (
 )
 
 // AuthorizeWorkspaceLog binds an upload to a current guest and a dispatched
-// configure step. Recently finished dispatches can still flush the final output.
+// configure step. Background pushes can outlive setup. Allow their matching
+// publication grant the same one-minute flush window as the operation.
 func (e *Enrollment) AuthorizeWorkspaceLog(ctx context.Context, leaf *x509.Certificate, now time.Time, operationID string, version int64) (string, error) {
 	var workspaceID string
 	err := database.Transaction(ctx, e.db, func(tx *sql.Tx) error {
@@ -33,7 +34,12 @@ func (e *Enrollment) AuthorizeWorkspaceLog(ctx context.Context, leaf *x509.Certi
 			WHERE o.id=$1 AND o.workspace_id=$2 AND o.generation=$3 AND g.dispatch_version=$4
 			  AND o.type IN ('provision','start','rebuild')
 			  AND (o.status IN ('running','waiting')
-			    OR (o.status IN ('succeeded','failed') AND o.finished_at >= $5)))`,
+			    OR (o.status IN ('succeeded','failed') AND o.finished_at >= $5)
+			    OR (o.status='succeeded' AND EXISTS (
+			      SELECT 1 FROM built_image_attempts a WHERE a.operation_id=o.id
+			        AND a.dispatch_version=g.dispatch_version AND a.workspace_id=o.workspace_id
+			        AND a.workspace_generation=o.generation AND a.expires_at >= $5
+			        AND a.state IN ('admitted','receiving','complete','promoted')))))`,
 			operationID, contact.WorkspaceID, contact.Generation, version, cutoff).Scan(&allowed)
 		if err != nil {
 			return err

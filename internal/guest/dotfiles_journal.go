@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -90,6 +91,7 @@ func (j *localJournal) finishPersonalSetup(ctx context.Context, runtime devConta
 	if err := j.reconcilePersonalClaim(ctx, runtime, &claim); err != nil {
 		return err
 	}
+	runtime.setupLog("[dotfiles] " + strings.ReplaceAll(claim.Outcome, "_", " "))
 	op.DotfilesOutcome, op.DotfilesContainerID = claim.Outcome, claim.Primary
 	return nil
 }
