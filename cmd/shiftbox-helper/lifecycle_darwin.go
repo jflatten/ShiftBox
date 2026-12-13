@@ -227,6 +227,7 @@ func (h *macHelper) refreshLocked(ctx context.Context, detail string) {
 	if h.observeSessionError(&o, sel, session, err) {
 		return
 	}
+	o.AccountLabel = session.AccountLabel
 	if sel.Generation == 0 && !h.pairing {
 		sel, err = adoptLegacyMacPairing(ctx, h.dataDir, sel, session, h.now())
 		if err != nil {

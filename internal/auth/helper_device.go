@@ -43,6 +43,15 @@ type HelperDevice struct {
 	LastUsedAt time.Time `json:"lastUsedAt"`
 }
 
+// HelperAccountLabel identifies the paired user on the Mac. Microsoft Entra
+// accounts can have a display name without a primary email.
+func (u User) HelperAccountLabel() string {
+	if u.PrimaryEmail != "" || u.DisplayName == nil {
+		return u.PrimaryEmail
+	}
+	return strings.TrimSpace(*u.DisplayName)
+}
+
 // Generate a separate credential for resource endpoints. An exact refresh retry
 // can reconstruct its response, while the database contains only verifiers.
 func deviceTokens(p Principal, refresh string, expires time.Time) HelperTokens {
@@ -51,7 +60,7 @@ func deviceTokens(p Principal, refresh string, expires time.Time) HelperTokens {
 	return HelperTokens{
 		Credential: base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), RefreshToken: refresh,
 		DeviceID: p.Session.ID, ExpiresAt: expires.UTC(),
-		AccountID: p.User.ID, AccountLabel: p.User.PrimaryEmail,
+		AccountID: p.User.ID, AccountLabel: p.User.HelperAccountLabel(),
 	}
 }
 
