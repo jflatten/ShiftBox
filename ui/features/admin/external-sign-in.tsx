@@ -89,7 +89,8 @@ export function ExternalSignIn({ userId, csrfToken }: { userId: string; csrfToke
   const returned = useRef(false);
   const outcome = useRef<HTMLDivElement>(null);
   const current = settings.data;
-  const draft = current?.draft;
+  // Activation retains the saved revision for editing, including its masked secret.
+  const draft = current?.active && current.active.revision === current.revision ? undefined : current?.draft;
   const configuring = !current?.active || !!draft || replacing;
   const passed = draft?.testStatus === 'passed' && !editing;
   const step = passed ? 2 : draft && !editing ? 1 : 0;
@@ -254,32 +255,34 @@ export function ExternalSignIn({ userId, csrfToken }: { userId: string; csrfToke
           <>
             {current.active ? (
               <Stack component="section" aria-label="Active provider" gap="xs">
-                <Group gap="sm">
-                  <Title order={3} size="h4">{current.active.label}</Title>
-                  <StateChip state="active" />
-                </Group>
-                <Text size="sm" style={{ overflowWrap: 'anywhere' }}>
-                  {current.active.kind === 'google'
-                    ? 'Workspace domain: ' + current.active.domain
-                    : current.active.kind === 'microsoft'
-                      ? 'Microsoft tenant: ' + current.active.tenantId
-                      : 'Issuer: ' + current.active.issuer}
-                </Text>
-                <Text size="sm" style={{ overflowWrap: 'anywhere' }}>Client ID: {current.active.clientId}</Text>
-                <Group gap="xs">
+                <Group justify="space-between" gap="sm">
+                  <Group gap="xs">
+                    <Title order={3} size="h4">
+                      {current.active.kind === 'microsoft' ? 'Microsoft Entra' :
+                        current.active.kind === 'google' ? 'Google Workspace' : current.active.label}
+                    </Title>
+                    <StateChip state="active" />
+                  </Group>
                   {!configuring ? (
                     <Button onClick={() => setReplacing(true)} disabled={busy}>Edit provider</Button>
                   ) : null}
-                  {current.canVerify ? (
-                    <Button color="red" variant="subtle" onClick={() => void verify('disable')}
-                      disabled={busy || editing}>Disable provider</Button>
-                  ) : null}
                 </Group>
-                <Text size="sm" c="dimmed">
-                  {current.canVerify
-                    ? 'Disabling requires local sign-in and a final confirmation.'
-                    : 'Sign in locally as an administrator to disable this provider.'}
-                </Text>
+                <Text size="sm">Users can sign in with {current.active.label} or an active local account.</Text>
+                <Stack component="dl" gap="sm" m={0} style={{ overflowWrap: 'anywhere' }}>
+                  <div>
+                    <Text component="dt" size="sm" fw={600}>
+                      {current.active.kind === 'google' ? 'Workspace domain' :
+                        current.active.kind === 'microsoft' ? 'Tenant ID' : 'Issuer URL'}
+                    </Text>
+                    <Text component="dd" m={0} size="sm" c="dimmed">
+                      {current.active.domain || current.active.tenantId || current.active.issuer}
+                    </Text>
+                  </div>
+                  <div>
+                    <Text component="dt" size="sm" fw={600}>Client ID</Text>
+                    <Text component="dd" m={0} size="sm" c="dimmed">{current.active.clientId}</Text>
+                  </div>
+                </Stack>
                 <Modal
                   opened={change?.operation === 'disable' && current.generation === change.generation &&
                     current.active.revision === change.revision && current.canVerify}
@@ -325,15 +328,18 @@ export function ExternalSignIn({ userId, csrfToken }: { userId: string; csrfToke
               <>
                 <Divider />
                 {current.active ? (
-                  <Text size="sm">{current.active.label} remains active until you confirm the replacement.</Text>
+                  <Stack gap={4}>
+                    <Title order={3} size="h4">{draft ? 'Pending changes' : 'Edit provider'}</Title>
+                    <Text size="sm" c="dimmed">{current.active.label} stays active until you test and confirm the changes.</Text>
+                  </Stack>
                 ) : null}
-                {current.canVerify ? (
+                {!current.active && current.canVerify ? (
                   <Stepper active={step} size="xs" allowNextStepsSelect={false} orientation={compact ? 'vertical' : 'horizontal'}>
                     <Stepper.Step label="Configure" aria-label="Step 1, configure provider" aria-current={step === 0 ? 'step' : undefined} />
                     <Stepper.Step label="Test sign-in" aria-label="Step 2, test sign-in" aria-current={step === 1 ? 'step' : undefined} />
                     <Stepper.Step label="Activate" aria-label="Step 3, activate provider" aria-current={step === 2 ? 'step' : undefined} />
                   </Stepper>
-                ) : (
+                ) : current.canVerify ? null : (
                   <Text size="sm">Sign in with a local administrator account to test and activate a provider.</Text>
                 )}
               </>
@@ -379,14 +385,30 @@ export function ExternalSignIn({ userId, csrfToken }: { userId: string; csrfToke
             {configuring ? (
               <ProviderForm
                 key={current.revision + '/' + current.generation}
-                profile={draft ?? current.active}
-                savedSecret={!!draft?.hasSecret}
+                profile={current.draft ?? current.active}
+                savedSecret={!!current.draft?.hasSecret}
                 canVerify={current.canVerify}
                 busy={busy}
                 save={save}
                 cancel={replacing ? () => { setReplacing(false); setEditing(false); } : undefined}
                 onEdit={setEditing}
               />
+            ) : null}
+            {current.active && !replacing ? (
+              <>
+                <Divider />
+                <Group justify="space-between" gap="sm">
+                  <Text size="sm" c="dimmed" flex="1 1 16rem">
+                    {current.canVerify
+                      ? 'To disable external sign-in, verify your local administrator account and confirm.'
+                      : 'Sign in locally as an administrator to disable this provider.'}
+                  </Text>
+                  {current.canVerify ? (
+                    <Button color="red" variant="outline" onClick={() => void verify('disable')}
+                      disabled={busy || editing}>Disable provider</Button>
+                  ) : null}
+                </Group>
+              </>
             ) : null}
           </>
         ) : null}

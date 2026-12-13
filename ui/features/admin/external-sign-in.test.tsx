@@ -252,3 +252,29 @@ test('stops before testing when the saved draft has changed again', async () => 
   expect(writes).toEqual([endpoint + '/draft']);
   expect(openBroker).not.toHaveBeenCalled();
 });
+
+// Activation retains the saved credentials and resets the same revision to untested.
+test('shows only the active summary until the administrator edits the retained registration', async () => {
+  const user = userEvent.setup();
+  requests(() => ({ ...state, active: { ...draft, revision: 1, testStatus: 'active' },
+    draft: { ...draft, testStatus: 'untested', testAccount: '' } }));
+  render(<Providers><AdministrationSettings /></Providers>);
+  expect(await screen.findByText('Active')).toBeVisible();
+  expect(screen.queryByLabelText('Step 2, test sign-in')).toBeNull();
+  expect(screen.queryByText('Untested')).toBeNull();
+  expect(screen.queryByLabelText('Client secret')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Edit provider' }));
+  expect(screen.getByLabelText('Client ID')).toHaveValue('client');
+  expect(screen.queryByText('Draft status')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByLabelText('Client ID')).toBeNull();
+});
+
+// A newer draft still needs review even when only the secret changed.
+test('keeps a newer replacement available without restarting the setup stepper', async () => {
+  requests(() => ({ ...state, revision: 2, active: { ...draft, revision: 1, testStatus: 'active' } }));
+  render(<Providers><AdministrationSettings /></Providers>);
+  expect(await screen.findByText('Passed')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Verify local sign-in' })).toBeVisible();
+  expect(screen.queryByLabelText('Step 3, activate provider')).toBeNull();
+});
