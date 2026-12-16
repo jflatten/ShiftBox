@@ -11,6 +11,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/backup"
 	"github.com/jflatten/ShiftBox/internal/config"
 	"github.com/jflatten/ShiftBox/internal/launchlog"
+	"github.com/jflatten/ShiftBox/internal/security"
 )
 
 // RunHistoryRetention prunes management history on startup and daily afterward.
@@ -21,7 +22,7 @@ func RunHistoryRetention(ctx context.Context, db *sql.DB, cfg config.Config, fen
 			now := time.Now().UTC()
 			_, auditErr := audit.Prune(ctx, db, now.AddDate(0, 0, -cfg.AuditHistoryDays()))
 			_, noticeErr := PruneDismissedNotices(ctx, db, now, now.AddDate(0, 0, -cfg.DismissedNoticeHistoryDays()))
-			return errors.Join(auditErr, noticeErr)
+			return errors.Join(auditErr, noticeErr, security.ExpireHistory(ctx, db, now))
 		})
 	}, func(error) {
 		slog.WarnContext(ctx, "Management history cleanup failed; check database availability and schema")

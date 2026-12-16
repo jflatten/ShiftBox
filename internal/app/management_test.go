@@ -39,7 +39,7 @@ func TestManagementServices(t *testing.T) {
 	for _, route := range web.ManagementRoutes() {
 		catalog[route.OperationID] = route
 	}
-	for _, id := range []string{"listWorkspaces", "getWorkspace", "launchWorkspace", "requestWorkspaceAction",
+	for _, id := range []string{"listWorkspaces", "getWorkspace", "launchWorkspace", "requestWorkspaceAction", "reviewSecurityFinding",
 		"openWorkspaceService", "workspaceServiceEvents", "createWorkspaceEntryGrant", "listWorkspaceConnectionGrants", "revokeWorkspaceConnectionGrant",
 		"getOperation", "streamOperationEvents", "listTemplates", "listTemplateCatalog", "createTemplate",
 		"createTemplateRevision", "updateTemplate", "grantTemplateLaunch", "revokeTemplateLaunch",

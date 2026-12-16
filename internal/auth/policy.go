@@ -72,6 +72,15 @@ func Authorize(p Principal, action string, resource Resource, grants []ResourceG
 	}
 	owner := resource.OwnerID == p.User.ID
 	switch action {
+	case "workspace.security_owner":
+		// Administrative investigations use a separate projection.
+		if resource.Type == "workspace" && resource.ID != "" && owner {
+			return allow
+		}
+	case "security.read", "security.review", "security.configure":
+		if admin {
+			return allow
+		}
 	case "workspace.manage_connection_grants":
 		if admin && resource.Type == "workspace" && resource.ID != "" {
 			return allow

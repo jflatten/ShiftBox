@@ -711,6 +711,10 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                findingId:
+                  type: string
+                  format: uuid
+                  description: Link a stop to this workspace's finding. Requires current review authority.
                 confirmDataLoss: { type: boolean, default: false }
                 service:
                   description: On a deliberate SSH or VS Code start, require current service entry permission in addition to start permission.
@@ -2440,7 +2444,14 @@ paths:
               required: [section, decisions]
               properties:
                 section: { type: string, enum: [identities, provider, authorization_retention] }
-                decisions: { type: object, additionalProperties: true }
+                decisions:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    userIds: { type: array, items: { type: string } }
+                    acceptRetention: { type: boolean }
+                    acceptSecurity: { type: boolean }
+                    securityToken: { type: string }
       responses:
         '200':
           description: Review evidence recorded; copied authority is not restored
@@ -2459,6 +2470,362 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '202': { $ref: '#/components/responses/OperationAccepted' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/overview:
+    get:
+      tags: [Administration]
+      operationId: getSecurityOverview
+      parameters:
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: decision, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: projectId, in: query, schema: { type: string } }
+        - { name: workspaceId, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPage' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/findings:
+    get:
+      tags: [Administration]
+      operationId: listSecurityFindings
+      parameters:
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: decision, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: projectId, in: query, schema: { type: string } }
+        - { name: workspaceId, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPage' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/findings/{id}:
+    get:
+      tags: [Administration]
+      operationId: getSecurityFinding
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: decision, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: projectId, in: query, schema: { type: string } }
+        - { name: workspaceId, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityAlert' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/findings/{id}/reviews:
+    post:
+      tags: [Administration]
+      operationId: reviewSecurityFinding
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecurityReviewEdit' }
+      responses:
+        '200':
+          description: Updated investigation and chronological review history
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityAlert' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/workspaces:
+    get:
+      tags: [Administration]
+      operationId: listSecurityWorkspaces
+      parameters:
+        - { name: workspaceId, in: query, schema: { type: string } }
+        - { name: projectId, in: query, schema: { type: string } }
+        - { name: coverage, in: query, schema: { type: string } }
+        - { name: rollout, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityWorkspaces' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/events:
+    get:
+      tags: [Administration]
+      operationId: securityEvents
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+
+  /workspaces/{workspaceId}/security:
+    get:
+      tags: [Workspaces]
+      operationId: getWorkspaceSecurity
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: decision, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityTimeline' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/rulesets:
+    get:
+      tags: [Administration]
+      operationId: listSecurityRulesets
+      parameters:
+        - in: query
+          name: commit
+          schema: { type: string }
+      responses:
+        '200':
+          description: Authorized security policy response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityCatalog' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/rulesets/inspect:
+    post:
+      tags: [Administration]
+      operationId: inspectSecurityRuleset
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySelection' }
+      responses:
+        '200':
+          description: Administrator-only rule source without validation or snapshot creation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityInspection' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/rulesets/validate:
+    post:
+      tags: [Administration]
+      operationId: validateSecurityRuleset
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySelection' }
+      responses:
+        '200':
+          description: Authorized security policy response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityReview' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/policy/global:
+    get:
+      tags: [Administration]
+      operationId: getSecurityGlobalPolicy
+      responses:
+        '200':
+          description: Authorized security policy response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPolicy' }
+        default: { $ref: '#/components/responses/Error' }
+
+    put:
+      tags: [Administration]
+      operationId: updateSecurityGlobalPolicy
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecurityPolicyEdit' }
+      responses:
+        '200':
+          description: Authorized security policy response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPolicy' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/policy/projects/{id}:
+    get:
+      tags: [Administration]
+      operationId: getSecurityProjectPolicy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Authorized security policy response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPolicy' }
+        default: { $ref: '#/components/responses/Error' }
+
+    put:
+      tags: [Administration]
+      operationId: updateSecurityProjectPolicy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecurityPolicyEdit' }
+      responses:
+        '200':
+          description: Authorized security policy response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPolicy' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/settings:
+    get:
+      tags: [Administration]
+      operationId: getSecuritySettings
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecuritySettings' }
+        default: { $ref: '#/components/responses/Error' }
+
+    put:
+      tags: [Administration]
+      operationId: updateSecuritySettings
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySettings' }
+      responses:
+        '200':
+          description: Authorized workspace security response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecuritySettings' }
+        default: { $ref: '#/components/responses/Error' }
+
+  /admin/security/export:
+    get:
+      tags: [Administration]
+      operationId: getSecurityExport
+      responses:
+        '200':
+          description: Current settings and delivery health without secret material
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportStatus' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Administration]
+      operationId: updateSecurityExport
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExportInput' }
+      responses:
+        '200':
+          description: Current settings and delivery health without secret material
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportStatus' }
+        '409':
+          description: Review the changed queue or reload stale settings
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ExportReview'
+                  - $ref: '#/components/schemas/Problem'
+        default: { $ref: '#/components/responses/Error' }
+  /admin/security/export/test:
+    post:
+      tags: [Administration]
+      operationId: testSecurityExport
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExportInput' }
+      responses:
+        '204': { description: Request accepted }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/security/export/retry:
+    post:
+      tags: [Administration]
+      operationId: retrySecurityExport
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExportRetry' }
+      responses:
+        '204': { description: Request accepted }
         default: { $ref: '#/components/responses/Error' }
 
 components:
@@ -2535,6 +2902,419 @@ components:
           schema: { $ref: '#/components/schemas/Problem' }
 
   schemas:
+    ExportRetry:
+      type: object
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 1 }
+    ExportSettings:
+      type: object
+      required: [revision, enabled, endpoint, authKind, minimumSeverity, sources, projects, decisions, maxAgeSeconds, maxCount]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        enabled: { type: boolean }
+        endpoint: { type: string }
+        authKind: { type: string, enum: [none, bearer, headers, mtls] }
+        minimumSeverity: { type: string, enum: [low, medium, high, critical] }
+        sources: { type: array, items: { type: string, enum: [falco, prempti] } }
+        projects: { type: array, items: { type: string, format: uuid } }
+        decisions: { type: array, items: { type: string, enum: [detected, would_ask, would_block, ask, deny, defer] } }
+        maxAgeSeconds: { type: integer, minimum: 1 }
+        maxCount: { type: integer, minimum: 1 }
+    ExportInput:
+      allOf:
+        - $ref: '#/components/schemas/ExportSettings'
+        - type: object
+          properties:
+            bearer: { type: string, writeOnly: true }
+            headers: { type: object, additionalProperties: { type: string }, writeOnly: true }
+            certificate: { type: string, writeOnly: true }
+            privateKey: { type: string, writeOnly: true }
+            ca: { type: string, writeOnly: true }
+            clearCA: { type: boolean }
+            reviewToken: { type: string }
+            choice: { type: string, enum: [transfer, discard, expire] }
+    ExportReview:
+      type: object
+      required: [code, reviewToken, previousEndpoint, proposedEndpoint, pendingCount, expiringCount]
+      properties:
+        code: { type: string }
+        reviewToken: { type: string }
+        previousEndpoint: { type: string }
+        proposedEndpoint: { type: string }
+        pendingCount: { type: integer }
+        expiringCount: { type: integer }
+    ExportStatus:
+      allOf:
+        - $ref: '#/components/schemas/ExportSettings'
+        - type: object
+          required: [credentialConfigured, caConfigured, certificateExpiresAt, pendingCount, oldestPendingAt, lastSuccessAt, nextRetryAt, failureCode, dispatchHeld, capacityLosses, expiryLosses, rejectionLosses]
+          properties:
+            credentialConfigured: { type: boolean }
+            caConfigured: { type: boolean }
+            certificateExpiresAt: { type: string }
+            oldestPendingAt: { type: string }
+            pendingCount: { type: integer }
+            lastSuccessAt: { type: string }
+            nextRetryAt: { type: string }
+            failureCode: { type: string }
+            dispatchHeld: { type: boolean }
+            capacityLosses: { type: integer }
+            expiryLosses: { type: integer }
+            rejectionLosses: { type: integer }
+    SecuritySettings:
+      type: object
+      additionalProperties: false
+      required: [revision, historyDays, criticalNotices]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        historyDays: { type: integer, minimum: 1 }
+        criticalNotices: { type: boolean }
+        repository: { type: string }
+        repositoryAuth: { type: string, enum: [none, manual, github_app, bitbucket] }
+        repositoryCredential: { type: string, writeOnly: true }
+        credentialConfigured: { type: boolean, readOnly: true }
+        bitbucketConfigured: { type: boolean, readOnly: true }
+        githubAppAvailable: { type: boolean, readOnly: true }
+    SecuritySelection:
+      type: object
+      required: [revision, label, commit]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        projectId: { type: string }
+        label: { type: string }
+        commit: { type: string }
+        falcoPaths: { type: array, items: { type: string }, minItems: 1, uniqueItems: true }
+        premptiPaths: { type: array, items: { type: string }, minItems: 1, uniqueItems: true }
+    SecurityPin:
+      type: object
+      required: [label, commit]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        commit: { type: string }
+        falcoPaths: { type: array, items: { type: string }, minItems: 1, uniqueItems: true }
+        premptiPaths: { type: array, items: { type: string }, minItems: 1, uniqueItems: true }
+    SecurityMetadataCatalog:
+      type: object
+      required: [version, fields, plans]
+      properties:
+        version: { type: string }
+        fields: { type: array, items: { $ref: '#/components/schemas/SecurityField' } }
+        plans: { type: array, items: { $ref: '#/components/schemas/SecurityPlan' } }
+    SecurityField:
+      type: object
+      required: [id, source, key, label, type, group, origin, status]
+      properties:
+        id: { type: string }
+        source: { type: string }
+        key: { type: string }
+        label: { type: string }
+        type: { type: string }
+        group: { type: string }
+        origin: { type: string }
+        status: { type: string }
+        list: { type: boolean }
+        argument: { type: string }
+    SecurityPlan:
+      type: object
+      required: [id, ruleId, source, fields]
+      properties:
+        id: { type: string }
+        ruleId: { type: string }
+        source: { type: string }
+        fields: { type: array, items: { type: string } }
+    SecurityValue:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string }
+        status: { type: string }
+        value:
+          description: Present only for approved values. Large integers and precise times use lossless strings.
+          oneOf:
+            - type: string
+            - type: number
+            - type: boolean
+            - type: array
+              items: { type: string }
+    SecurityIndexedRule:
+      type: object
+      required: [id, name, severity]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        severity: { type: string }
+        disabled: { type: boolean }
+        match: { type: string }
+        action: { type: string }
+        tool: { type: string }
+        path: { type: string }
+    SecurityCatalog:
+      type: object
+      required: [items, snapshots, projects, incompatible]
+      properties:
+        metadataCatalog: { $ref: '#/components/schemas/SecurityMetadataCatalog' }
+        files: { type: array, items: { type: string } }
+        items: { type: array, items: { $ref: '#/components/schemas/SecurityPin' } }
+        snapshots: { type: array, items: { $ref: '#/components/schemas/SecurityPin' } }
+        projects:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+        incompatible: { type: array, items: { type: string } }
+        actions: { type: array, items: { type: string } }
+        offline: { type: boolean }
+    SecurityInspection:
+      type: object
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          items:
+            type: object
+            required: [source, file, name, description, priority, enabled, yaml]
+            properties:
+              source: { type: string }
+              file: { type: string }
+              name: { type: string }
+              description: { type: string }
+              priority: { type: string }
+              enabled: { type: boolean }
+              yaml: { type: string }
+              formatted: { type: boolean }
+    SecurityReview:
+      type: object
+      required: [snapshot, affected, incompatible]
+      properties:
+        metadataCatalog: { $ref: '#/components/schemas/SecurityMetadataCatalog' }
+        ruleDetails:
+          type: object
+          additionalProperties:
+            type: object
+            required: [file, description, priority]
+            properties:
+              file: { type: string }
+              description: { type: string }
+              priority: { type: string }
+              tags: { type: array, items: { type: string } }
+        affected: { type: integer }
+        incompatible: { type: array, items: { type: string } }
+        actions: { type: array, items: { type: string } }
+        snapshot:
+          allOf:
+            - $ref: '#/components/schemas/SecurityPin'
+            - type: object
+              required: [id, manifest]
+              properties:
+                id: { type: string }
+                repository: { type: string }
+                digest: { type: string }
+                validatorVersion: { type: string }
+                validatedAt: { type: string }
+                manifest:
+                  type: object
+                  required: [version, falco, prempti]
+                  properties:
+                    version: { type: integer }
+                    falco: { type: array, items: { $ref: '#/components/schemas/SecurityIndexedRule' } }
+                    prempti: { type: array, items: { $ref: '#/components/schemas/SecurityIndexedRule' } }
+    SecurityPolicyEdit:
+      type: object
+      required: [revision, mode, snapshotId]
+      properties:
+        revision: { type: integer }
+        mode: { type: [string, 'null'], enum: [monitor, enforce, 'off', null] }
+        snapshotId: { type: [string, 'null'] }
+    SecurityPolicy:
+      allOf:
+        - $ref: '#/components/schemas/SecurityPolicyEdit'
+        - type: object
+          required: [effectiveMode, effectiveSnapshotId, modeSource, snapshotSource, pending]
+          properties:
+            effectiveMode: { type: string }
+            effectiveSnapshotId: { type: string }
+            modeSource: { type: string }
+            snapshotSource: { type: string }
+            pending: { type: integer }
+    SecurityGap:
+      type: object
+      properties:
+        source: { type: string }
+        startedAt: { type: string }
+        endedAt: { type: string }
+        reasonCode: { type: string }
+    SecurityWorkspace:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        projectName: { type: string }
+        projectId: { type: string }
+        mode: { type: string }
+        appliedMode: { type: string }
+        desiredLabel: { type: string }
+        desiredCommit: { type: string }
+        appliedLabel: { type: string }
+        appliedCommit: { type: string }
+        confirmedAt: { type: string }
+        errorCode: { type: string }
+        errorAt: { type: string }
+        lastReceivedAt: { type: object, additionalProperties: { type: string } }
+        revision: { type: integer }
+        rollout: { type: string }
+        runtimeStatus: { type: string }
+        agentStatus: { type: string }
+        agentRulesPartial:
+          type: boolean
+          description: At least one applicable enabled rule requires missing inputs. Independent of agentStatus.
+        agentRuleScope:
+          type: array
+          description: Administrator assessment of enabled rules for the applied native Monitor policy.
+          items:
+            type: object
+            required: [name, status, reasons]
+            properties:
+              name: { type: string }
+              status: { type: string, enum: [supported, partial, unsupported, inapplicable] }
+              reasons: { type: array, items: { type: string } }
+        droppedCount: { type: integer }
+        rejectedCount: { type: integer }
+        gaps: { type: array, items: { $ref: '#/components/schemas/SecurityGap' } }
+    SecurityWorkspaces:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SecurityWorkspace' } }
+    SecurityOccurrence:
+      type: object
+      properties:
+        planId: { type: string }
+        metadata: { type: array, items: { $ref: '#/components/schemas/SecurityValue' } }
+        id: { type: string }
+        receivedAt: { type: string }
+        observedAt: { type: string }
+        source: { type: string }
+        ruleId: { type: string }
+        ruleName: { type: string }
+        severity: { type: string }
+        kind: { type: string }
+        decision: { type: string }
+        phase: { type: string }
+        reasonCode: { type: string }
+        tool: { type: string, description: Tool from the matched agent rule in administrator finding detail. }
+        policyPath: { type: string, description: Project-relative target from the issued policy. Never a raw observed path. }
+        policyAction: { type: string, description: Configured action before applying the monitoring mode. }
+        resourceClass: { type: string }
+        process: { type: string }
+        parent: { type: string }
+        sessionRef: { type: string }
+        mode: { type: string }
+        revision: { type: integer }
+        commit: { type: string }
+    SecurityResolution:
+      type: string
+      enum: [confirmed_security_incident, false_positive, expected_development_activity, accepted_risk, remediated]
+    SecurityReviewEdit:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        assigneeId: { type: string, format: uuid }
+        note: { type: string, minLength: 1 }
+        state: { type: string, enum: [under_review, resolved] }
+        reason: { $ref: '#/components/schemas/SecurityResolution' }
+      oneOf:
+        - required: [assigneeId]
+          maxProperties: 2
+        - required: [note]
+          maxProperties: 2
+        - required: [state]
+          properties:
+            state: { type: string, enum: [under_review] }
+          maxProperties: 2
+        - required: [state, reason]
+          properties:
+            state: { type: string, enum: [resolved] }
+          maxProperties: 3
+    SecurityReviewEntry:
+      type: object
+      required: [type, actor, at]
+      properties:
+        type: { type: string, enum: [assignment, state, note, response] }
+        actor: { type: string }
+        at: { type: string, format: date-time }
+        oldAssignee: { type: string }
+        newAssignee: { type: string }
+        note: { type: string }
+        oldState: { type: string }
+        newState: { type: string }
+        reason: { $ref: '#/components/schemas/SecurityResolution' }
+        operationId: { type: string }
+        operationStatus: { type: string }
+    SecurityAlert:
+      type: object
+      properties:
+        metadataCatalog: { $ref: '#/components/schemas/SecurityMetadataCatalog' }
+        id: { type: string }
+        workspaceId: { type: string }
+        ownerEmail: { type: string, description: Current account email of the recorded workspace owner. Does not identify the actor. }
+        latestObservedAt: { type: string, description: Sensor timestamp of the last received matching event. }
+        workspaceName: { type: string }
+        projectName: { type: string }
+        source: { type: string }
+        ruleId: { type: string }
+        ruleName: { type: string }
+        decision: { type: string }
+        state: { type: string }
+        severity: { type: string }
+        firstReceivedAt: { type: string }
+        lastReceivedAt: { type: string }
+        occurrenceCount: { type: integer }
+        reviewRevision: { type: integer }
+        assigneeId: { type: string }
+        assignee: { type: string }
+        reviewers:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+        history: { type: array, items: { $ref: '#/components/schemas/SecurityReviewEntry' } }
+        canStop: { type: boolean }
+        workspaceVersion: { type: integer }
+        predecessorId: { type: string }
+        occurrences: { type: array, items: { $ref: '#/components/schemas/SecurityOccurrence' } }
+        nextCursor: { type: string }
+    SecurityTimeline:
+      type: object
+      properties:
+        coverage: { type: object }
+        mode: { type: string }
+        gaps: { type: array, items: { $ref: '#/components/schemas/SecurityGap' } }
+        occurrences: { type: array, items: { $ref: '#/components/schemas/SecurityOccurrence' } }
+        nextCursor: { type: string }
+    SecurityPage:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SecurityAlert' } }
+        recent: { type: array, items: { $ref: '#/components/schemas/SecurityAlert' } }
+        findingCount: { type: integer }
+        occurrenceCount: { type: integer }
+        blockedCount: { type: integer }
+        nextCursor: { type: string }
+        snapshot: { type: string }
+        trends: { type: object }
+        severities: { type: object }
+        sources: { type: object }
+        states: { type: object }
+        workspaces: { type: array, items: { $ref: '#/components/schemas/SecurityWorkspace' } }
     MacHelperPackage:
       type: object
       required: [release, build, protocol, architectures, minimumMacOS, sizeBytes, sha256]
@@ -3476,6 +4256,24 @@ components:
           type: object
           additionalProperties: true
           properties:
+            security:
+              type: object
+              required: [token, destination, enabled, pendingCount, credentialReady, conflicts]
+              properties:
+                token: { type: string, description: Evidence binding for the security decision }
+                destination: { type: string }
+                enabled: { type: boolean }
+                pendingCount: { type: integer, minimum: 0 }
+                credentialReady: { type: boolean }
+                conflicts:
+                  type: array
+                  items:
+                    type: object
+                    required: [workspaceName, guestRevision, restoredRevision]
+                    properties:
+                      workspaceName: { type: string }
+                      guestRevision: { type: integer, minimum: 0, description: Last recorded revision or zero if unverified }
+                      restoredRevision: { type: integer, minimum: 1 }
             identities:
               type: array
               description: Restored identities available during identity review.
@@ -3512,6 +4310,9 @@ components:
             id: { type: string, format: uuid }
             createdAt: { type: string, format: date-time }
             readAt: { type: [string, 'null'], format: date-time }
+            audience: { type: string, enum: [general, admin] }
+            origin: { type: string, enum: [manual, system] }
+            findingId: { type: string, format: uuid }
             dismissedAt: { type: [string, 'null'], format: date-time }
 
     Problem:

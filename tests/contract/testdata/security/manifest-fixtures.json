@@ -1,0 +1,82 @@
+{
+  "manifestPath": "shiftbox-security.json",
+  "regularMode": "100644",
+  "snapshots": {
+    "A": {
+      "version": 1,
+      "falco": [
+        {"id": "credential-read", "name": "Credential read", "match": "credential_read", "severity": "high"},
+        {"id": "security-change", "name": "Security setting changed", "match": "security_write", "severity": "critical"},
+        {"id": "engine-access", "name": "Container manager access", "match": "container_control", "severity": "high"}
+      ],
+      "prempti": [
+        {"id": "workflow-edit", "name": "Protected workflow edit", "tool": "Edit", "path": ".github/workflows/demo.yml", "action": "deny", "severity": "critical"},
+        {"id": "review-write", "name": "Review test file", "tool": "Write", "path": "review.txt", "action": "ask", "severity": "medium"}
+      ]
+    },
+    "B": {
+      "version": 1,
+      "falco": [
+        {"id": "credential-read", "name": "Credential read", "match": "credential_read", "severity": "critical"},
+        {"id": "security-change", "name": "Security setting changed", "match": "security_write", "severity": "critical"},
+        {"id": "engine-access", "name": "Container manager access", "match": "container_control", "severity": "high"}
+      ],
+      "prempti": [
+        {"id": "workflow-edit", "name": "Protected workflow edit", "tool": "Edit", "path": ".github/workflows/demo.yml", "action": "ask", "severity": "critical"},
+        {"id": "review-write", "name": "Review test file", "tool": "Write", "path": "review.txt", "action": "ask", "severity": "medium"}
+      ]
+    },
+    "invalidFalco": {
+      "version": 1,
+      "falco": [
+        {"id": "credential-read", "name": "Credential read", "match": "unsupported", "severity": "critical"},
+        {"id": "security-change", "name": "Security setting changed", "match": "security_write", "severity": "critical"},
+        {"id": "engine-access", "name": "Container manager access", "match": "container_control", "severity": "high"}
+      ],
+      "prempti": [
+        {"id": "workflow-edit", "name": "Protected workflow edit", "tool": "Edit", "path": ".github/workflows/demo.yml", "action": "ask", "severity": "critical"},
+        {"id": "review-write", "name": "Review test file", "tool": "Write", "path": "review.txt", "action": "ask", "severity": "medium"}
+      ]
+    },
+    "invalidPrempti": {
+      "version": 1,
+      "falco": [
+        {"id": "credential-read", "name": "Credential read", "match": "credential_read", "severity": "critical"},
+        {"id": "security-change", "name": "Security setting changed", "match": "security_write", "severity": "critical"},
+        {"id": "engine-access", "name": "Container manager access", "match": "container_control", "severity": "high"}
+      ],
+      "prempti": [
+        {"id": "workflow-edit", "name": "Protected workflow edit", "tool": "Edit", "path": ".github/workflows/demo.yml", "action": "allow", "severity": "critical"},
+        {"id": "review-write", "name": "Review test file", "tool": "Write", "path": "review.txt", "action": "ask", "severity": "medium"}
+      ]
+    }
+  },
+  "tag": {
+    "ref": "refs/tags/v1",
+    "annotated": true,
+    "review": "A",
+    "moveTo": "B",
+    "deleteAfterMove": true,
+    "expectedPin": "A"
+  },
+  "gitSymlink": {
+    "mode": "120000",
+    "target": "rules.json",
+    "targetSnapshot": "A",
+    "expect": "reject"
+  },
+  "workspaceSymlinks": [
+    {
+      "snapshot": "A",
+      "link": "review.txt",
+      "target": "../outside.txt",
+      "expect": "reject"
+    },
+    {
+      "snapshot": "A",
+      "link": ".github",
+      "target": "../outside",
+      "expect": "reject"
+    }
+  ]
+}

@@ -32,6 +32,7 @@ type RecoveryReview struct {
 
 // RecoverySections records completed identity and provider review evidence.
 type RecoverySections struct {
+	Security   *RecoverySecurity   `json:"security,omitempty"`
 	UserIDs    []string            `json:"reviewedUserIds"`
 	Workspaces []RecoveryWorkspace `json:"workspaces"`
 	Identities []RecoveryIdentity  `json:"identities,omitempty"`
@@ -65,6 +66,8 @@ type RecoveryDecisions struct {
 	UserIDs         []string
 	Workspaces      []RecoveryWorkspace
 	AcceptRetention bool
+	AcceptSecurity  bool
+	SecurityToken   string
 }
 
 // ActivateRecoveryInTx applies a completed review with fresh provider
@@ -75,7 +78,7 @@ func ActivateRecoveryInTx(ctx context.Context, tx *sql.Tx, journal *operation.Jo
 	if err != nil {
 		return operation.Operation{}, err
 	}
-	review, err := ReadRecoveryReview(ctx, tx, id)
+	review, err := readRecoveryReview(ctx, tx, id, now)
 	if err != nil {
 		return operation.Operation{}, err
 	}
@@ -127,11 +130,17 @@ func ActivateRecoveryInTx(ctx context.Context, tx *sql.Tx, journal *operation.Jo
 	}
 	_, err = audit.Append(ctx, tx, audit.Event{OccurredAt: now, ActorType: "user", ActorID: actor,
 		Action: "recovery.activate", ResourceType: "recovery", ResourceID: id, Outcome: "activated", ReasonCode: "review_completed"})
-	return op, err
+	if err != nil {
+		return operation.Operation{}, err
+	}
+	return op, releaseSecurity(ctx, tx, review, actor, now)
 }
 
 // ReadRecoveryReview reads a review without changing installation authority.
 func ReadRecoveryReview(ctx context.Context, db recoveryQueryer, id string) (RecoveryReview, error) {
+	return readRecoveryReview(ctx, db, id, time.Now())
+}
+func readRecoveryReview(ctx context.Context, db recoveryQueryer, id string, now time.Time) (RecoveryReview, error) {
 	var review RecoveryReview
 	var users, workspaces string
 	err := db.QueryRowContext(ctx, `SELECT id,state,restore_operation_id,version,reviewed_users_json,reconciled_workspaces_json
@@ -148,6 +157,12 @@ func ReadRecoveryReview(ctx context.Context, db recoveryQueryer, id string) (Rec
 			return RecoveryReview{}, err
 		}
 	}
+	if review.State == "authorization_review" || review.State == "ready" {
+		review.Sections.Security, err = recoverySecurity(ctx, db, id, now)
+		if err != nil {
+			return RecoveryReview{}, err
+		}
+	}
 	return review, nil
 }
 
@@ -157,7 +172,7 @@ func UpdateRecoveryReview(ctx context.Context, tx *sql.Tx, id, actor string, dec
 	if err != nil {
 		return RecoveryReview{}, err
 	}
-	review, err := ReadRecoveryReview(ctx, tx, id)
+	review, err := readRecoveryReview(ctx, tx, id, now)
 	if err != nil {
 		return RecoveryReview{}, err
 	}
@@ -204,6 +219,9 @@ func UpdateRecoveryReview(ctx context.Context, tx *sql.Tx, id, actor string, dec
 		if review.State != "authorization_review" || !decision.AcceptRetention {
 			return RecoveryReview{}, ErrRecoveryReview
 		}
+		if s := review.Sections.Security; s != nil && (!decision.AcceptSecurity || decision.SecurityToken != s.Token) {
+			return RecoveryReview{}, ErrRecoveryReview
+		}
 		review.State = "ready"
 	default:
 		return RecoveryReview{}, ErrRecoveryReview
@@ -229,7 +247,13 @@ func UpdateRecoveryReview(ctx context.Context, tx *sql.Tx, id, actor string, dec
 		return RecoveryReview{}, err
 	}
 	review.Version++
-	return review, nil
+	if review.State == "ready" && review.Sections.Security != nil {
+		_, err = audit.Append(ctx, tx, audit.Event{OccurredAt: now, ActorType: "user", ActorID: actor, Action: "recovery.review", ResourceType: "recovery_security", ResourceID: securityReceipt(review), Outcome: "recorded", ReasonCode: "security_approved"})
+		if err != nil {
+			return RecoveryReview{}, err
+		}
+	}
+	return readRecoveryReview(ctx, tx, id, now)
 }
 
 func lockRecoveryInstallation(ctx context.Context, tx *sql.Tx, actor string) (string, error) {

@@ -37,6 +37,17 @@ func prepareWorkspaceCommand(executable, directory string) error {
 	if err := os.Rename(output.Name(), filepath.Join(directory, "shiftbox")); err != nil {
 		return err
 	}
+	hook := filepath.Join(directory, "security-launcher")
+	if current, err := os.ReadFile(hook); errors.Is(err, os.ErrNotExist) {
+		if err = os.WriteFile(hook, []byte(hookLauncher), 0755); err != nil {
+			return err
+		}
+	} else if err != nil || string(current) != hookLauncher {
+		return errHook
+	}
+	if err := os.Chmod(hook, 0755); err != nil {
+		return err
+	}
 	launcher := filepath.Join(directory, "shiftbox-launcher")
 	if current, err := os.ReadFile(launcher); err == nil {
 		if string(current) != workspaceLauncher {

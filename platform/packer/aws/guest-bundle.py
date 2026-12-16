@@ -21,6 +21,28 @@ INPUTS = {
 }
 
 
+# Check new builds against the reviewed amd64 inputs. Historical bundles
+# remain verifiable against their own signed toolchain recipe fingerprints.
+SENSOR_PINS = {
+    "falco.tgz": "b2e9961e51601095765c6c644329673e6af2f06c02357d0e77da0f680e4910da",
+    "prempti.tgz": "587fadcb0fe952b8f746cc4ee9539439cc4c41e8d65aca83f1ead8d42f4d95c4",
+    "falco.LICENSE": "908a8e97d551fac9b859f653b53ac905d9de0e22d2f3099ca3120cc2525e7159",
+    "prempti.LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+}
+
+
+def check_sensor_pins(installer):
+    remaining = SENSOR_PINS.copy()
+    for line in installer.replace("\\\n", " ").splitlines():
+        fields = line.split()
+        if len(fields) < 2 or fields[0] != "download" or fields[1] not in SENSOR_PINS:
+            continue
+        if len(fields) != 4 or fields[3] != remaining.pop(fields[1], None):
+            raise ValueError(f"Unexpected sensor pin for {fields[1]}")
+    if remaining:
+        raise ValueError("Missing sensor pin")
+
+
 def package(path):
     recipe = Path(__file__).parent
     with path.open("xb") as output, gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as zipped:
@@ -29,6 +51,8 @@ def package(path):
                 source = recipe / relative if relative else path.parent / name
                 if source.is_symlink() or not source.is_file():
                     raise ValueError(f"Expected regular guest input {name}")
+                if name == "install-toolchain.sh":
+                    check_sensor_pins(source.read_text(encoding="utf-8"))
                 entry = tarfile.TarInfo(name)
                 entry.mode = mode
                 entry.size = source.stat().st_size

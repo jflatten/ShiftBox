@@ -58,7 +58,8 @@ export function ShiftBoxShell({ session, alerts, error, children, showNoticeToas
   const adminGroups = normal && session?.role === 'administrator' && permitted('group.list');
   const adminAudit = normal && session?.role === 'administrator' && permitted('audit.list');
   const adminRecovery = session?.role === 'administrator' && (backup || recovery);
-  const administration = adminNotice || adminInfrastructure || adminSettings || adminUsers || adminGroups || adminAudit || adminRecovery;
+  const adminSecurity = normal && session?.role === 'administrator' && permitted('security.read');
+  const administration = adminSecurity || adminNotice || adminInfrastructure || adminSettings || adminUsers || adminGroups || adminAudit || adminRecovery;
   const logo = <Image src={`/brand/shiftbox-logo-${scheme}.svg`} alt="ShiftBox" w={{ base: 140, sm: 160 }} h={40} fit="contain" />;
   return (
     <AppShell header={{ height: 72 }} navbar={{ width: 240, breakpoint: 'sm', collapsed: { mobile: !opened } }} padding="lg">
@@ -125,6 +126,8 @@ export function ShiftBoxShell({ session, alerts, error, children, showNoticeToas
             aria-current={at('/users/') ? 'page' : undefined} /> : null}
           {adminGroups ? <NavLink href="/groups/" label="Groups" active={!!at('/groups/')}
             aria-current={at('/groups/') ? 'page' : undefined} /> : null}
+          {adminSecurity ? <NavLink href="/security/" label="Security" active={!!at('/security/')}
+            aria-current={at('/security/') ? 'page' : undefined} /> : null}
           {adminAudit ? <NavLink href="/audit/" label="Audit" active={!!at('/audit/')}
             aria-current={at('/audit/') ? 'page' : undefined} /> : null}
           {adminRecovery ? <NavLink href="/recovery/" label="Backup & Recovery" active={!!at('/recovery/')}
@@ -134,7 +137,7 @@ export function ShiftBoxShell({ session, alerts, error, children, showNoticeToas
       <AppShell.Main>
         <Stack gap="lg">
           {showNoticeToast && normal && permitted('notice.list') && session?.user?.id && session.csrfToken ?
-            <NoticeToast key={session.user.id} userId={session.user.id} csrfToken={session.csrfToken} permissions={session.permissions} /> : null}
+            <NoticeToast key={`notice-${session.user.id}`} userId={session.user.id} csrfToken={session.csrfToken} permissions={session.permissions} /> : null}
           <Stack gap="sm" role="region" aria-label="Persistent conditions">
             {error !== undefined ? <APIProblemView error={error} /> : null}
             {signOutError !== undefined ? <APIProblemView error={signOutError} /> : null}

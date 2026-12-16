@@ -2,7 +2,7 @@
 
 import { accountLabel, identityProviderLabel } from '../../lib/identity-label';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Stack, Text, Title } from '@mantine/core';
+import { Alert, Button, Checkbox, Chip, Stack, Text, Title } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { APIProblemView } from '../../components/api-problem';
 import { WorkflowStepper, type WorkflowOperation } from '../../components/workflow-stepper';
@@ -14,6 +14,10 @@ interface Review {
   version: number;
   state: 'identity_review' | 'provider_reconcile' | 'blocked' | 'authorization_review' | 'ready' | 'activated';
   sections: {
+    security?: {
+      token: string; destination: string; enabled: boolean; pendingCount: number; credentialReady: boolean;
+      conflicts: { workspaceName: string; guestRevision: number; restoredRevision: number }[];
+    };
     identities?: { id: string; primaryEmail?: string; displayName?: string | null; identityProvider?: string; role: string; membershipState: string; credentialMode: string }[];
     workspaces?: { workspaceId: string; match: string; power?: string }[];
   };
@@ -40,6 +44,7 @@ export function RecoveryReview({ csrfToken, reviewId }: { csrfToken: string; rev
     },
   });
   const [checked, setChecked] = useState<string[]>([]);
+  const [approvedToken, setApprovedToken] = useState('');
   const [retention, setRetention] = useState(false);
   const [busy, setBusy] = useState(false);
   const [activated, setActivated] = useState<WorkflowOperation>();
@@ -75,6 +80,7 @@ export function RecoveryReview({ csrfToken, reviewId }: { csrfToken: string; rev
       focusAfterDecision.current = updated.version !== review.version;
       client.setQueryData(queryKey, updated);
       setRetention(false);
+      setApprovedToken('');
     } catch (error) {
       setError(error);
     } finally {
@@ -114,6 +120,7 @@ export function RecoveryReview({ csrfToken, reviewId }: { csrfToken: string; rev
     ? <Stack align="flex-start"><APIProblemView error={query.error} /><Button variant="default" onClick={() => void query.refetch()}>Retry review</Button></Stack>
     : <Text role="status">Loading recovery review…</Text>;
 
+  const security = review.sections.security;
   const identities = review.sections.identities ?? [];
   const workspaces = review.sections.workspaces ?? [];
   const blocked = review.state === 'blocked';
@@ -152,10 +159,33 @@ export function RecoveryReview({ csrfToken, reviewId }: { csrfToken: string; rev
       {state === 'provider_reconcile' || state === 'ready' ? <Button variant={state === 'ready' ? 'default' : 'filled'}
         loading={busy} onClick={() => void decide('provider', {})}>Check provider inventory</Button> : null}
     </Stack> : null}
+    {security && <Stack gap="xs">
+      <Title order={3}>Restored workspace security</Title>
+      <Text>Destination · {security.destination || 'No collector configured'}</Text>
+      <Text>{security.pendingCount} pending exports. Replayed records keep their original IDs.</Text>
+      <Chip checked readOnly color={security.credentialReady ? 'green' : 'orange'}>
+        {security.credentialReady ? 'Credential ready' : 'Credential replacement required'}
+      </Chip>
+      <Text size="sm">{!security.credentialReady
+        ? 'Delivery stays on hold. Replace the credential in Security settings after activation.'
+        : security.enabled ? 'Activation resumes delivery. Confirm the destination and verify credential validity with the collector operator.'
+          : 'Delivery remains disabled.'}</Text>
+      <Text>Policy reconciliation</Text>
+      <Text size="sm">These revisions come from the backup. Guests keep newer policies when they reconnect. Check rollout in Security after activation.</Text>
+      {security.conflicts.map((item, index) => <Text key={index}>
+        {item.workspaceName} · Last recorded guest revision {item.guestRevision || 'unknown'} · Restored revision {item.restoredRevision}
+      </Text>)}
+      {state === 'authorization_review' && <Checkbox
+        label="I reviewed security delivery and guest revisions and approve reconciliation on activation."
+        checked={!!approvedToken && approvedToken === security.token} disabled={busy}
+        onChange={event => setApprovedToken(event.currentTarget.checked ? security.token : '')} />}
+    </Stack>}
     {state === 'authorization_review' ? <Stack gap="sm">
       <Checkbox label="I reviewed authorization and retention settings and approve resuming the configured retention policy."
         checked={retention} disabled={busy} onChange={event => setRetention(event.currentTarget.checked)} />
-      <Button disabled={!retention} loading={busy} onClick={() => void decide('authorization_retention', { acceptRetention: true })}>
+      <Button disabled={!retention || !!security && (!approvedToken || approvedToken !== security.token)} loading={busy} onClick={() => void decide('authorization_retention', {
+        acceptRetention: true, ...(security && { acceptSecurity: true, securityToken: approvedToken }),
+      })}>
         Confirm authorization and retention
       </Button>
     </Stack> : null}

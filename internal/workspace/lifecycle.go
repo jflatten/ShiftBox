@@ -25,6 +25,7 @@ var (
 
 // PowerIntent identifies an authorized lifecycle action for a retained workspace.
 type PowerIntent struct {
+	FindingID                                string
 	WorkspaceID, ActorID, RequestKey, Action string
 	Version                                  int64
 	// AutomaticStart is set only for a connection that can wake an idle workspace.
@@ -149,6 +150,16 @@ func AdmitPower(ctx context.Context, tx *sql.Tx, journal *operation.Journal, int
 		actionMatches := op.OriginatingAction == action || intent.Action == "stop" && op.OriginatingAction == deploymentStopAction
 		if op.WorkspaceID == nil || *op.WorkspaceID != intent.WorkspaceID || op.Type != kind || !actionMatches {
 			return operation.Operation{}, ErrPowerConflict
+		}
+		// A retry cannot attach a previous stop to a different investigation.
+		if intent.Action == "stop" {
+			var linked string
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT finding_id FROM security_reviews WHERE operation_id=$1),'')", op.ID).Scan(&linked); err != nil {
+				return operation.Operation{}, err
+			}
+			if linked != intent.FindingID {
+				return operation.Operation{}, ErrPowerConflict
+			}
 		}
 		return op, nil
 	}

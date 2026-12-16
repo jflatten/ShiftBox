@@ -97,6 +97,10 @@ Every OpenAPI operation maps to exactly one action. Grouped operation IDs below 
 | `configureExternalIdentity`, `getExternalIdentity`, `saveExternalDraft`, `beginExternalTest`, `completeExternalTest`, `verifyExternalAction`, `activateExternalIdentity`, `disableExternalIdentity` | `infrastructure.manage` |
 | `linkExternalIdentity` | `user.approve` |
 | `publishNotice` | `notice.publish` |
+| `listSecurityRulesets`, `getSecurityGlobalPolicy`, `getSecurityProjectPolicy`, `getSecurityOverview`, `listSecurityFindings`, `getSecurityFinding`, `listSecurityWorkspaces`, `securityEvents`, `getSecuritySettings`, `getSecurityExport` | `security.read` |
+| `reviewSecurityFinding` | `security.review` |
+| `getWorkspaceSecurity` | `workspace.security_owner` |
+| `inspectSecurityRuleset`, `validateSecurityRuleset`, `updateSecurityGlobalPolicy`, `updateSecurityProjectPolicy`, `updateSecuritySettings`, `updateSecurityExport`, `testSecurityExport`, `retrySecurityExport` | `security.configure` |
 | `listNotices` | `notice.list` |
 | `updateNoticeReceipt` | `notice.read` or `notice.dismiss` from requested receipt state |
 | `listAuditEvents` | `audit.list` |

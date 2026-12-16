@@ -69,6 +69,8 @@ func invalidateRestoredAuthority(ctx context.Context, tx *sql.Tx, stamp string) 
 		query string
 		args  []any
 	}{
+		{`UPDATE security_settings SET rollout_held=1`, nil},
+		{`UPDATE security_export_settings SET dispatch_held=1`, nil},
 		{`UPDATE sessions SET revoked_at=$1,revocation_reason='restore' WHERE revoked_at IS NULL`, []any{stamp}},
 		{`UPDATE origin_grants SET revoked_at=$1 WHERE revoked_at IS NULL`, []any{stamp}},
 		{`UPDATE enrollment_grants SET state='invalidated' WHERE state IN ('issued','consumed')`, nil},

@@ -59,7 +59,7 @@ func workspaceCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 			return 1
 		}
 		return 0
-	case "ssh-sftp", "ssh-forward", "ssh-claude-target":
+	case "security-hook", "security-install", "security-check", "ssh-sftp", "ssh-forward", "ssh-claude-target":
 		if services.ssh == nil {
 			break
 		}

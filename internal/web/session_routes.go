@@ -136,6 +136,7 @@ func sessionPermissions(principal auth.Principal, now time.Time) []string {
 		"setup.view", "setup.mutate", "recovery.review", "recovery.activate",
 		"template.create", "notice.list", "notice.read", "notice.dismiss", "notice.publish",
 		"group.list", "group.manage", "user.list", "user.create", "user.approve", "user.disable", "user.change_role", "user.reset_password", "user.reset_authenticator",
+		"security.read", "security.review", "security.configure",
 		"audit.list", "infrastructure.view", "infrastructure.manage", "maintenance.manage",
 		"backup.create", "restore.validate", "restore.activate", "migration.preflight",
 		"secret.manage_user", "git.manage", "vscode.manage",

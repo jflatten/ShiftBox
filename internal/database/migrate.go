@@ -115,6 +115,8 @@ func CheckSchema(ctx context.Context, db *sql.DB, profile string) error {
 	// An already-applied version alone cannot establish that those records exist.
 	for _, query := range []string{
 		"SELECT id,value_json FROM protected_values WHERE 1=0",
+		"SELECT id,repository,commit_id,falco_path,prempti_path FROM security_snapshots WHERE 1=0",
+		"SELECT repository_auth FROM security_settings WHERE 1=0",
 		"SELECT installation_id,client_id,nonce,ciphertext,version FROM bitbucket_registrations WHERE 1=0",
 		"SELECT installation_id,user_id,registration_version,digest,used,expires_at FROM bitbucket_oauth_states WHERE 1=0",
 		"SELECT installation_id,user_id,state,nonce,ciphertext,expires_at,updated_at,version FROM bitbucket_authorizations WHERE 1=0",

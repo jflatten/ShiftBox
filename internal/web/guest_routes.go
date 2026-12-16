@@ -203,6 +203,10 @@ func GuestPollHandler(compatibility GuestCompatibility,
 			}
 			input.OperationReport.DotfilesContainerID, input.OperationReport.DotfilesOutcome = container, code
 		}
+		if values := r.Header.Values(guest.SecurityHeader); len(values) == 1 && (values[0] == "1" || values[0] == "2") {
+			report.SecurityWatch = values[0] == "2"
+			report.SecurityCapable = true
+		}
 		offers := r.Header.Values(guest.ServiceStartupHeader)
 		report.EarlyReceipt = len(offers) == 1 && offers[0] == "1"
 		if report.EarlyReceipt {
@@ -251,12 +255,16 @@ func GuestPollHandler(compatibility GuestCompatibility,
 		if contact.LaunchAwaitingDispatch {
 			delaySeconds = 1
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		reply := map[string]any{
 			"protocolVersion": compatibility.Protocol, "serverTime": stamp,
 			"workspaceGeneration": contact.Generation, "desiredState": contact.DesiredState, "operation": dispatch,
 			"certificate":          map[string]time.Time{"renewAfter": contact.RenewAfter},
 			"nextPollAfterSeconds": delaySeconds,
-		})
+		}
+		if report.SecurityCapable && contact.Security != nil {
+			reply["security"] = contact.Security
+		}
+		_ = json.NewEncoder(w).Encode(reply)
 	})
 	return WithRequestID(mux)
 }

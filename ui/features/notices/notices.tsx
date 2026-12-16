@@ -33,7 +33,7 @@ function NoticeList({ userId, csrfToken, session }: { userId: string; csrfToken:
   const [saving, setSaving] = useState(false);
   const [published, setPublished] = useState('');
   const cursor = cursors.at(-1);
-  const page = useNotices(userId, history, cursor);
+  const page = useNotices(userId, history, cursor, session.permissions.includes('security.read'));
   const current = !page.isError ? page.data : undefined;
   const canPublish = session.role === 'administrator' && session.permissions.includes('notice.publish');
   const close = () => { if (!saving) setPublishing(false); };

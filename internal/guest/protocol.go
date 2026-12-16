@@ -46,6 +46,7 @@ func browserVerificationMatches(value string, op *localOperation) bool {
 
 // Contact describes the workspace authority established by an authenticated poll.
 type Contact struct {
+	Security               *RuntimeOffer
 	BrowserVerified        string
 	ImageCacheOffer        string
 	WorkspaceID            string

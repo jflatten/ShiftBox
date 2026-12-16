@@ -103,7 +103,19 @@ func TestRecoveryRoutesRequireRecoverySession(t *testing.T) {
 	}
 	request("POST", "/activate", "", "", 403)
 	request("PATCH", "", `{"section":"identities","decisions":{"userIds":["`+actor+`","pending-member"]}}`, `"1"`, 200)
+	// A restored collector adds an explicit decision even with an empty queue.
+	if _, err := db.ExecContext(ctx, "UPDATE security_export_settings SET endpoint='https://collector.example.test/v1/logs',dispatch_held=1"); err != nil {
+		t.Fatal(err)
+	}
 	request("PATCH", "", `{"section":"provider","decisions":{}}`, `"2"`, 200)
-	request("PATCH", "", `{"section":"authorization_retention","decisions":{"acceptRetention":true}}`, `"3"`, 200)
+	request("PATCH", "", `{"section":"authorization_retention","decisions":{"acceptRetention":true}}`, `"3"`, 409)
+	var review backup.RecoveryReview
+	if err := json.Unmarshal(request("GET", "", "", "", 200), &review); err != nil || review.Sections.Security == nil {
+		t.Fatalf("missing restored collector: %v", err)
+	}
+	request("PATCH", "", `{"section":"authorization_retention","decisions":{"acceptRetention":true,"acceptSecurity":true,"securityToken":"`+review.Sections.Security.Token+`"}}`, `"3"`, 200)
+	if err := json.Unmarshal(request("GET", "", "", "", 200), &review); err != nil || review.State != "ready" || review.Sections.Security.Destination != "https://collector.example.test/v1/logs" {
+		t.Fatalf("saved review did not survive reload: %v", err)
+	}
 	request("POST", "/activate", "", "", 202)
 }

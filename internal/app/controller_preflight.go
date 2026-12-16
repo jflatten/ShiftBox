@@ -18,11 +18,13 @@ import (
 	"github.com/jflatten/ShiftBox/internal/guest"
 	"github.com/jflatten/ShiftBox/internal/identity"
 	"github.com/jflatten/ShiftBox/internal/secret"
+	"github.com/jflatten/ShiftBox/internal/security"
 	"github.com/jflatten/ShiftBox/internal/workspacelog"
 )
 
 // ControllerState carries the active database and trust material loaded at startup.
 type ControllerState struct {
+	SecurityExport     *security.Exporter
 	PrimaryServices    *PrimaryServices
 	DB                 *sql.DB
 	localCredentials   sync.Mutex
