@@ -26,6 +26,8 @@ const MaxVSCodeSettings = 32 << 10
 // PollReport carries the last acknowledged dispatch and typed operation evidence.
 // The workspace and generation authority comes from the verified TLS leaf.
 type PollReport struct {
+	SecurityCapable  bool
+	SecurityWatch    bool
 	VSCodeSettings   bool
 	Dotfiles         bool
 	EarlyReceipt     bool

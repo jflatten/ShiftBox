@@ -47,6 +47,9 @@ func (d devContainer) replaceDevelopment(ctx context.Context, afterRepair bool) 
 	if err := d.verifyRebuildMounts(ctx, id, previous); err != nil {
 		return containerConnection{}, err
 	}
+	if d.securityReports != nil {
+		d.securityReports.bind("")
+	}
 	return d.configure(ctx, previous)
 }
 

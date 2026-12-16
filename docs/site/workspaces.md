@@ -96,6 +96,21 @@ An active task can continue while your computer is offline if the workspace stay
 
 ShiftBox checks Claude task status every 30 seconds while the workspace is running. Observed work renews the timer even if your computer disconnects. When a check sees that all previously working tasks have finished or are waiting for you, the full idle interval begins. **A short turn can start and finish between checks and leave the timer unchanged.** A task starting close to the deadline may also reach its first check too late. The observer requires no Claude hooks or project configuration changes.
 
+## Checking security activity
+
+Open **Workspaces**, select a workspace you own and open **Security**. Check the policy mode and the separate **Runtime** and **Agent** indicators. Use **Refresh activity** to check recent reports or **Older activity** to look further back. You can see your workspace's activity and coverage gaps. Assignments and internal review notes are private to administrators.
+
+| Timeline entry | What it tells you |
+| --- | --- |
+| Agent request | Claude requested a covered file operation. The request alone cannot establish that the file changed. |
+| Would block or Would ask | **Monitor** recorded a prediction. Claude's own permission settings still apply. |
+| Deny, Ask or Deferred | **Enforce** can block a request or request native approval. A deferred decision leaves the choice to Claude's permissions. An unknown outcome gives no evidence of approval. |
+| Runtime detection | Falco observed a configured system event. A shell, build or setup process can trigger it independently of Claude. |
+
+The agent hook covers native **Edit** and **Write** requests in supported Claude Desktop SSH sessions. It uses your existing Claude sign-in and seat. Other tools and shell commands are outside this coverage. Claude can independently prompt, remember a choice or block an action, even with ShiftBox security **Off**.
+
+**Ready** means the Prempti hook is installed and the broker check passed. It becomes **Healthy** after handling a tool request. **Unverified** means fresh readiness evidence is still missing. If a working hook cannot obtain a verdict, **Enforce** denies the request and **Monitor** leaves native permissions unchanged. A missing hook cannot enforce a rule. If a gap persists, give your administrator the workspace name, time, source and displayed reason. Leave out prompts, credentials and file contents. [Administrator security settings]({{ '/configure/' | relative_url }}#workspace-security)
+
 ## Customizing VS Code
 
 Open **Personal settings → VS Code customizations** and paste a JSON object

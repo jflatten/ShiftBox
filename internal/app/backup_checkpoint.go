@@ -13,6 +13,7 @@ import (
 
 	"github.com/jflatten/ShiftBox/internal/backup"
 	"github.com/jflatten/ShiftBox/internal/config"
+	"github.com/jflatten/ShiftBox/internal/guest"
 	"github.com/jflatten/ShiftBox/internal/web"
 )
 
@@ -26,6 +27,9 @@ func (s *ControllerState) CaptureBackupCheckpoint(ctx context.Context, dir, conf
 	inputs := backup.ProtectedInputs{Configuration: configPath, InstallationKey: filepath.Join(cfg.InstallationDir, "installation.key"),
 		GuestCA: filepath.Join(cfg.InstallationDir, "guest-ca.json")}
 	pause := func(ctx context.Context) (func(), error) {
+		// A security watch can wait twenty seconds between its authentication
+		// writes. Wake it so both writes finish inside the checkpoint drain window.
+		guest.NotifySecurity(s.DB)
 		// In-flight workspace steps may need new guest requests to finish.
 		// If they cannot drain promptly, reopen admission and retry later.
 		drain, cancel := context.WithTimeout(ctx, 5*time.Second)

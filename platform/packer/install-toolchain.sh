@@ -96,6 +96,49 @@ test "$(docker version --format '{{.Server.Version}}')" = 29.9.3
 test "$(docker version --format '{{.Client.Version}}')" = 29.9.3
 docker buildx version | grep -E '(^| )v0\.39\.0( |$)'
 
+# Install only the host engine and source plugin. The guest starts neither
+# sensor until a policy is issued. Keep upstream sample rules out of the VM.
+if [ "$architecture" = amd64 ]; then
+    download falco.tgz https://download.falco.org/packages/bin/x86_64/falco-0.45.2-x86_64.tar.gz \
+        b2e9961e51601095765c6c644329673e6af2f06c02357d0e77da0f680e4910da
+    # Released Prempti packages through rc5 lack tool.input_url. Compile only
+    # the plugin from the revision matching the approved native rules.
+    prempti_rev=cf0dbb7afa7e65303429c107247fc3bc625e9bac
+    download prempti.tgz "https://codeload.github.com/falcosecurity/prempti/tar.gz/$prempti_rev" \
+        587fadcb0fe952b8f746cc4ee9539439cc4c41e8d65aca83f1ead8d42f4d95c4
+    download falco.LICENSE https://raw.githubusercontent.com/falcosecurity/falco/0.45.2/LICENSE \
+        908a8e97d551fac9b859f653b53ac905d9de0e22d2f3099ca3120cc2525e7159
+    download prempti.LICENSE "https://raw.githubusercontent.com/falcosecurity/prempti/$prempti_rev/LICENSE" \
+        c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+    tar -xzf falco.tgz --no-same-owner falco-0.45.2-x86_64/usr/bin/falco \
+        falco-0.45.2-x86_64/usr/share/falco/plugins/libcontainer.so
+    tar -xzf prempti.tgz --no-same-owner
+    rust_builder='rust@sha256:8e0f5926ce10ec99e12703b315c0043e4709d6bdc740dc1d28753e5fb87c766f'
+    docker run --rm --platform linux/amd64 -v "$downloads/prempti-$prempti_rev:/src" -w /src "$rust_builder" \
+        cargo build --release --locked -p coding-agents-plugin
+    docker image rm "$rust_builder"
+    sensors=/usr/local/lib/shiftbox/security
+    install -D -m 0755 falco-0.45.2-x86_64/usr/bin/falco "$sensors/falco"
+    install -m 0644 falco-0.45.2-x86_64/usr/share/falco/plugins/libcontainer.so "$sensors/"
+    install -m 0644 "prempti-$prempti_rev/target/release/libcoding_agent.so" "$sensors/"
+    install -D -m 0644 -t /usr/local/share/shiftbox/licenses falco.LICENSE prempti.LICENSE
+    "$sensors"/falco --version | grep -F '0.45.2'
+    # The static distribution reports the same version but cannot load the plugin.
+    cat > sensor-check.yaml <<CHECK
+plugins:
+  - name: coding_agent
+    library_path: $sensors/libcoding_agent.so
+  - name: container
+    library_path: $sensors/libcontainer.so
+load_plugins: [coding_agent, container]
+CHECK
+    "$sensors"/falco -c "$downloads/sensor-check.yaml" --list-plugins > plugins.txt
+    grep -Fx 'Name: container' plugins.txt
+    grep -Fx 'Version: 0.7.6' plugins.txt
+    grep -Fx 'Name: coding_agent' plugins.txt
+    grep -Fx 'Version: 0.3.0' plugins.txt
+fi
+
 # Seed the measured template's reference from its immutable ARM64 manifest.
 if [ "$architecture" = arm64 ]; then
     devcontainer_base='mcr.microsoft.com/devcontainers/base:ubuntu-24.04'

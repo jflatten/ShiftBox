@@ -23,7 +23,9 @@ import (
 // WorkspaceLogOfferHeader advertises support for guest console output.
 const WorkspaceLogOfferHeader = "ShiftBox-Workspace-Logs"
 
-const pollPayloadLimit = agentPayloadLimit + MaxVSCodeSettings
+const pollPayloadLimit = agentPayloadLimit + MaxVSCodeSettings + (2 << 20)
+
+var errGuestPollUnavailable = errors.New("guest poll HTTPS exchange failed")
 
 const pollPath = "/internal/v1/guest/poll"
 
@@ -130,9 +132,13 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 	case http.StatusForbidden, http.StatusUnauthorized:
 		return 0, ErrGuestUnauthorized
 	default:
+		if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
+			return 0, errGuestPollUnavailable
+		}
 		return 0, errors.New("controller did not accept guest poll")
 	}
 	var result struct {
+		Security        *RuntimeOffer   `json:"security,omitempty"`
 		ProtocolVersion string          `json:"protocolVersion"`
 		ServerTime      time.Time       `json:"serverTime"`
 		Generation      int64           `json:"workspaceGeneration"`
@@ -146,6 +152,22 @@ func pollAgent(ctx context.Context, client *http.Client, endpoint string, input 
 	if err := decodeAgentJSONLimit(response.Body, &result, pollPayloadLimit); err != nil || result.ProtocolVersion != input.ProtocolVersion ||
 		result.Generation < 1 || result.ServerTime.IsZero() || result.Certificate.RenewAfter.IsZero() {
 		return 0, errors.New("invalid guest poll response")
+	}
+	var primary string
+	if journal != nil && journal.state.Operation != nil && journal.state.Operation.Generation == result.Generation {
+		primary = journal.state.Operation.Connection.ID
+	}
+	if r := runtime.securityReports; r != nil {
+		if result.DesiredState != "running" {
+			r.stop()
+		} else {
+			if r.generation != result.Generation {
+				r.stop()
+			}
+			r.swap.Lock()
+			defer r.swap.Unlock()
+			runtime.monitor = r.configure(ctx, result.Generation, result.Security, primary)
+		}
 	}
 	if tunnel != nil {
 		offer, err := readTunnelOffer(endpoint, response.Header, result.Generation, result.DesiredState)
@@ -227,6 +249,7 @@ func sendGuestPoll(ctx context.Context, client *http.Client, endpoint string, in
 		return nil, errors.New("invalid guest poll request")
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(SecurityHeader, "2")
 	request.Header.Set(ServiceStartupHeader, "1")
 	request.Header.Set(VSCodeSettingsHeader, "1")
 	request.Header.Set(DotfilesHeader, "1")
@@ -241,7 +264,7 @@ func sendGuestPoll(ctx context.Context, client *http.Client, endpoint string, in
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("guest poll HTTPS exchange failed")
+		return nil, errGuestPollUnavailable
 	}
 	return response, nil
 }
@@ -432,7 +455,9 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 		return downloadGuestUpdate(ctx, client, identity.PollEndpoint, stateDir, productRelease, protocol, key)
 	}
 	project := filepath.Join(stateDir, "project")
-	runtime := devContainer{workspace: project, credentials: secretSocket != "", ide: true, retainHome: true,
+	reports := &securityReporter{stateDir: stateDir, client: client, endpoint: identity.PollEndpoint, protocol: protocol, release: release}
+	defer reports.stop()
+	runtime := devContainer{securityReports: reports, workspace: project, credentials: secretSocket != "", ide: true, retainHome: true,
 		applyImageCache: func(mode string) error { return updateImageCache(stateDir, identity.PollEndpoint, mode) },
 		repairImageFile: "/usr/local/share/shiftbox/repair-image", repairSocketDir: repairDirectory, repository: &repositoryPreparation{
 			project: project,
@@ -505,6 +530,17 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 		}()
 		defer func() { cancel(); <-done }()
 	}
+	reports.check = func(ctx context.Context) bool {
+		t, err := runtime.workspaceSSHTarget(ctx)
+		return err == nil && runtime.securityCommand(ctx, t.id, "security-check")
+	}
+	if journal.state.Generation > 0 {
+		var primary string
+		if op := journal.state.Operation; op != nil && op.Generation == journal.state.Generation {
+			primary = op.Connection.ID
+		}
+		reports.configure(ctx, journal.state.Generation, nil, primary)
+	}
 	probes := &probeReporter{socket: proxy.IDESocket}
 	firstPoll := true
 	renewAfter := guestRenewAfter(identity.Certificate.Leaf)
@@ -529,18 +565,24 @@ func serveAgentIdentity(ctx context.Context, identity AgentIdentity, stateDir, p
 			delay, err = pollAgent(ctx, client, identity.PollEndpoint, input, journal, runtime, tunnel, probes)
 			return err
 		}
+		var pollErr error
 		if firstPoll {
 			executable, err := os.Executable()
 			if err != nil {
 				return errors.New("cannot identify the running guest agent")
 			}
-			if err := confirmRunningGuestTrial(ctx, stateDir, executable, poll); err != nil {
-				return err
-			}
-			firstPoll = false
-		} else if err := poll(ctx); err != nil {
-			return err
+			pollErr = confirmRunningGuestTrial(ctx, stateDir, executable, poll)
+		} else {
+			pollErr = poll(ctx)
 		}
+		if pollErr != nil {
+			if !reports.retryOffline(pollErr, firstPoll) {
+				return pollErr
+			}
+			// Retain locally confirmed policy while the controller is unreachable.
+			delay = 5 * time.Second
+		}
+		firstPoll = false
 		if delay == 0 && ctx.Err() == nil {
 			continue
 		}

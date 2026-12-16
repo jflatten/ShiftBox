@@ -93,6 +93,7 @@ func serveWorkspaceSSHSession(ctx context.Context, target workspaceSSHTarget, in
 		// Bridge bytes are RPC control messages, including when Desktop is idle.
 		// Claude task-state events renew the timer independently of this stream.
 		if request.Type == "exec" && terminal.Term == "" && isClaudeBridgeExec(args[len(args)-1]) {
+			target.runtime.securityReports.newBridge()
 			activity = nil
 		}
 		file, done, err := startWorkspaceSSHProgram(ctx, cmd, channel, terminal, activity)

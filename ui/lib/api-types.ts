@@ -1560,10 +1560,605 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/security/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecurityOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSecurityFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/findings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecurityFinding"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/findings/{id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reviewSecurityFinding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSecurityWorkspaces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["securityEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/security": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getWorkspaceSecurity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/rulesets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSecurityRulesets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/rulesets/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["inspectSecurityRuleset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/rulesets/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["validateSecurityRuleset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/policy/global": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecurityGlobalPolicy"];
+        put: operations["updateSecurityGlobalPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/policy/projects/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecurityProjectPolicy"];
+        put: operations["updateSecurityProjectPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecuritySettings"];
+        put: operations["updateSecuritySettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSecurityExport"];
+        put: operations["updateSecurityExport"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/export/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testSecurityExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/security/export/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["retrySecurityExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ExportRetry: {
+            revision: number;
+        };
+        ExportSettings: {
+            revision: number;
+            enabled: boolean;
+            endpoint: string;
+            /** @enum {string} */
+            authKind: "none" | "bearer" | "headers" | "mtls";
+            /** @enum {string} */
+            minimumSeverity: "low" | "medium" | "high" | "critical";
+            sources: ("falco" | "prempti")[];
+            projects: string[];
+            decisions: ("detected" | "would_ask" | "would_block" | "ask" | "deny" | "defer")[];
+            maxAgeSeconds: number;
+            maxCount: number;
+        };
+        ExportInput: components["schemas"]["ExportSettings"] & {
+            bearer?: string;
+            headers?: {
+                [key: string]: string;
+            };
+            certificate?: string;
+            privateKey?: string;
+            ca?: string;
+            clearCA?: boolean;
+            reviewToken?: string;
+            /** @enum {string} */
+            choice?: "transfer" | "discard" | "expire";
+        };
+        ExportReview: {
+            code: string;
+            reviewToken: string;
+            previousEndpoint: string;
+            proposedEndpoint: string;
+            pendingCount: number;
+            expiringCount: number;
+        };
+        ExportStatus: components["schemas"]["ExportSettings"] & {
+            credentialConfigured: boolean;
+            caConfigured: boolean;
+            certificateExpiresAt: string;
+            oldestPendingAt: string;
+            pendingCount: number;
+            lastSuccessAt: string;
+            nextRetryAt: string;
+            failureCode: string;
+            dispatchHeld: boolean;
+            capacityLosses: number;
+            expiryLosses: number;
+            rejectionLosses: number;
+        };
+        SecuritySettings: {
+            revision: number;
+            historyDays: number;
+            criticalNotices: boolean;
+            repository?: string;
+            /** @enum {string} */
+            repositoryAuth?: "none" | "manual" | "github_app" | "bitbucket";
+            repositoryCredential?: string;
+            readonly credentialConfigured?: boolean;
+            readonly bitbucketConfigured?: boolean;
+            readonly githubAppAvailable?: boolean;
+        };
+        SecuritySelection: {
+            revision: number;
+            projectId?: string;
+            label: string;
+            commit: string;
+            falcoPaths?: string[];
+            premptiPaths?: string[];
+        };
+        SecurityPin: {
+            id?: string;
+            label: string;
+            commit: string;
+            falcoPaths?: string[];
+            premptiPaths?: string[];
+        };
+        SecurityMetadataCatalog: {
+            version: string;
+            fields: components["schemas"]["SecurityField"][];
+            plans: components["schemas"]["SecurityPlan"][];
+        };
+        SecurityField: {
+            id: string;
+            source: string;
+            key: string;
+            label: string;
+            type: string;
+            group: string;
+            origin: string;
+            status: string;
+            list?: boolean;
+            argument?: string;
+        };
+        SecurityPlan: {
+            id: string;
+            ruleId: string;
+            source: string;
+            fields: string[];
+        };
+        SecurityValue: {
+            id: string;
+            status: string;
+            /** @description Present only for approved values. Large integers and precise times use lossless strings. */
+            value?: string | number | boolean | string[];
+        };
+        SecurityIndexedRule: {
+            id: string;
+            name: string;
+            severity: string;
+            disabled?: boolean;
+            match?: string;
+            action?: string;
+            tool?: string;
+            path?: string;
+        };
+        SecurityCatalog: {
+            metadataCatalog?: components["schemas"]["SecurityMetadataCatalog"];
+            files?: string[];
+            items: components["schemas"]["SecurityPin"][];
+            snapshots: components["schemas"]["SecurityPin"][];
+            projects: {
+                id: string;
+                name: string;
+            }[];
+            incompatible: string[];
+            actions?: string[];
+            offline?: boolean;
+        };
+        SecurityInspection: {
+            rules: {
+                source: string;
+                file: string;
+                name: string;
+                description: string;
+                priority: string;
+                enabled: boolean;
+                yaml: string;
+                formatted?: boolean;
+            }[];
+        };
+        SecurityReview: {
+            metadataCatalog?: components["schemas"]["SecurityMetadataCatalog"];
+            ruleDetails?: {
+                [key: string]: {
+                    file: string;
+                    description: string;
+                    priority: string;
+                    tags?: string[];
+                };
+            };
+            affected: number;
+            incompatible: string[];
+            actions?: string[];
+            snapshot: components["schemas"]["SecurityPin"] & {
+                id: string;
+                repository?: string;
+                digest?: string;
+                validatorVersion?: string;
+                validatedAt?: string;
+                manifest: {
+                    version: number;
+                    falco: components["schemas"]["SecurityIndexedRule"][];
+                    prempti: components["schemas"]["SecurityIndexedRule"][];
+                };
+            };
+        };
+        SecurityPolicyEdit: {
+            revision: number;
+            /** @enum {string|null} */
+            mode: "monitor" | "enforce" | "off" | null;
+            snapshotId: string | null;
+        };
+        SecurityPolicy: components["schemas"]["SecurityPolicyEdit"] & {
+            effectiveMode: string;
+            effectiveSnapshotId: string;
+            modeSource: string;
+            snapshotSource: string;
+            pending: number;
+        };
+        SecurityGap: {
+            source?: string;
+            startedAt?: string;
+            endedAt?: string;
+            reasonCode?: string;
+        };
+        SecurityWorkspace: {
+            id?: string;
+            name?: string;
+            projectName?: string;
+            projectId?: string;
+            mode?: string;
+            appliedMode?: string;
+            desiredLabel?: string;
+            desiredCommit?: string;
+            appliedLabel?: string;
+            appliedCommit?: string;
+            confirmedAt?: string;
+            errorCode?: string;
+            errorAt?: string;
+            lastReceivedAt?: {
+                [key: string]: string;
+            };
+            revision?: number;
+            rollout?: string;
+            runtimeStatus?: string;
+            agentStatus?: string;
+            /** @description At least one applicable enabled rule requires missing inputs. Independent of agentStatus. */
+            agentRulesPartial?: boolean;
+            /** @description Administrator assessment of enabled rules for the applied native Monitor policy. */
+            agentRuleScope?: {
+                name: string;
+                /** @enum {string} */
+                status: "supported" | "partial" | "unsupported" | "inapplicable";
+                reasons: string[];
+            }[];
+            droppedCount?: number;
+            rejectedCount?: number;
+            gaps?: components["schemas"]["SecurityGap"][];
+        };
+        SecurityWorkspaces: {
+            items?: components["schemas"]["SecurityWorkspace"][];
+        };
+        SecurityOccurrence: {
+            planId?: string;
+            metadata?: components["schemas"]["SecurityValue"][];
+            id?: string;
+            receivedAt?: string;
+            observedAt?: string;
+            source?: string;
+            ruleId?: string;
+            ruleName?: string;
+            severity?: string;
+            kind?: string;
+            decision?: string;
+            phase?: string;
+            reasonCode?: string;
+            /** @description Tool from the matched agent rule in administrator finding detail. */
+            tool?: string;
+            /** @description Project-relative target from the issued policy. Never a raw observed path. */
+            policyPath?: string;
+            /** @description Configured action before applying the monitoring mode. */
+            policyAction?: string;
+            resourceClass?: string;
+            process?: string;
+            parent?: string;
+            sessionRef?: string;
+            mode?: string;
+            revision?: number;
+            commit?: string;
+        };
+        /** @enum {string} */
+        SecurityResolution: "confirmed_security_incident" | "false_positive" | "expected_development_activity" | "accepted_risk" | "remediated";
+        SecurityReviewEdit: {
+            revision: number;
+            /** Format: uuid */
+            assigneeId?: string;
+            note?: string;
+            /** @enum {string} */
+            state?: "under_review" | "resolved";
+            reason?: components["schemas"]["SecurityResolution"];
+        } & (unknown | unknown | {
+            /** @enum {string} */
+            state: "under_review";
+        } | {
+            /** @enum {string} */
+            state: "resolved";
+        });
+        SecurityReviewEntry: {
+            /** @enum {string} */
+            type: "assignment" | "state" | "note" | "response";
+            actor: string;
+            /** Format: date-time */
+            at: string;
+            oldAssignee?: string;
+            newAssignee?: string;
+            note?: string;
+            oldState?: string;
+            newState?: string;
+            reason?: components["schemas"]["SecurityResolution"];
+            operationId?: string;
+            operationStatus?: string;
+        };
+        SecurityAlert: {
+            metadataCatalog?: components["schemas"]["SecurityMetadataCatalog"];
+            id?: string;
+            workspaceId?: string;
+            /** @description Current account email of the recorded workspace owner. Does not identify the actor. */
+            ownerEmail?: string;
+            /** @description Sensor timestamp of the last received matching event. */
+            latestObservedAt?: string;
+            workspaceName?: string;
+            projectName?: string;
+            source?: string;
+            ruleId?: string;
+            ruleName?: string;
+            decision?: string;
+            state?: string;
+            severity?: string;
+            firstReceivedAt?: string;
+            lastReceivedAt?: string;
+            occurrenceCount?: number;
+            reviewRevision?: number;
+            assigneeId?: string;
+            assignee?: string;
+            reviewers?: {
+                id: string;
+                name: string;
+            }[];
+            history?: components["schemas"]["SecurityReviewEntry"][];
+            canStop?: boolean;
+            workspaceVersion?: number;
+            predecessorId?: string;
+            occurrences?: components["schemas"]["SecurityOccurrence"][];
+            nextCursor?: string;
+        };
+        SecurityTimeline: {
+            coverage?: Record<string, never>;
+            mode?: string;
+            gaps?: components["schemas"]["SecurityGap"][];
+            occurrences?: components["schemas"]["SecurityOccurrence"][];
+            nextCursor?: string;
+        };
+        SecurityPage: {
+            items?: components["schemas"]["SecurityAlert"][];
+            recent?: components["schemas"]["SecurityAlert"][];
+            findingCount?: number;
+            occurrenceCount?: number;
+            blockedCount?: number;
+            nextCursor?: string;
+            snapshot?: string;
+            trends?: Record<string, never>;
+            severities?: Record<string, never>;
+            sources?: Record<string, never>;
+            states?: Record<string, never>;
+            workspaces?: components["schemas"]["SecurityWorkspace"][];
+        };
         MacHelperPackage: {
             release: string;
             build: number;
@@ -2372,6 +2967,20 @@ export interface components {
             /** Format: uuid */
             restoreOperationId: string;
             sections: {
+                security?: {
+                    /** @description Evidence binding for the security decision */
+                    token: string;
+                    destination: string;
+                    enabled: boolean;
+                    pendingCount: number;
+                    credentialReady: boolean;
+                    conflicts: {
+                        workspaceName: string;
+                        /** @description Last recorded revision or zero if unverified */
+                        guestRevision: number;
+                        restoredRevision: number;
+                    }[];
+                };
                 /** @description Restored identities available during identity review. */
                 identities?: {
                     /** Format: uuid */
@@ -2409,6 +3018,12 @@ export interface components {
             createdAt: string;
             /** Format: date-time */
             readAt?: string | null;
+            /** @enum {string} */
+            audience?: "general" | "admin";
+            /** @enum {string} */
+            origin?: "manual" | "system";
+            /** Format: uuid */
+            findingId?: string;
             /** Format: date-time */
             dismissedAt?: string | null;
         };
@@ -3336,6 +3951,11 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
+                    /**
+                     * Format: uuid
+                     * @description Link a stop to this workspace's finding. Requires current review authority.
+                     */
+                    findingId?: string;
                     /** @default false */
                     confirmDataLoss?: boolean;
                     /**
@@ -5792,7 +6412,10 @@ export interface operations {
                     /** @enum {string} */
                     section: "identities" | "provider" | "authorization_retention";
                     decisions: {
-                        [key: string]: unknown;
+                        userIds?: string[];
+                        acceptRetention?: boolean;
+                        acceptSecurity?: boolean;
+                        securityToken?: string;
                     };
                 };
             };
@@ -5825,6 +6448,547 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["OperationAccepted"];
+            default: components["responses"]["Error"];
+        };
+    };
+    getSecurityOverview: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                source?: string;
+                kind?: string;
+                decision?: string;
+                severity?: string;
+                cursor?: string;
+                limit?: number;
+                projectId?: string;
+                workspaceId?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listSecurityFindings: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                source?: string;
+                kind?: string;
+                decision?: string;
+                severity?: string;
+                cursor?: string;
+                limit?: number;
+                projectId?: string;
+                workspaceId?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSecurityFinding: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                source?: string;
+                kind?: string;
+                decision?: string;
+                severity?: string;
+                cursor?: string;
+                limit?: number;
+                projectId?: string;
+                workspaceId?: string;
+                state?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityAlert"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    reviewSecurityFinding: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityReviewEdit"];
+            };
+        };
+        responses: {
+            /** @description Updated investigation and chronological review history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityAlert"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listSecurityWorkspaces: {
+        parameters: {
+            query?: {
+                workspaceId?: string;
+                projectId?: string;
+                coverage?: string;
+                rollout?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityWorkspaces"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    securityEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getWorkspaceSecurity: {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                source?: string;
+                kind?: string;
+                decision?: string;
+                severity?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityTimeline"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listSecurityRulesets: {
+        parameters: {
+            query?: {
+                commit?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized security policy response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityCatalog"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    inspectSecurityRuleset: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecuritySelection"];
+            };
+        };
+        responses: {
+            /** @description Administrator-only rule source without validation or snapshot creation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityInspection"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    validateSecurityRuleset: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecuritySelection"];
+            };
+        };
+        responses: {
+            /** @description Authorized security policy response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityReview"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSecurityGlobalPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized security policy response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityPolicy"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateSecurityGlobalPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityPolicyEdit"];
+            };
+        };
+        responses: {
+            /** @description Authorized security policy response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityPolicy"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSecurityProjectPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized security policy response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityPolicy"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateSecurityProjectPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityPolicyEdit"];
+            };
+        };
+        responses: {
+            /** @description Authorized security policy response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityPolicy"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSecuritySettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecuritySettings"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateSecuritySettings: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecuritySettings"];
+            };
+        };
+        responses: {
+            /** @description Authorized workspace security response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecuritySettings"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getSecurityExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current settings and delivery health without secret material */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportStatus"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateSecurityExport: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportInput"];
+            };
+        };
+        responses: {
+            /** @description Current settings and delivery health without secret material */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportStatus"];
+                };
+            };
+            /** @description Review the changed queue or reload stale settings */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportReview"] | components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    testSecurityExport: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportInput"];
+            };
+        };
+        responses: {
+            /** @description Request accepted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    retrySecurityExport: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportRetry"];
+            };
+        };
+        responses: {
+            /** @description Request accepted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             default: components["responses"]["Error"];
         };
     };

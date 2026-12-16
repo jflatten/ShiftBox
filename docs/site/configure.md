@@ -138,6 +138,66 @@ A *secret* is a credential such as a package registry token. Use **Administratio
 
 Under **Administration → Settings → Certificates**, check the active certificate’s names, issuer and expiry. For Let’s Encrypt, check the last renewal result. For operator-managed certificates, use **Replace certificate** with the PEM certificate chain and its matching private key. Cover the management name and the IDE, preview and repair wildcards. Distribute the issuing CA to clients if needed. [Browser trust and network access]({{ '/private-access/' | relative_url }})
 
+## Workspace security
+
+Open **Administration → Security**. Start with one project in **Monitor** on a compatible guest image. **Off** is the default and disables both sensors. **Monitor** records what the agent rules would do while leaving Claude's permissions unchanged. **Enforce** can deny a covered request or ask Claude for approval. Falco observes runtime activity in both enabled modes. It never blocks an operation.
+
+### Preparing a rules repository
+
+Commit native Falco and Prempti rule files to one repository. Put regular UTF-8 `.yaml` or `.yml` files anywhere in the tree. ShiftBox lists their full paths for the selected commit, excluding symlinks and submodules. Keep paths within 1,024 bytes and avoid control characters, backslashes and `: * ? [ ]` in names. Include one or more files per engine. Order shared lists and macros before the rules that use them. Give rules distinct names within each engine. Keep the indexed selection within 1 MiB.
+
+For the upstream Falco rules, load `falco_rules.yaml`, `falco-incubating_rules.yaml` and `falco-sandbox_rules.yaml` in that order. Choose `coding_agents_rules.yaml` for Prempti. Check which rules are disabled upstream. Store only reviewed rule definitions in these files. The controller retains selected YAML for deployment and rollback. The guest replaces alert output templates to keep raw fields out of reports.
+
+Native selections support **Monitor**, **Enforce** and **Off**. Enforce blocks covered requests matching `coding_agent_deny` and sends `coding_agent_ask` to Claude for approval. Deny wins. Other matches and unmatched tools leave the decision to Claude. If an active hook cannot obtain a valid decision, it blocks the request. Falco only detects. Check Workspaces for the applied version and partial coverage before relying on a policy. Older guests can reject the change and keep their previous policy.
+ Only compatible images can run them. The expanded Claude hook evaluates project paths for Read, Edit, Write, Glob and Grep. It can inspect proposed Write text, Edit replacements (up to 256 KiB combined), the replace-all option, search patterns up to 4,096 bytes and the Bash sandbox flag in guest memory only. WebFetch supplies only the HTTP or HTTPS scheme and hostname. Bash command text up to 4,096 bytes is evaluated in memory inside the guest. ShiftBox excludes command text, file contents, search patterns, prompts and URL details from reports. Existing images need the updated guest agent and a fresh Claude session to pick up the wider hook.
+
+In **Security → Workspaces**, check sensor health separately from rule coverage. Select the supported count under **Prempti agent** to inspect enabled rules. Search by name or reason and filter by support. A partial rule can evaluate only some branches, such as project paths in a rule that also targets the developer’s home. An unsupported rule needs unavailable inputs. Rules specific to another platform or client are inapplicable and excluded from the denominator. Disabled rules are excluded. The assessment describes available inputs, not proof of execution. Guests without the new capability report use a conservative Edit and Write path baseline. **Degraded** indicates an operational problem. Check the Falco drop and rejection counts and open the gap history. The counts are cumulative for the running worker. **Ready** means the Prempti hook is installed and the broker check passed. It becomes **Healthy** after handling a tool request. **Unverified** means fresh readiness evidence is still missing. Previously saved ShiftBox JSON policies remain available for rollback.
+
+### Activating or rolling back a policy
+
+1. In **Rulesets**, enter the HTTPS **Repository URL**. Choose the configured **ShiftBox GitHub App**, your linked **Bitbucket Cloud** account, public access or a manual read-only credential. Select **Save repository**. All projects share this source.
+2. Choose **Scope** and **Mode**. Search **Version** by branch, tag, commit or saved file name. Search **Falco rules files** and **Prempti rules files** by path. Select each file once. Use **Up** and **Down** to set load order. For a saved selection, **Choose other files** creates a new selection at the same commit. Choose **Inspect** beside **Version** to read the selected rules before validation. When ready, select **Validate selection**, then **Review rules** to review the evidence fields. The guest performs final engine and plugin checks.
+3. Select **Continue** and confirm the scope before **Activate**. To revert, select the earlier saved commit and repeat validation and confirmation using **Roll back** when offered. Saved versions remain available during a Git outage.
+4. Reload **Rulesets** to verify the effective commit and each setting's source. A project can inherit mode and version independently. **Restore inheritance** clears both overrides.
+5. In **Workspaces** under Security, compare desired and applied values. Connected guests update live without a rebuild. An offline guest needs to reconnect. For **Failed**, check the failure reason and last successful version before retrying or rolling back. **Current** confirms the policy. Check runtime and agent health separately, including gaps and dropped or rejected reports. Older images may lack sensor support.
+
+Choose **Partial Prempti coverage** on Overview to see workspaces where the last confirmed native policy has limited input coverage. **Partial rules** means the hook supplies only some of the inputs native rules can use. **Healthy** describes the sensor. Partial coverage by itself never opens a new health gap. For **Degraded**, check Falco’s dropped and rejected counts or Prempti’s hook and worker status. The gap history includes earlier reports.
+
+### Reviewing a finding
+
+Open **Alerts** and select a finding. **Pause live updates** freezes the view while collection continues. Read the workspace and project together. **Workspace owner** shows the current account email for the owner recorded with the event. A process or agent may have acted without the owner's involvement.
+
+Under **Evidence**, compare individual reports in receipt order. **Observed** is the sensor timestamp. **Received** is the controller timestamp used for filtering. Both show UTC with the recorded fractional seconds. Delayed reports can arrive out of order.
+
+Native rules can match several tools, locations or operations. Use the rule name and pinned version to inspect the conditions. Falco reports available process and parent labels. Prempti reports the projected decision and a session reference when available. A native match alone cannot identify an exact file, tool or command.
+
+For earlier ShiftBox JSON policies, the following details also come from the policy in effect at the time.
+
+- **Falco** shows the matched target, execution location, operation and available process and parent labels. For example, a match on `/.aws/credentials` establishes that a process opened a matching file for reading. It cannot establish which AWS profile was used or whether any bytes were read. The sensors do not report environment variable access.
+- **Prempti** shows the tool, project-relative target and action from the rule version in effect for that report. Compare the action with the mode and decision. An approval authorizes a request but does not prove execution. A session reference groups related agent events. Matching timestamps alone cannot attribute runtime activity to an agent.
+
+Choose **All metadata** on an individual report. Search by label or native key and filter by field status. **Observed** means the report supplied a value, which can be a broad process category. **Policy-derived** means the historical rule establishes the fact. **Unavailable** means that report lacks a usable value. **Not collected** identifies gaps in collection. **Withheld** protects sensitive data. **Unsupported** marks fields that cannot supply output.
+
+To check coverage before changing a policy, open **Rulesets → Field catalog**. Filter by source to compare Falco and Prempti. Select the current or proposed **Version** and choose **Inspect**. For a new selection, choose files for both sensors first. Search by text or filter by sensor or status. Select a rule name to expand its complete definition including conditions and output placeholders. The priority comes from the source file. Inspection does not validate, save or activate the selection. Use **Review rules** after validation to check evidence fields and ShiftBox severity. A field appearing in the catalog does not establish that the guest captured it.
+
+Select a reviewer, **Assign reviewer**, then **Start review**. Use **Add note** for administrator-only context. Keep secrets out of notes. Choose a **Resolution reason** before **Resolve finding**. A later match opens a linked finding and preserves the resolved count.
+
+**Stop workspace** requires separate stop permission and confirmation. It interrupts sessions and preserves project files, the developer home and named volumes. The finding stays open. If the response is uncertain, check operation history before retrying. Workspace owners can [review their own activity]({{ '/workspaces/' | relative_url }}#checking-security-activity). Project launch access alone grants no investigation rights.
+
+Under **Settings**, set **History days** and optionally turn on **Critical notices**, then select **Save settings**. Notices start disabled. Administrators receive one notice when a finding first reaches Critical while enabled. A recurrence qualifies separately. Enabling notices does not backfill earlier transitions. Dismissing a notice leaves the finding intact.
+
+### Forwarding alerts to a collector
+
+Under **Settings → Export**, configure one installation-wide OpenTelemetry Logs receiver. Export starts disabled. Use the full HTTPS endpoint, typically ending in `/v1/logs`, for OTLP/HTTP binary protobuf. Keep credentials out of the URL. Configure authentication and any private CA separately. **Test connection** sends a synthetic record. Confirm downstream routing with the collector operator.
+
+Set minimum severity, source, project and decision filters. Empty selections include all values. Each category must match. Set positive queue limits and keep maximum age within history retention. Select **Enable export**, **Save export settings**, then reload to check delivery status. Filters affect new admissions. The controller sends sanitized occurrence data without internal notes, commands, prompts or file contents.
+
+Check the oldest pending age, retry time and loss counters during outages. Temporary failures retry automatically. Use **Retry now** after correcting a fault. Deduplicate by `shiftbox.occurrence.id` because an uncertain response or restore can replay a record. Permanent rejections, expiry and capacity losses leave local history intact.
+
+Disabling export pauses delivery and new admissions. Pending records remain subject to expiry. Changing destination requires fresh credentials and an explicit choice to transfer or permanently discard pending deliveries. Review both endpoints and counts. If the queue changes, review again even if the count matches.
+
+During recovery, review the restored destination, pending count, credential readiness and recorded guest revisions before activation. Check the collector credentials with its operator. Replace expired credentials in **Settings → Export** to release held delivery. Recheck guest rollout after reconnect because a guest can have a newer revision than the backup.
+
 ## Maintenance and backups
 
 Use **Administration → Infrastructure → Maintenance** to review affected workspaces and schedule a guest agent update. Supply the release ID and a deadline in your browser’s local time. The guest agent runs inside each workspace, so an existing workspace may need a compatible signed guest update to report detailed timings.

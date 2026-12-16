@@ -1,3 +1,4 @@
+import { OwnerTimeline } from '../security/alerts';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Alert, Anchor, Box, Button, Checkbox, Group, Modal, Paper, Scroller, SimpleGrid, Stack, Tabs, Text, TextInput, Title } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
@@ -176,6 +177,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin, showLogs = false
                 <Tabs.Tab value="overview">Overview</Tabs.Tab>
                 <Tabs.Tab value="performance">Performance</Tabs.Tab>
                 {canViewLogs ? <Tabs.Tab value="logs">Logs</Tabs.Tab> : null}
+                {canViewLogs && <Tabs.Tab value="security">Security</Tabs.Tab>}
                 <Tabs.Tab value="connections">Connections</Tabs.Tab>
                 <Tabs.Tab value="settings">Settings</Tabs.Tab>
               </Scroller>
@@ -245,6 +247,7 @@ export function WorkspaceDetail({ id, userId, csrfToken, admin, showLogs = false
                 <WorkspaceLogs key={id} workspaceId={id} />
               </Tabs.Panel>
             ) : null}
+            {canViewLogs && <Tabs.Panel value="security" pt="lg"><OwnerTimeline user={userId} id={id} /></Tabs.Panel>}
             <Tabs.Panel value="connections" pt="lg" tabIndex={hasPreviews || admin ? undefined : 0} keepMounted>
               <Stack gap="lg">
                 {hasPreviews ? (

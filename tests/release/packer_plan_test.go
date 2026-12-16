@@ -191,3 +191,90 @@ func TestPackerARM64DevContainerCache(t *testing.T) {
 		}
 	}
 }
+
+// TestPackerSecuritySensors prevents unverified downloads or automatic activation in fresh guests.
+func TestPackerSecuritySensors(t *testing.T) {
+	root := filepath.Join("..", "..", "platform")
+	raw, err := os.ReadFile(filepath.Join(root, "packer", "install-toolchain.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{
+		"falco-0.45.2-x86_64.tar.gz",
+		"b2e9961e51601095765c6c644329673e6af2f06c02357d0e77da0f680e4910da",
+		"cf0dbb7afa7e65303429c107247fc3bc625e9bac",
+		"587fadcb0fe952b8f746cc4ee9539439cc4c41e8d65aca83f1ead8d42f4d95c4", "cargo build --release --locked -p coding-agents-plugin", "Version: 0.3.0",
+		"falco.LICENSE", "prempti.LICENSE", "libcoding_agent.so", "libcontainer.so", "Version: 0.7.6", "falco --version", "--list-plugins",
+	} {
+		if !strings.Contains(string(raw), marker) {
+			t.Errorf("missing guest sensor input %q", marker)
+		}
+	}
+	for name, required := range map[string][]string{
+		"guest/shiftbox-agent.service":             {"ExecStart=/usr/local/libexec/shiftbox-start-agent", "PrivateMounts=yes"},
+		"packer/aws/shiftbox.pkr.hcl":              {"sudo /bin/sh /tmp/shiftbox-install-tools amd64", "sudo systemctl enable shiftbox-agent.service", `sha256(file("${path.root}/../install-toolchain.sh"))`},
+		"packer/aws/shiftbox-workspace.pkr.hcl.in": {`sudo /bin/sh "$stage/install-toolchain.sh" amd64`, "sudo systemctl enable shiftbox-agent.service"},
+		"packer/install-toolchain.sh":              {"sha256sum --check --strict", "/usr/local/share/shiftbox/licenses falco.LICENSE prempti.LICENSE"},
+	} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range required {
+			if !strings.Contains(string(data), marker) {
+				t.Errorf("%s missing %q", name, marker)
+			}
+		}
+		for _, forbidden := range []string{"handoff.py", "prempti.service", "falco.service", "claude-interceptor"} {
+			if strings.Contains(string(data), forbidden) {
+				t.Errorf("%s includes %s", name, forbidden)
+			}
+		}
+	}
+}
+
+// TestGuestBundleSensorPins prevents a release builder from packaging a changed
+// sensor or license checksum even when the surrounding installer is valid.
+func TestGuestBundleSensorPins(t *testing.T) {
+	root := filepath.Join("..", "..", "platform")
+	dir := t.TempDir()
+	recipe := filepath.Join(dir, "packer", "aws")
+	if err := os.MkdirAll(recipe, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"packer/aws/guest-bundle.py", "packer/aws/seal-image.sh", "packer/extend-devcontainer-cli.cjs", "packer/code-server.env", "guest/shiftbox-agent.service", "guest/shiftbox-start-agent"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"guest-update.pub", "shiftbox-agent"} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, 32), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installer, err := os.ReadFile(filepath.Join(root, "packer", "install-toolchain.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pin := range []string{"", "b2e9961e51601095", "587fadcb0fe952b8", "908a8e97d551fac9", "c71d239df91726fc"} {
+		data := string(installer)
+		if pin != "" {
+			data = strings.Replace(data, pin, strings.Repeat("0", len(pin)), 1)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "packer", "install-toolchain.sh"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.CommandContext(t.Context(), "python3", filepath.Join(recipe, "guest-bundle.py"), "package", filepath.Join(dir, pin+"guest.tgz")).CombinedOutput()
+		if pin == "" && err != nil || pin != "" && (err == nil || !strings.Contains(string(out), "sensor pin")) {
+			t.Errorf("package with changed pin %q = %v %s", pin, err, out)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/imagecache"
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/security"
 	"github.com/jflatten/ShiftBox/internal/web"
 	"github.com/jflatten/ShiftBox/internal/workspace"
 )
@@ -143,6 +145,20 @@ func NewManagementServices(state *ControllerState, journal *operation.Journal,
 			}
 		}
 		handlers[handler.Route.OperationID] = handler
+	}
+	if state.SecurityExport == nil {
+		state.SecurityExport = security.NewExporter(db, state.cipher, state.Installation.InstallationID, origin, now)
+	}
+	if state.githubAppSetup != nil && !state.githubAppSetup.fileManaged {
+		state.SecurityExport.GitHubToken = state.githubAppSetup.securityToken
+	}
+	state.SecurityExport.BitbucketToken = bitbucket.AccessToken
+	state.SecurityExport.BitbucketConfigured = func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		settings, err := bitbucket.Settings(ctx, tx)
+		return settings.State == "configured", err
+	}
+	for _, h := range web.SecurityHandlers(db, origin, now, registry, state.SecurityExport) {
+		handlers[h.Route.OperationID] = h
 	}
 	callbacks := http.NewServeMux()
 	callbacks.Handle("/api/v1/git/authorization/callback", web.GitAuthorizationCallback(origin, github))

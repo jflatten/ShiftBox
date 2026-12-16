@@ -49,6 +49,8 @@ export function NoticeMessage({ notice, userId, csrfToken, permissions, compact 
     }
   }
 
+  const link = notice.audience === 'admin' && notice.findingId && permissions.includes('security.read') ?
+    <Anchor size="sm" href={'/security/?finding=' + encodeURIComponent(notice.findingId)}>Review finding</Anchor> : null;
   if (compact) return <Notification withBorder radius="sm" color={color}
     title={<Text fw={600} size="sm" style={{ overflowWrap: 'anywhere' }}>{notice.title}</Text>}
     withCloseButton={canDismiss} onClose={() => void save('dismissed')}
@@ -57,6 +59,7 @@ export function NoticeMessage({ notice, userId, csrfToken, permissions, compact 
     <Stack gap="xs">
       <Badge variant="light" color={color} size="sm">{labels[notice.severity]}</Badge>
       <Text size="sm" lineClamp={2} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{notice.body}</Text>
+      {link}
       <Anchor href="/notices/" size="sm">View notices</Anchor>
       {saving ? <Text role="status" size="xs">Saving…</Text> : null}
       {error !== undefined ? <APIProblemView error={error} /> : null}
@@ -69,6 +72,7 @@ export function NoticeMessage({ notice, userId, csrfToken, permissions, compact 
       <ThemeIcon variant="light" color={color} radius="xl" size={24} aria-hidden="true">{notice.severity === 'info' ? 'i' : '!'}</ThemeIcon>
       <Stack gap="xs" style={{ flex: 1, minWidth: 0 }}>
         <Group gap="xs">
+          {link}
           <Title order={2} size="md" style={{ overflowWrap: 'anywhere' }}>{notice.title}</Title>
           <Badge variant="light" color={color}>{labels[notice.severity]}</Badge>
           <Badge variant="outline" color="gray">{notice.dismissedAt ? 'Dismissed' : expired ? 'Expired' : notice.readAt ? 'Read' : 'Unread'}</Badge>

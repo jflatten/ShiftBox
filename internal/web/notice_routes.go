@@ -25,6 +25,9 @@ type noticeInput struct {
 }
 
 type noticeView struct {
+	Audience  string `json:"audience"`
+	Origin    string `json:"origin"`
+	FindingID string `json:"findingId,omitempty"`
 	noticeInput
 	ID          string    `json:"id"`
 	CreatedAt   time.Time `json:"createdAt"`
@@ -122,9 +125,10 @@ func listNotices(ctx context.Context, tx *sql.Tx, r *http.Request, user string, 
 		return nil, invalidAuthorizationFields()
 	}
 	const limit = 50
-	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.severity,n.title,n.body,n.effective_at,n.expires_at,n.created_at,r.read_at,r.dismissed_at
+	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.severity,n.title,n.body,n.effective_at,n.expires_at,n.created_at,r.read_at,r.dismissed_at,n.audience,n.origin,COALESCE(n.finding_id,'')
 		FROM notices n LEFT JOIN notice_receipts r ON n.id=r.notice_id AND r.user_id=$1
-		WHERE n.id>$2 AND n.effective_at<=$3 AND (($4 AND r.read_at IS NOT NULL) OR
+		WHERE (n.audience='general' OR (n.audience='admin' AND EXISTS
+ (SELECT 1 FROM users WHERE id=$1 AND role='administrator' AND membership_state='active'))) AND n.id>$2 AND n.effective_at<=$3 AND (($4 AND r.read_at IS NOT NULL) OR
 		 ((n.expires_at IS NULL OR n.expires_at>$3) AND r.dismissed_at IS NULL))
 		ORDER BY n.id LIMIT $5`, user, cursor, now.Format(noticeTime), history == "true", limit+1)
 	if err != nil {
@@ -145,7 +149,7 @@ func listNotices(ctx context.Context, tx *sql.Tx, r *http.Request, user string, 
 		var item noticeView
 		var effective, created string
 		var expires sql.NullString
-		if err := rows.Scan(&item.ID, &item.Severity, &item.Title, &item.Body, &effective, &expires, &created, &item.ReadAt, &item.DismissedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Severity, &item.Title, &item.Body, &effective, &expires, &created, &item.ReadAt, &item.DismissedAt, &item.Audience, &item.Origin, &item.FindingID); err != nil {
 			return nil, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, effective)
@@ -176,7 +180,8 @@ func saveNoticeReceipt(ctx context.Context, tx *sql.Tx, user string, target Auth
 	id, stamp := target.Resource.ID, now.Format(noticeTime)
 	var visible bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notices
-		WHERE id=$1 AND effective_at<=$2 AND (expires_at IS NULL OR expires_at>$2))`, id, stamp).Scan(&visible)
+		WHERE (audience='general' OR (audience='admin' AND EXISTS
+ (SELECT 1 FROM users WHERE id=$3 AND role='administrator' AND membership_state='active'))) AND id=$1 AND effective_at<=$2 AND (expires_at IS NULL OR expires_at>$2))`, id, stamp, user).Scan(&visible)
 	if err != nil {
 		return nil, err
 	}

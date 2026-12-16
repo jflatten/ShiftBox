@@ -240,6 +240,97 @@ have finished successfully. A declined, skipped, interrupted or failed exercise
 leaves its observations open. The automated preview and the elapsed staffed
 window supply no proof of a custom workspace. Perform teardown for such runs as well.
 
+## Workspace security qualification
+
+Run the [security acceptance exercises](../../specs/021-add-workspace-security/quickstart.md)
+against the same immutable RC throughout. The regional probes, private
+staffed installation and custom image exercise remain required. Budget
+the additional public installation, concurrent guests, legacy guest and
+collector fixtures separately. Verify cost and vCPU headroom before each
+window. Keep the staffed workflow private and respect its sequential
+resource limits. Schedule a separate approved window for tests that
+require more capacity or time.
+
+### Deployment matrix
+
+Use the `shiftbox-testing` profile and verify account `888293065132`.
+Inventory deployments before live actions. Match the selected stack,
+management URL and running controller to the approved run. Keep the RC
+tag, peeled commit, release ID, manifest hash, controller image digest,
+template version and hash, and exact regional AMI IDs together. Recheck
+them when resuming. A rebuilt image or changed template requires fresh
+qualification.
+
+| Scope | Required evidence |
+| --- | --- |
+| Each of `us-east-1`, `us-east-2`, `us-west-1` and `us-west-2` | Record the reviewed hosted CREATE preview and its removal, catalog owner and AMI match, isolated boot, instance checks, encrypted root volume and verified cleanup for each Region. |
+| Fresh private and fresh public installations in Ohio | Record two independent runs. In each, deploy one reviewed CREATE change set, then complete first login and activation at the stack's management URL. Verify database TLS, browser certificate trust, intended access boundary, DNS, IDE and private guest networking. Fail a flow that needs manual certificate setup, a second stack update or another activation task. |
+| Both installations | Record ECS task revision, running digest, schema, guest release and actual workspace ImageId. Verify Off, export disabled and automatic security notices disabled on first login and reload. Confirm the signed-in administrator can configure security and that ordinary users cannot. |
+| Upgrade and compatibility | Follow the [upgrade and recovery guide](../../docs/site/upgrade-recovery.md) with a verified backup. Check a retained legacy guest and a new supported Small guest. Preserve access and work, report unsupported coverage honestly and verify no automatic image replacement, guest upgrade or unpinned sensor download. |
+
+### Staffed acceptance matrix
+
+Use two administrators, two owners, two projects and disposable workspaces.
+Prepare a private rules repository with reviewed commits A and B, a movable
+tag and invalid revisions, plus two isolated HTTPS collectors. Use dummy
+files and synthetic markers. Record UTC times, expected and observed
+results and sanitized receipts for each [success criterion](../../specs/021-add-workspace-security/spec.md).
+
+| Criteria | Exercise and pass condition |
+| --- | --- |
+| SC-001, SC-004 | Capture setup before agent verification. Exercise credential read, protected settings write and container management access without an agent. All three appear within 60 seconds. Routine work produces zero high-severity findings. Interrupt each source separately. Show the gap within two minutes and require fresh evidence after restart and rebuild. |
+| SC-002, SC-003 | Pair ten native Claude Desktop SSH sessions Off and Monitor on the same eligible seat. Preserve every permission outcome without new credentials. Run ten trials per supported decision. Verify file effects, approval before execution, declined and unanswered prompts, unmatched requests, hook loss and broker interruption. Exclude simulated hooks from native counts. |
+| SC-005–007 | Test owner isolation, stale guests and revoked access. Find zero marker leaks in storage, logs, history, browser, notices, audit and receiver. Time a review under three minutes and reload assignment, note and reason. Cancelled and unauthorized stops leave work running. Reconcile a lost provider reply once and verify project, home and volume markers after restart. |
+| SC-008–010 | Compare both sources and project filters. Change global policy, independent overrides, inheritance and rollback in two open sessions. Move and delete tags before and after selection. Match immutable commits and unchanged history. On partial staging failure retain the previous complete pair on that guest. Check immediate rollout elsewhere, offline reconnect, stale acknowledgement, reload and uninterrupted sessions. |
+| SC-011–013 | Check one block versus one prediction and a quiet unhealthy guest. Separately group 12 blocks and one prediction, resolve and repeat three blocks. Verify linked recurrence, drill-down totals and draft retention across pause and reconnect. For each source in each enabled mode, ten Critical events then recurrence yield two notices per administrator, zero for others. Verify disabled and lower-severity cases, independent dismissal and publication recovery. |
+| SC-014–016 | Route one collector to two destinations. Verify three matching IDs and zero excluded events across all filters. Disable delivery and confirm local continuity. Exercise throttling, partial rejection, uncertain replies, outage, restart, manual retry and separate age and capacity overflow. Reconcile IDs, oldest pending age, loss counts and unchanged local history. |
+| SC-017–018 | Exercise every authentication mode under public and private trust. Invalid certificates and hostnames must send no alerts. With ten pending IDs per trial verify transfer, discard, cancellation, credential rotation and authority loss. Check audit counts, redaction and all ten local occurrences. |
+| SC-019–020 | Lose the intake reply, then replay identical and conflicting records. Retain one occurrence, eligible notice and queue entry. Lose a policy acknowledgement and reconnect without a second switch. Replace a pending ID at equal count during destination review. Reject stale confirmation without rerouting or loss. Complete the restore exercise below. |
+
+### Small workspace measurements
+
+Record instance type, vCPUs, memory, disk, kernel, driver, sensor and
+plugin versions, checksums, licenses, protocol and catalog compatibility,
+client versions and rule commit. On the same Small profile repeat the
+same shell, build and test workload in Off, Monitor and Enforce. Record
+sample interval, run order, repetitions, elapsed time and CPU seconds.
+Measure combined resident memory across workers during steady operation
+and while both pairs overlap on a switch. Record overlap duration, peak
+memory, kernel drops, rejected reports, gaps and duplicate events.
+Separate build costs from sensor costs. Compare each run with Off and
+report sampling limits. Missing measurements or unresolved compatibility
+or resource concerns block promotion pending review.
+
+### Restore and exit
+
+1. Queue known IDs and request a checkpoint during dispatch. Verify the
+   writer drains or the checkpoint fails safely. Verify the encrypted
+   backup. Let a guest advance to a newer policy and record its revision.
+   Check ordinary restart resumes eligible delivery with the original IDs.
+2. Use the separate empty TLS PostgreSQL target for a same-installation
+   restore. Keep one active controller. Follow the staffed shutdown and
+   quota rules above. Verify sealed credentials, zero outbound deliveries
+   and zero policy replacements before review.
+3. Reconcile identities, provider ownership and workspace generations.
+   Review the destination, pending count, credential readiness and
+   conflicting recorded revisions. Test stale approval and role loss.
+   Save as an authorized administrator, reload and verify the audit
+   decision before activation. Expired credentials must keep delivery
+   on hold until replaced. On reconnect verify newer guest policy
+   survives and eligible replays keep their IDs.
+4. Restore the approved baseline, disable trial exports and check service
+   health. Remove disposable workspaces and disks, archive trial projects,
+   disable trial profiles and retire only run-owned test images. Remove
+   temporary collectors, credentials and fixtures. Complete the independent
+   teardown below, including the recovery target. Verify retained assets
+   against the starting inventory.
+
+Record results in the [security evidence log](../../specs/021-add-workspace-security/evidence.md).
+Keep private receipts separate. Exclude credentials, raw tool input,
+browser sessions and unsanitized traces. Mark failed, skipped or unverified
+checks open. Block stable promotion until all rows and cleanup pass on
+the exact candidate. Retain the existing deployment if a gate fails.
+
 ## Teardown and recovery
 
 The immediate job uses independent cleanup credentials even when validation

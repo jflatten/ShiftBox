@@ -27,6 +27,8 @@ const (
 var dockerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type devContainer struct {
+	securityReports         *securityReporter
+	monitor                 *runtimeMonitor
 	personalSettings        string
 	startDotfiles           func(string) error
 	installDotfiles         func(context.Context, string, string, time.Time) string
@@ -82,6 +84,8 @@ func (d devContainer) ensure(ctx context.Context) (containerConnection, error) {
 }
 
 func (d devContainer) configure(ctx context.Context, previous rebuildSource) (containerConnection, error) {
+	d.monitor.begin(previous.id != "")
+	d.monitor.start(ctx)
 	if previous.id == "" {
 		ctx = d.selectBuiltImage(ctx)
 		if err := ctx.Err(); err != nil {
@@ -135,6 +139,7 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 	}
 	d.queueBuiltImage(ctx, result.Image)
 	connection := containerConnection{ID: result.ID, WaitFor: waitFor}
+	d.monitor.bind(connection.ID)
 	if d.repository != nil {
 		started := time.Now()
 		d.setupLog("Checking project ownership and permissions.")
@@ -163,6 +168,10 @@ func (d devContainer) configure(ctx context.Context, previous rebuildSource) (co
 		if err := d.verifyStartupPrimary(ctx, connection.ID); err != nil {
 			return containerConnection{}, err
 		}
+	}
+	if d.credentials && d.securityReports != nil {
+		d.securityCommand(ctx, connection.ID, "security-install")
+		d.securityReports.bind(connection.ID)
 	}
 	if d.ide && d.captureEditorSettings != nil {
 		d.captureEditorSettings(result.Merged.Customizations.VSCode)
@@ -209,6 +218,9 @@ func (d devContainer) finishSetup(ctx context.Context, connection containerConne
 	started := time.Now()
 	_, err := d.invoke(ctx, "run-user-commands", "--container-id", connection.ID, "--skip-post-attach")
 	d.measurePhase("remaining_hooks", started, err)
+	if err == nil {
+		d.monitor.interactive(connection.ID)
+	}
 	return err
 }
 
@@ -265,6 +277,9 @@ func (d devContainer) commandWithLogFormat(ctx context.Context, stage, format st
 		}
 	}
 	if stage == "up" && d.credentials {
+		if d.securityReports != nil {
+			args = append(args, "--mount", "type=bind,source="+credentialDirectory+"/security-launcher,target="+hookCommand)
+		}
 		// Mount the directory so an agent restart can replace its listener.
 		// The command file is a runtime copy, separate from the agent binary.
 		args = append(args,

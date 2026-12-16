@@ -102,6 +102,19 @@ func serveWorkspaceSSHForward(ctx context.Context, target workspaceSSHTarget, in
 // stdio. The guest starts it through Dev Container CLI in the developer context.
 func RunWorkspaceSSHCommand(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	switch {
+	case len(args) == 1 && args[0] == "security-hook":
+		runSecurityHook(stdin, stdout)
+		return nil
+	case len(args) == 1 && (args[0] == "security-install" || args[0] == "security-check"):
+		dir, err := os.Getwd()
+		if err != nil {
+			return errHook
+		}
+		b, err := os.ReadFile(hookCommand)
+		if err != nil || string(b) != hookLauncher {
+			return errHook
+		}
+		return registration(dir, args[0] == "security-install")
 	case len(args) == 1 && args[0] == "ssh-claude-target":
 		dir, err := os.Getwd()
 		if err != nil {
@@ -174,4 +187,20 @@ func workspaceSSHForward(ctx context.Context, address string, stdin io.Reader, s
 		<-done
 	}
 	return err
+}
+
+// The reference CLI selects the same user and working tree as Desktop SSH.
+// A broken adapter must not block a developer's Monitor session.
+func (d devContainer) securityCommand(ctx context.Context, id, command string) bool {
+	if !dockerContainerID.MatchString(id) {
+		return false
+	}
+	cfg, err := d.workspaceSSHConfig()
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	t := workspaceSSHTarget{runtime: d, id: id, configPath: cfg}
+	return t.command(ctx, "", []string{workspaceSSHBinary, command}).Run() == nil
 }

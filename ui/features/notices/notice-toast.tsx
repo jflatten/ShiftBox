@@ -8,7 +8,7 @@ import { useNotices } from './use-notices';
 export function NoticeToast({ userId, csrfToken, permissions }: {
   userId: string; csrfToken: string; permissions: string[];
 }) {
-  const notices = useNotices(userId);
+  const notices = useNotices(userId, false, undefined, permissions.includes('security.read'));
   const notice = notices.data?.items.find(item => !item.dismissedAt && (!item.expiresAt || Date.parse(item.expiresAt) > Date.now()));
   if (!notice && !notices.isError) return null;
   return <Portal>

@@ -44,13 +44,15 @@ func RecoveryRoutes(db *sql.DB, journal *operation.Journal, origin, reviewID str
 			Decisions struct {
 				UserIDs         []string `json:"userIds"`
 				AcceptRetention bool     `json:"acceptRetention"`
+				AcceptSecurity  bool     `json:"acceptSecurity"`
+				SecurityToken   string   `json:"securityToken"`
 			} `json:"decisions"`
 		}
 		if err := DecodeJSON(nil, r, &input, 64<<10); err != nil {
 			return nil, err
 		}
 		decision := backup.RecoveryDecisions{Section: input.Section, Version: version,
-			UserIDs: input.Decisions.UserIDs, AcceptRetention: input.Decisions.AcceptRetention}
+			UserIDs: input.Decisions.UserIDs, AcceptRetention: input.Decisions.AcceptRetention, AcceptSecurity: input.Decisions.AcceptSecurity, SecurityToken: input.Decisions.SecurityToken}
 		if decision.Section == "provider" {
 			return afterRecoveryObservation(update, observe, func(ctx context.Context, tx *sql.Tx, actor auth.Principal, evidence []backup.RecoveryWorkspace) (http.Handler, error) {
 				decision.Workspaces = evidence

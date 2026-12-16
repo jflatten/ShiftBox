@@ -1,0 +1,64 @@
+{
+  "destinations": {
+    "original": "https://a.collector.test/v1/logs",
+    "replacement": "https://b.collector.test/v1/logs"
+  },
+  "request": {
+    "method": "POST",
+    "contentType": "application/x-protobuf",
+    "records": 1,
+    "serviceName": "shiftbox"
+  },
+  "responses": [
+    {"id": "accepted", "status": 200, "bodyHex": "", "expect": "ack"},
+    {"id": "warning", "status": 200, "partialSuccess": {"rejectedLogRecords": 0, "errorMessage": "TEST_ONLY_RECEIVER_DETAIL"}, "expect": "ack_with_warning"},
+    {"id": "rejected", "status": 200, "partialSuccess": {"rejectedLogRecords": 1, "errorMessage": "TEST_ONLY_RECEIVER_DETAIL"}, "expect": "permanent_loss"},
+    {"id": "bad-protobuf", "status": 200, "bodyHex": "0a0208", "expect": "hold"},
+    {"id": "invalid-count", "status": 200, "partialSuccess": {"rejectedLogRecords": 2}, "expect": "hold"},
+    {"id": "bad-request", "status": 400, "bodyText": "TEST_ONLY_RECEIVER_DETAIL", "expect": "permanent_loss"},
+    {"id": "redirect", "status": 307, "headers": {"Location": "https://b.collector.test/v1/logs"}, "expect": "never_follow"},
+    {"id": "throttled", "status": 429, "headers": {"Retry-After": "15"}, "expect": "retry_same_id", "minimumDelaySeconds": 15},
+    {"id": "bad-gateway", "status": 502, "expect": "retry_same_id"},
+    {"id": "unavailable", "status": 503, "expect": "retry_same_id"},
+    {"id": "gateway-timeout", "status": 504, "expect": "retry_same_id"},
+    {"id": "timeout", "afterRead": "wait_for_cancellation", "expect": "retry_same_id"},
+    {"id": "lost-ack", "afterRead": "close_without_reply", "expect": "retry_same_id"}
+  ],
+  "tls": {
+    "keyGeneration": "fresh_in_memory_per_run",
+    "roots": ["simulatedSystem", "private", "untrusted"],
+    "defaults": {
+      "serverDNSName": "a.collector.test",
+      "serverIssuer": "private",
+      "trustedRoots": ["simulatedSystem", "private"],
+      "clientIssuer": "private",
+      "clientTrustOnReceiver": ["private"],
+      "validFromSecondsRelativeToNow": -3600,
+      "validUntilSecondsRelativeToNow": 3600
+    },
+    "cases": [
+      {"id": "system-trust", "serverIssuer": "simulatedSystem", "trustedRoots": ["simulatedSystem"], "expectRecords": 1},
+      {"id": "private-trust", "expectRecords": 1},
+      {"id": "private-ca-missing", "trustedRoots": ["simulatedSystem"], "expectRecords": 0},
+      {"id": "untrusted-server", "serverIssuer": "untrusted", "expectRecords": 0},
+      {"id": "wrong-name", "serverDNSName": "other.collector.test", "expectRecords": 0},
+      {"id": "expired-server", "serverValidUntilSecondsRelativeToNow": -60, "expectRecords": 0},
+      {"id": "future-server", "serverValidFromSecondsRelativeToNow": 60, "expectRecords": 0},
+      {"id": "expired-client", "onlyAuth": "mtls", "clientValidUntilSecondsRelativeToNow": -60, "expectRecords": 0},
+      {"id": "untrusted-client", "onlyAuth": "mtls", "clientIssuer": "untrusted", "expectRecords": 0},
+      {"id": "wrong-client-key", "onlyAuth": "mtls", "clientKey": "independent_ephemeral_key", "expectRecords": 0}
+    ]
+  },
+  "auth": {
+    "bearer": {"header": "Authorization", "prefix": "Bearer ", "original": "TEST_ONLY_TOKEN_A", "replacement": "TEST_ONLY_TOKEN_B"},
+    "custom": {"header": "X-Test-Collector-Key", "original": "TEST_ONLY_HEADER_A", "replacement": "TEST_ONLY_HEADER_B"},
+    "mtls": {"original": "ephemeral_client_a", "replacement": "ephemeral_client_b"}
+  },
+  "leakCheck": {
+    "includeAuthValues": true,
+    "includeGeneratedPrivateKeys": true,
+    "additionalCanaries": ["TEST_ONLY_RECEIVER_DETAIL", "TEST_ONLY_PROMPT", "TEST_ONLY_REVIEW_NOTE", "TEST_ONLY_REPOSITORY_PASSWORD"],
+    "forbiddenIn": ["settings_display", "diagnostics", "history", "audit", "decoded_log_record", "resource_attributes"],
+    "allowOriginalCredentialsAtReplacement": false
+  }
+}

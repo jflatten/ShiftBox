@@ -113,6 +113,7 @@ func ListenGuests(config GuestListenerConfig, enrollment *guest.Enrollment, auth
 	if config.WorkspaceLogs != nil {
 		internal.Handle(workspacelog.GuestPath, web.GuestWorkspaceLogHandler(enrollment.AuthorizeWorkspaceLog, config.WorkspaceLogs, now))
 	}
+	internal.Handle(guest.SecurityPath, web.GuestSecurityHandler(compatibility, enrollment, now))
 	internal.Handle(launchlog.GuestPath, web.GuestLaunchTimingHandler(enrollment.RecordLaunchTiming, now))
 	internal.Handle(guest.RenewalPath, web.GuestRenewalHandler(enrollment.Renew, now))
 	if config.GuestUpdates != nil {
@@ -216,6 +217,13 @@ func ListenGuests(config GuestListenerConfig, enrollment *guest.Enrollment, auth
 			}
 		}
 		contact, command, err := enrollment.Exchange(ctx, leaf, stamp, report)
+		if err == nil && report.SecurityCapable && contact.DesiredState == "running" {
+			if report.SecurityWatch {
+				contact.Security, err = enrollment.InitialSecurity(ctx, contact, stamp)
+			} else {
+				contact.Security, err = enrollment.RuntimeAssignment(ctx, contact)
+			}
+		}
 		if err == nil && config.PrimaryServices != nil {
 			contact.BrowserVerified, err = config.PrimaryServices.polled(ctx, contact, report)
 		}

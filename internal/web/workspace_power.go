@@ -12,6 +12,7 @@ import (
 	"github.com/jflatten/ShiftBox/internal/operation"
 	"github.com/jflatten/ShiftBox/internal/provider"
 	"github.com/jflatten/ShiftBox/internal/proxy"
+	"github.com/jflatten/ShiftBox/internal/security"
 	"github.com/jflatten/ShiftBox/internal/workspace"
 )
 
@@ -47,6 +48,7 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 				return nil, err
 			}
 			var input struct {
+				FindingID       string          `json:"findingId"`
 				ConfirmDataLoss bool            `json:"confirmDataLoss"`
 				Service         json.RawMessage `json:"service"`
 			}
@@ -56,6 +58,14 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 				}
 			}
 			action := r.PathValue("action")
+			if input.FindingID != "" {
+				if action != "stop" || !ValidUUID(input.FindingID) {
+					return nil, invalidAuthorizationFields()
+				}
+				if !auth.Authorize(actor, "security.review", auth.Resource{}, nil, now()).Allowed {
+					return nil, reviewError(security.ErrPolicyForbidden)
+				}
+			}
 			if input.Service != nil {
 				var service string
 				if action != "start" || json.Unmarshal(input.Service, &service) != nil || (service != "ssh" && service != workspace.ProbeCodeServer) {
@@ -77,10 +87,15 @@ func WorkspacePowerHandler(db *sql.DB, origin string, now func() time.Time, jour
 			}
 			op, err := workspace.AdmitPower(ctx, tx, journal, workspace.PowerIntent{
 				WorkspaceID: target.Resource.ID, ActorID: actor.User.ID, RequestKey: key,
-				Action: action, Version: version,
+				Action: action, Version: version, FindingID: input.FindingID,
 			}, now())
 			if err != nil {
 				return nil, powerAdmissionProblem(err)
+			}
+			if input.FindingID != "" {
+				if err := security.RecordResponse(ctx, tx, actor.User.ID, input.FindingID, target.Resource.ID, op.ID, now()); err != nil {
+					return nil, reviewError(err)
+				}
 			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if op.WorkspaceID != nil && journal.WorkspaceChanged != nil {
