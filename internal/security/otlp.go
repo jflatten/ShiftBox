@@ -26,28 +26,49 @@ import (
 func allowedIP(ip net.IP) bool {
 	return ip.IsGlobalUnicast() && !ip.Equal(net.ParseIP("100.100.100.200")) && !ip.Equal(net.ParseIP("fd00:ec2::254"))
 }
+
 func (e *Exporter) validEndpoint(raw string) bool {
+	return e.collectorEndpoint(raw) != nil
+}
+
+func (e *Exporter) collectorEndpoint(raw string) *url.URL {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.HasPrefix(raw, "https://") || u.User != nil || strings.ContainsAny(raw, "?#") || strings.HasSuffix(u.Host, ":") {
-		return false
+		return nil
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.Contains(host, "%") {
-		return false
+		return nil
 	}
 	if origin, _ := url.Parse(e.origin); origin != nil && strings.EqualFold(host, strings.TrimSuffix(origin.Hostname(), ".")) {
-		return false
+		return nil
 	}
 	if p := u.Port(); p != "" {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 1 || n > 65535 {
-			return false
+			return nil
 		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		return allowedIP(ip)
+		if !allowedIP(ip) {
+			return nil
+		}
+		return u
 	}
-	return httpguts.ValidHostHeader(host) && !strings.Contains(host, ":")
+	if len(host) > 253 || strings.ContainsAny(u.Host, "[]") {
+		return nil
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return nil
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return nil
+			}
+		}
+	}
+	return u
 }
 
 // Resolve once per request and connect to the exact checked address, retaining TLS hostname verification.
@@ -156,24 +177,41 @@ type outcome struct {
 }
 
 func (e *Exporter) send(ctx context.Context, c ExportConfig, r exportRecord) outcome {
+	target := e.collectorEndpoint(c.Endpoint)
 	cfg, h, err := e.transport(c)
-	if err != nil || !e.validEndpoint(c.Endpoint) {
+	if err != nil || target == nil {
 		return outcome{code: "configuration"}
 	}
 	data, err := wire(r)
 	if err != nil {
 		return outcome{code: "encoding"}
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", c.Endpoint, bytes.NewReader(data))
+	// Keep the request origin fixed. Only the checked dialer below selects a
+	// network destination, even when the collector path contains escaped slashes.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://collector.invalid", bytes.NewReader(data))
 	if err != nil {
 		return outcome{code: "configuration"}
 	}
 	req.Header = h
+	req.URL.Path, req.URL.RawPath = target.Path, target.RawPath
+	req.Host = target.Host
+	cfg.ServerName = target.Hostname()
+	port := target.Port()
+	if port == "" {
+		port = "443"
+	}
+	address := net.JoinHostPort(target.Hostname(), port)
 	dial := e.DialContext
 	if dial == nil {
 		dial = e.dial
 	}
-	tr := &http.Transport{TLSClientConfig: cfg, DialContext: dial, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384}
+	tr := &http.Transport{
+		TLSClientConfig: cfg,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dial(ctx, network, address)
+		},
+		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384,
+	}
 	client := http.Client{Transport: tr, Timeout: e.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
